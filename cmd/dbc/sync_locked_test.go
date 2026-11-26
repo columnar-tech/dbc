@@ -205,7 +205,7 @@ func TestPlanLocked(t *testing.T) {
 		require.ErrorAs(t, err, &lockedErr)
 		require.Len(t, lockedErr.trust, 2)
 		for _, item := range lockedErr.trust {
-			assert.Contains(t, item, "the configuration of its registry selects")
+			assert.Contains(t, item, "the configuration of its source selects")
 			assert.NotContains(t, item, signerChangeHint)
 		}
 		assert.Equal(t, 1, strings.Count(err.Error(), signerChangeHint))

@@ -200,7 +200,7 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 			if err != nil {
 				return nil, nil, fmt.Errorf("driver %s: invalid locked version: %w", name, err)
 			}
-			fromHTTP := d.Source.Type != lockSourceRegistry
+			fromHTTP := d.Source.Type == lockSourceHTTP
 			sourceChanged := fromHTTP || (target != nil && target.identity != d.Source.URL)
 			switch {
 			case fromHTTP && target == nil:
@@ -586,7 +586,7 @@ func (s packageSigner) locked() lockedSigner {
 func (p *syncPlanner) signerFor(name string, policy dbc.SigningPolicy) (packageSigner, error) {
 	signer, err := policySigner(p.signingOperation(), policy)
 	if err != nil {
-		return packageSigner{}, fmt.Errorf("driver %s: could not load the signing key of its registry: %w", name, err)
+		return packageSigner{}, fmt.Errorf("driver %s: could not load the signing key of its source: %w", name, err)
 	}
 	return signer, nil
 }
@@ -615,7 +615,7 @@ func (p *syncPlanner) trustedSigner(name string, sig lockedSigner, policy dbc.Si
 	return signer, nil
 }
 
-// signerMismatchError reports that the configuration of a registry selects
+// signerMismatchError reports that the configuration of a source selects
 // another signer than the one a lock entry pins.
 type signerMismatchError struct {
 	name             string
@@ -624,7 +624,7 @@ type signerMismatchError struct {
 
 // problem describes the mismatch without telling how to accept it.
 func (e *signerMismatchError) problem() string {
-	return fmt.Sprintf("driver %s: the lock file pins %s, but the configuration of its registry selects %s",
+	return fmt.Sprintf("driver %s: the lock file pins %s, but the configuration of its source selects %s",
 		e.name, e.locked, e.selected)
 }
 
