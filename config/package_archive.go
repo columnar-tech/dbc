@@ -143,8 +143,8 @@ type PackageArchiveInfo struct {
 
 // InspectPackageArchive extracts f into a private temporary staging directory
 // with the same safety checks as InstallPackage, hashes the archive and the
-// driver library, removes the staging directory and returns the result. It does not close f and does not touch any
-// installation.
+// driver library, removes the staging directory and returns the result. It
+// does not close f and does not touch any installation.
 func InspectPackageArchive(f *os.File) (PackageArchiveInfo, error) {
 	if f == nil {
 		return PackageArchiveInfo{}, errors.New("package archive file is nil")

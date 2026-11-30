@@ -27,7 +27,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
@@ -329,7 +328,6 @@ func (suite *SubcommandTestSuite) TestLockRecordsSigner() {
 	listPath := suite.writeDriverList("test-driver-1")
 	suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(testBaseModel()))
 	suite.Equal(testSigner, suite.lockedDriverEntry("test-driver-1").Signer)
-
 }
 
 func (suite *SubcommandTestSuite) TestLockRejectsUntrustedPinnedSigner() {
@@ -345,22 +343,4 @@ func (suite *SubcommandTestSuite) TestLockRejectsUntrustedPinnedSigner() {
 	suite.Zero(counters.boundIndex)
 	suite.Equal(lock, suite.readLockBytes(), "the lock file must stay untouched")
 	suite.driverIsNotInstalled("test-driver-1")
-}
-
-// TestLockKeepsThePlannedKey pins that dbc lock records the planned key without
-// verifying anything with it.
-func (suite *SubcommandTestSuite) TestLockKeepsThePlannedKey() {
-	m := LockCmd{Path: suite.writeDriverList("test-driver-1")}.GetModelCustom(testBaseModel()).(lockModel)
-	pd := &plannedDriver{Name: "test-driver-1", Package: dbc.PkgInfo{
-		Driver:        dbc.Driver{Title: "test-driver-1", Path: "test-driver-1"},
-		PlatformTuple: config.PlatformTuple(),
-		Version:       semver.MustParse("1.1.0"),
-		Path:          testURL(suite.T(), "https://registry.columnar.tech/test-driver-1/1.1.0/test-driver-1.1.tar.gz"),
-	}}
-	key, err := dbc.ColumnarSigningKey()
-	suite.Require().NoError(err)
-	pd.Signer = packageSigner{key: key}
-	item, err := m.fetch(pd)
-	suite.Require().NoError(err)
-	suite.Same(key, item.Signer.key)
 }

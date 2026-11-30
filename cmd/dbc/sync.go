@@ -614,8 +614,9 @@ func checkDownloadedArchive(f *os.File, pd *plannedDriver, target resolution.Tar
 	return nil
 }
 
-// signatureVerificationError marks a failed package signature check so that it
-// is not reported as a failure to inspect the archive.
+// signatureVerificationError marks a failed package signature check, so that
+// an install reports it as a failure to verify the signature rather than to
+// install the driver package.
 type signatureVerificationError struct{ err error }
 
 func (e *signatureVerificationError) Error() string { return e.err.Error() }
