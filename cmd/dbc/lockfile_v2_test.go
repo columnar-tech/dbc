@@ -233,7 +233,7 @@ func TestReadLockFileV2NewerTags(t *testing.T) {
 			"target = { os = 'linux', arch = 'amd64', libc = 'gnu' }\n" + artifact + "\n" + extra
 	}
 	const (
-		openpgp  = "type = 'openpgp'\nfingerprint = '" + "ab7766e9c2db9c5e3dbd5b3fba3e41ab62e8c1d0" + "'"
+		openpgp  = "type = 'openpgp'\nfingerprint = 'ab7766e9c2db9c5e3dbd5b3fba3e41ab62e8c1d0'"
 		registry = "type = 'registry'\nurl = 'https://r.example.com'"
 		regPath  = "location = { kind = 'registry-path', value = 'a' }"
 	)
@@ -285,6 +285,7 @@ func TestReadLockFileV2NewerTags(t *testing.T) {
 		_, err := readLockFile(p)
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "unknown source type")
+		assert.NotContains(t, err.Error(), lockNewerDbcHint)
 	})
 }
 

@@ -127,6 +127,7 @@ type sourceTarget struct {
 func (s driverSource) target(entries []dbc.RegistryEntry) (sourceTarget, error) {
 	switch s.Type {
 	case sourceTypeRegistry:
+		// supported
 	case "":
 		return sourceTarget{}, fmt.Errorf("source type is required; use type = %q", sourceTypeRegistry)
 	default:
