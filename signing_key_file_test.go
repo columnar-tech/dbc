@@ -370,7 +370,7 @@ func TestProjectSigningPolicy(t *testing.T) {
 		c, err := NewClient()
 		require.NoError(t, err)
 		_, err = c.ProjectSigningPolicy("acme")
-		assert.Error(t, err)
+		assert.ErrorContains(t, err, "without a project configuration")
 	})
 }
 

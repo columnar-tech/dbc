@@ -66,6 +66,8 @@ type Client struct {
 	setupOnce          sync.Once
 	credentialResolver func(*url.URL) (*auth.Credential, error)
 	router             *urlRouter
+	// hasProject is set when WithProjectConfig gave a project configuration.
+	hasProject bool
 	// projectSigning holds the policies of the [signing_keys] definitions of
 	// the project configuration, by name.
 	projectSigning map[string]SigningPolicy
@@ -161,7 +163,7 @@ func NewClient(opts ...Option) (*Client, error) {
 
 	// The project's signing key definitions also serve sources other than
 	// registries, so they are parsed even when the registries are replaced;
-	// its registry entries are only parsed when they are merged. Its
+	// its registry entries are only merged when no override is given. Its
 	// registries use the same policies as ProjectSigningPolicy returns.
 	var projectSigning map[string]SigningPolicy
 	if cfg.project != nil {
@@ -223,6 +225,7 @@ func NewClient(opts ...Option) (*Client, error) {
 		userAgent:          cfg.userAgent,
 		credentialResolver: credResolver,
 		router:             router,
+		hasProject:         cfg.project != nil,
 		projectSigning:     projectSigning,
 	}, nil
 }
@@ -264,11 +267,15 @@ func (c *Client) Registries() []Registry { return c.registries }
 // of the project that names it, such as an HTTP source in dbc.toml. A name
 // is looked up only in the project, never in the global config, and also
 // when WithBaseURL or WithRegistries replaces the registries; a name that
-// the project does not define is an error. It does not read a key file.
+// the project does not define is an error, as is any name when no project
+// configuration was given. It does not read a key file.
 // The project's registries that name the same definition share the policy,
 // so within one SigningOperation the first key read from that definition
 // serves both.
 func (c *Client) ProjectSigningPolicy(name string) (SigningPolicy, error) {
+	if !c.hasProject {
+		return SigningPolicy{}, fmt.Errorf("signing_key %q cannot be looked up without a project configuration", name)
+	}
 	policy, ok := c.projectSigning[name]
 	if !ok {
 		return SigningPolicy{}, fmt.Errorf("signing_key %q is not defined in [signing_keys] of the project", name)
