@@ -172,7 +172,7 @@ For a driver locked to a registry, omitting `source` keeps using that registry w
 
 To move a locked driver to another registry or between a registry and an HTTP source, set its `source` and run [`dbc lock`](../reference/cli.md#lock). `dbc sync` stops when the declared source differs from the lock. Removing a locked driver's HTTP source stops both commands without searching registries for that driver.
 
-A driver resolved again, from the same source or another, must keep its `signer`: for a signed source, the same OpenPGP primary key fingerprint. Each unsigned source counts as a signer of its own.
+A driver resolved again, from the same source or another, must keep its `signer`: for a signed source, the same OpenPGP primary key fingerprint. Each unsigned source counts as a signer of its own, so changing the URL template of an unsigned HTTP source also changes the signer. To accept that change, remove only that driver's lock entry and run `dbc lock`.
 
 The `signer` is the key that the driver's source is configured with: the key built into dbc for the default registries, or the `signing_key` of the registry (see [Signing keys](../concepts/driver_registry.md#signing-keys)) or [HTTP source](../reference/driver_list.md#http-source). For a source declared unsigned with `signing_key = false`, it is:
 

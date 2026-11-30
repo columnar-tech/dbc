@@ -299,7 +299,7 @@ dbc sync --file dbc.toml
 
 `--locked` {{ since_version('v0.4.0') }}
 
-:   Install from the lockfile without updating it or fetching a registry index. Fails before downloading any driver if the lockfile is missing or version 1, the current platform is excluded by the driver list, or a driver has no recorded artifact for the current platform. The lockfile must match the driver list's drivers and platforms, and each locked entry must satisfy the list's version constraint, pre-release setting, and any explicit source. Run [`dbc lock`](#lock) to create or update the lockfile.
+:   Install from the lockfile without updating it or fetching a registry index or checksum file. Fails before downloading any driver if the lockfile is missing or version 1, the current platform is excluded by the driver list, or a driver has no recorded artifact for the current platform. The lockfile must match the driver list's drivers and platforms, and each locked entry must satisfy the list's version constraint, pre-release setting, and any explicit source. A driver with an HTTP source must keep the same URL template and exact version, including build metadata. Run [`dbc lock`](#lock) to create or update the lockfile.
 
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
 

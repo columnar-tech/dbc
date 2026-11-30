@@ -174,22 +174,25 @@ requested version.
 ```toml
 [drivers.example]
 version = "1.2.0"
-source = {
-  type = "http",
-  url = "https://example.com/releases/download/v{version}/example_{os}_{arch}_v{version}.tar.gz",
-  checksum_url = "https://example.com/releases/download/v{version}/SHA256SUMS",
-  signing_key = false,
-}
+
+[drivers.example.source]
+type = "http"
+url = "https://example.com/releases/download/v{version}/example_{os}_{arch}_v{version}.tar.gz"
+checksum_url = "https://example.com/releases/download/v{version}/SHA256SUMS"
+signing_key = false
 ```
 
 - `url`: required. An HTTP(S) URL without user information, a query, or a
   fragment. Its path can contain `{version}`, `{os}`, and `{arch}`. The OS and
   architecture use dbc's [platform spellings](supported_platforms.md), such as
-  `linux` and `amd64`.
+  `linux` and `amd64`. HTTP sources reject musl and architecture variant
+  targets, such as `linux_amd64_musl` and `linux_amd64_v3`, because the URL
+  cannot tell them from the plain target.
 - `checksum_url`: optional. An HTTP(S) URL with the same rules and variables
-  as `url`. It must use HTTPS when `url` does. The file can contain a single
-  SHA-256 hash if it serves one archive, or `sha256sum` lines matched by the
-  filename in each archive URL.
+  as `url`. It must use HTTPS when `url` does. Use GNU `sha256sum` lines
+  (`<hash>  <filename>` or `<hash> *<filename>`); dbc matches the filename to
+  the last segment of the archive URL. A file that serves a single archive may
+  contain just its SHA-256 hash.
 - `signing_key`: a name from `[signing_keys]` in the same `dbc.toml`. Omit it
   to use dbc's built-in key, or set it to `false` for an unsigned package.
 
