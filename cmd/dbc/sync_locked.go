@@ -313,7 +313,8 @@ func (p *syncPlanner) checkLockedHTTP(spec driverSpec, d lockedDriver, v *semver
 	if err != nil {
 		return plannedDriver{}, false
 	}
-	ok := src.lockedSource().sameSource(d.Source)
+	sameSource := src.lockedSource().sameSource(d.Source)
+	ok := sameSource
 	var signer packageSigner
 	if policy, err := src.policy(p.projectSigningPolicy); err != nil {
 		problems.addTrust(fmt.Errorf("driver %s: %w", d.Name, err))
@@ -322,7 +323,9 @@ func (p *syncPlanner) checkLockedHTTP(spec driverSpec, d lockedDriver, v *semver
 		problems.addTrust(err)
 		ok = false
 	}
-	if !ok {
+	// The recorded URLs are only checked against the same template, but
+	// also when the signer is not accepted.
+	if !sameSource {
 		return plannedDriver{}, false
 	}
 	// An unsupported target of the driver list is reported once, not again
@@ -347,6 +350,9 @@ func (p *syncPlanner) checkLockedHTTP(spec driverSpec, d lockedDriver, v *semver
 	if i < 0 {
 		problems.mismatches = append(problems.mismatches, fmt.Sprintf("driver %s %s has no artifact for this platform (%s) in the lock file",
 			d.Name, d.Version, p.target))
+		return plannedDriver{}, false
+	}
+	if !ok {
 		return plannedDriver{}, false
 	}
 	pd := plannedDriver{Name: d.Name, Entry: d, Signer: signer, http: &httpPlan{},

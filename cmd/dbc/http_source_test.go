@@ -818,6 +818,13 @@ func (suite *SubcommandTestSuite) TestSyncLockedHTTPSource() {
 			want:     []string{"but the url of the driver list gives " + f.URL + hostArchive, relockDriverHint("httpdrv")},
 		},
 		{
+			name: "a recorded URL that the template does not give and another signer",
+			replacer: strings.NewReplacer("/v1.0.0/drv_linux_amd64.tar.gz", "/v1.0.0/other_linux_amd64.tar.gz",
+				"[drivers.signer]\ntype = 'none'", "[drivers.signer]\ntype = 'openpgp'\nfingerprint = '"+key.GetFingerprint()+"'"),
+			want: []string{"but the url of the driver list gives " + f.URL + hostArchive,
+				"pins the signing key " + key.GetFingerprint() + ", but the configuration of its source selects no signing key"},
+		},
+		{
 			name: "no artifact for this platform",
 			replacer: strings.NewReplacer("os = 'linux'\narch = 'amd64'\nlibc = 'gnu'", "os = 'macos'\narch = 'arm64'",
 				"/v1.0.0/drv_linux_amd64.tar.gz", "/v1.0.0/drv_macos_arm64.tar.gz"),
