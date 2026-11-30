@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/resolution"
@@ -220,6 +221,20 @@ func TestPlanLocked(t *testing.T) {
 		var lockedErr *lockedSyncError
 		require.ErrorAs(t, err, &lockedErr)
 		assert.NotContains(t, err.Error(), signerChangeHint)
+	})
+
+	t.Run("a registry entry is not replayed for an HTTP source", func(t *testing.T) {
+		f := newPlanFixture(t)
+		template := "https://example.com/v{version}/alpha_{os}_{arch}.tar.gz"
+		http := driverSpec{Source: &driverSource{Type: sourceTypeHTTP, URL: &template}, exact: semver.MustParse("1.0.0")}
+		_, err := planLocked(&f.planner, listOf(map[string]driverSpec{"alpha": http}), v2Lock(lockedAlpha("1.0.0", linux)).V2)
+		var lockedErr *lockedSyncError
+		require.ErrorAs(t, err, &lockedErr)
+		assert.Equal(t, []string{"driver alpha: the driver list takes it from an HTTP source, but the lock file has it from registry https://registry.example.com"},
+			lockedErr.mismatches)
+		assert.Empty(t, lockedErr.trust, "the registry is not bound")
+		assert.Zero(t, f.indexCalls)
+		assert.Empty(t, f.boundIndexed)
 	})
 
 	t.Run("a failure to load the registries is one error", func(t *testing.T) {

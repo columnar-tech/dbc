@@ -805,6 +805,44 @@ func (suite *SubcommandTestSuite) TestSyncLockedHTTPSource() {
 			},
 		},
 	}
+	// Lock files changed by hand: a recorded URL that the template does not
+	// give, and no artifact for this platform.
+	tampered := []struct {
+		name     string
+		replacer *strings.Replacer
+		want     []string
+	}{
+		{
+			name:     "a recorded URL that the template does not give",
+			replacer: strings.NewReplacer("/v1.0.0/drv_linux_amd64.tar.gz", "/v1.0.0/other_linux_amd64.tar.gz"),
+			want:     []string{"but the url of the driver list gives " + f.URL + hostArchive, relockDriverHint("httpdrv")},
+		},
+		{
+			name: "no artifact for this platform",
+			replacer: strings.NewReplacer("os = 'linux'\narch = 'amd64'\nlibc = 'gnu'", "os = 'macos'\narch = 'arm64'",
+				"/v1.0.0/drv_linux_amd64.tar.gz", "/v1.0.0/drv_macos_arm64.tar.gz"),
+			want: []string{"driver httpdrv 1.0.0 has no artifact for this platform (linux_amd64)"},
+		},
+	}
+	for _, tt := range tampered {
+		suite.Run(tt.name, func() {
+			changed := tt.replacer.Replace(string(lock))
+			suite.Require().NotEqual(string(lock), changed)
+			suite.Require().NoError(os.WriteFile(suite.lockPath(), []byte(changed), 0o644))
+			defer func() { suite.Require().NoError(os.WriteFile(suite.lockPath(), lock, 0o644)) }()
+			var counters syncCounters
+			before := f.total()
+			out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Locked: true}.GetModelCustom(counters.counted(httpBase())))
+			for _, want := range tt.want {
+				suite.Contains(out, want)
+			}
+			suite.Zero(counters.index)
+			suite.Equal(before, f.total(), "nothing is downloaded")
+			suite.Equal(changed, string(suite.readLockBytes()))
+			suite.driverIsNotInstalled("httpdrv")
+		})
+	}
+
 	for _, tt := range failures {
 		suite.Run(tt.name, func() {
 			listPath := suite.writeList(tt.list)
