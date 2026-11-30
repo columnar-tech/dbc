@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
@@ -65,6 +66,10 @@ func lockMismatches(list DriversList, lock lockFileV2) ([]string, error) {
 			continue
 		}
 		spec = spec.withPrerelease()
+		if spec.isHTTP() || d.Source.Type == lockSourceHTTP {
+			mismatches = append(mismatches, httpMismatches(name, spec, d, list.Registries)...)
+			continue
+		}
 		if spec.Source != nil {
 			// Unlike validateDriverSources, an invalid source is one more
 			// difference to report, not the end of the check.
@@ -86,6 +91,38 @@ func lockMismatches(list DriversList, lock lockFileV2) ([]string, error) {
 		}
 	}
 	return mismatches, nil
+}
+
+// httpMismatches returns the differences between the driver list and the
+// lock entry d of a driver that either of them takes from an HTTP source:
+// the source and its url template, and the exact version.
+func httpMismatches(name string, spec driverSpec, d lockedDriver, entries []dbc.RegistryEntry) []string {
+	if !spec.isHTTP() {
+		if spec.Source == nil {
+			return []string{fmt.Sprintf("driver %s: the lock file has it from an HTTP source, which the driver list no longer declares; "+
+				"restore the HTTP source, or set the driver's source to a registry and run `dbc lock`", name)}
+		}
+		target, err := spec.Source.target(entries)
+		if err != nil {
+			return []string{fmt.Sprintf("driver %s: %v", name, err)}
+		}
+		return []string{fmt.Sprintf("driver %s: the driver list takes it from %s, but the lock file has it from an HTTP source", name, target.identity)}
+	}
+	src, err := spec.Source.http()
+	if err != nil {
+		return []string{fmt.Sprintf("driver %s: %v", name, err)}
+	}
+	var mismatches []string
+	switch {
+	case d.Source.Type != lockSourceHTTP:
+		mismatches = append(mismatches, fmt.Sprintf("driver %s: the driver list takes it from an HTTP source, but the lock file has it from %s", name, d.Source))
+	case !src.lockedSource().sameSource(d.Source):
+		mismatches = append(mismatches, fmt.Sprintf("driver %s: the url of its HTTP source differs from the one it was locked with", name))
+	}
+	if spec.exact != nil && spec.exact.String() != d.Version {
+		mismatches = append(mismatches, fmt.Sprintf("driver %s: version %s in the lock file is not %s", name, d.Version, spec.exact))
+	}
+	return mismatches
 }
 
 // sameTargets reports whether two sets of canonical targets are equal. A
@@ -153,6 +190,17 @@ func (e *lockedSyncError) Error() string {
 	return b.String()
 }
 
+// addTrust records the trust problem err. A signer mismatch is listed
+// without how to accept it, which the error tells once.
+func (e *lockedSyncError) addTrust(err error) {
+	if mismatch, ok := errors.AsType[*signerMismatchError](err); ok {
+		e.trust = append(e.trust, mismatch.problem())
+		e.signerChanged = true
+		return
+	}
+	e.trust = append(e.trust, err.Error())
+}
+
 func writeItems(b *strings.Builder, items []string) {
 	for _, item := range items {
 		fmt.Fprintf(b, "  - %s\n", item)
@@ -171,7 +219,7 @@ func planLocked(p *syncPlanner, list DriversList, lock lockFileV2) ([]plannedDri
 	if err != nil {
 		return nil, err
 	}
-	replays, problems, err := p.checkLockedReplay(list, lock)
+	planned, problems, err := p.checkLockedReplay(list, lock)
 	if err != nil {
 		return nil, err
 	}
@@ -179,25 +227,21 @@ func planLocked(p *syncPlanner, list DriversList, lock lockFileV2) ([]plannedDri
 	if len(problems.mismatches) > 0 || len(problems.trust) > 0 {
 		return nil, &problems
 	}
-	planned := make([]plannedDriver, len(replays))
-	for i, r := range replays {
-		planned[i] = r.planned()
-	}
 	return planned, nil
 }
 
 // checkLockedReplay replays the lock entry of every driver of the driver
-// list with replayLock and collects all of their problems, instead of
-// stopping at the first one or completing an entry from an index as the
-// normal plan does: the platform must be declared and every entry must have
-// an artifact for it, a configured registry and the signer that the
-// registry selects. It returns the replays only when it found no problem.
-// Entries of drivers that the driver list does not have are left to
-// lockMismatches.
+// list, with replayLock or checkLockedHTTP, and collects all of their
+// problems, instead of stopping at the first one or completing an entry as
+// the normal plan does: the platform must be declared and every entry must
+// have an artifact for it, and the signer that its source selects. It
+// returns the planned drivers only when it found no problem. Entries of
+// drivers that the driver list does not have, and changes of the source,
+// are left to lockMismatches.
 //
 // lock must be valid, as readLockFile returns it; an invalid locked version
 // is an error, not a problem.
-func (p *syncPlanner) checkLockedReplay(list DriversList, lock lockFileV2) ([]lockReplay, lockedSyncError, error) {
+func (p *syncPlanner) checkLockedReplay(list DriversList, lock lockFileV2) ([]plannedDriver, lockedSyncError, error) {
 	var problems lockedSyncError
 	platforms, err := list.targetPlatforms()
 	if err != nil {
@@ -211,26 +255,30 @@ func (p *syncPlanner) checkLockedReplay(list DriversList, lock lockFileV2) ([]lo
 		problems.mismatches = append(problems.mismatches, undeclaredHostError(p.target, platforms).Error())
 	}
 
-	var replays []lockReplay
+	var planned []plannedDriver
 	drivers := slices.Clone(lock.Drivers)
 	slices.SortFunc(drivers, func(a, b lockedDriver) int { return strings.Compare(a.Name, b.Name) })
 	for _, d := range drivers {
-		if _, ok := list.Drivers[d.Name]; !ok {
+		spec, ok := list.Drivers[d.Name]
+		if !ok {
 			continue
 		}
 		v, err := semver.NewVersion(d.Version)
 		if err != nil {
 			return nil, problems, fmt.Errorf("driver %s: invalid locked version: %w", d.Name, err)
 		}
+		if spec.isHTTP() || d.Source.Type == lockSourceHTTP {
+			if pd, ok := p.checkLockedHTTP(spec, d, v, hostDeclared, &problems); ok {
+				planned = append(planned, pd)
+			}
+			continue
+		}
 		r, err := p.replayLock(d.Name, d, v)
 		if err != nil {
 			return nil, problems, err
 		}
-		if mismatch, ok := errors.AsType[*signerMismatchError](r.trustErr); ok {
-			problems.trust = append(problems.trust, mismatch.problem())
-			problems.signerChanged = true
-		} else if r.trustErr != nil {
-			problems.trust = append(problems.trust, r.trustErr.Error())
+		if r.trustErr != nil {
+			problems.addTrust(r.trustErr)
 		}
 		switch {
 		case !hostDeclared:
@@ -240,11 +288,65 @@ func (p *syncPlanner) checkLockedReplay(list DriversList, lock lockFileV2) ([]lo
 		case r.artifactErr != nil:
 			problems.mismatches = append(problems.mismatches, r.artifactErr.Error())
 		default:
-			replays = append(replays, r)
+			planned = append(planned, r.planned())
 		}
 	}
 	if len(problems.mismatches) > 0 || len(problems.trust) > 0 {
 		return nil, problems, nil
 	}
-	return replays, problems, nil
+	return planned, problems, nil
+}
+
+// checkLockedHTTP replays the lock entry d of version v of a driver that
+// the driver list or the lock file takes from an HTTP source, recording its
+// problems, and reports whether it can be installed as planned. Like
+// planHTTP, it checks the signer that the source selects and the recorded
+// URLs, but it never fetches a checksum file or adds an artifact. A
+// different source, url template or version is left to httpMismatches;
+// the registries are never consulted.
+func (p *syncPlanner) checkLockedHTTP(spec driverSpec, d lockedDriver, v *semver.Version, hostDeclared bool, problems *lockedSyncError) (plannedDriver, bool) {
+	if !spec.isHTTP() || d.Source.Type != lockSourceHTTP {
+		return plannedDriver{}, false
+	}
+	src, err := spec.Source.http()
+	if err != nil || !src.lockedSource().sameSource(d.Source) {
+		return plannedDriver{}, false
+	}
+	ok := true
+	var signer packageSigner
+	if policy, err := src.policy(p.projectSigningPolicy); err != nil {
+		problems.addTrust(fmt.Errorf("driver %s: %w", d.Name, err))
+		ok = false
+	} else if signer, err = p.trustedSigner(d.Name, d.Signer, policy); err != nil {
+		problems.addTrust(err)
+		ok = false
+	}
+	if err := checkHTTPArtifacts(d.Name, src, d, v); err != nil {
+		problems.mismatches = append(problems.mismatches, err.Error())
+		ok = false
+	}
+	if !hostDeclared {
+		return plannedDriver{}, false
+	}
+	host, err := resolution.TargetFromPlatformTuple(p.target)
+	if err != nil {
+		problems.mismatches = append(problems.mismatches, err.Error())
+		return plannedDriver{}, false
+	}
+	i := slices.IndexFunc(d.Artifacts, func(a lockedArtifact) bool { return a.Target == host })
+	if i < 0 {
+		problems.mismatches = append(problems.mismatches, fmt.Sprintf("driver %s %s has no artifact for this platform (%s) in the lock file",
+			d.Name, d.Version, p.target))
+		return plannedDriver{}, false
+	}
+	if !ok {
+		return plannedDriver{}, false
+	}
+	pd := plannedDriver{Name: d.Name, Entry: d, Signer: signer, http: &httpPlan{},
+		Package: dbc.PkgInfo{Driver: dbc.Driver{Title: d.Name, Path: d.Name}, Version: v}}
+	if err := p.setHostArtifact(&pd, d.Artifacts[i]); err != nil {
+		problems.mismatches = append(problems.mismatches, err.Error())
+		return plannedDriver{}, false
+	}
+	return pd, true
 }

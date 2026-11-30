@@ -246,6 +246,9 @@ const (
 // archive, or lines of a hash and a file name as sha256sum writes them
 // ("<hash>  <name>" or "<hash> *<name>"), matched against the last segment
 // of the archive URL.
+// checksumFormatHint tells which format of checksum file dbc reads.
+const checksumFormatHint = `dbc reads the output of GNU sha256sum ("<hash>  <file name>"), not the BSD tag format`
+
 func checksumFor(body []byte, archive *url.URL, single bool) (string, error) {
 	if len(body) > maxChecksumFile {
 		return "", fmt.Errorf("the checksum file is larger than %d bytes", maxChecksumFile)
@@ -268,7 +271,7 @@ func checksumFor(body []byte, archive *url.URL, single bool) (string, error) {
 		}
 		lines++
 		if len(line) < 64 || !isHex(line[:64]) {
-			return "", errors.New("the checksum file has a line that does not start with a SHA-256 hash")
+			return "", errors.New("the checksum file has a line that does not start with a SHA-256 hash; " + checksumFormatHint)
 		}
 		hash, rest := strings.ToLower(line[:64]), line[64:]
 		if rest == "" {
@@ -278,7 +281,7 @@ func checksumFor(body []byte, archive *url.URL, single bool) (string, error) {
 		// sha256sum separates the hash and the name with a space and a
 		// mode character: a space for text mode, * for binary mode.
 		if len(rest) < 3 || rest[0] != ' ' || (rest[1] != ' ' && rest[1] != '*') {
-			return "", errors.New("the checksum file has a line that is not a hash and a file name as sha256sum writes them")
+			return "", errors.New("the checksum file has a line that is not a hash and a file name as sha256sum writes them; " + checksumFormatHint)
 		}
 		if rest[2:] != name {
 			continue

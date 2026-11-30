@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/internal/resolution"
 )
@@ -50,16 +51,68 @@ type httpPending struct {
 func (p httpPending) measured() bool { return p.checksum == nil }
 
 // httpTargets returns the targets that a driver with an HTTP source is
-// locked for: the declared platforms, or the current one.
+// locked for: the declared platforms, or the current one. Each must be one
+// that HTTP sources support (see checkHTTPTarget).
 func (p *syncPlanner) httpTargets() ([]resolution.Target, error) {
-	if p.platforms != nil {
-		return p.platforms, nil
+	targets := p.platforms
+	if targets == nil {
+		host, err := resolution.TargetFromPlatformTuple(p.target)
+		if err != nil {
+			return nil, err
+		}
+		targets = []resolution.Target{host}
 	}
-	host, err := resolution.TargetFromPlatformTuple(p.target)
+	for _, t := range targets {
+		if err := checkHTTPTarget(t); err != nil {
+			return nil, err
+		}
+	}
+	return targets, nil
+}
+
+// checkHTTPTarget rejects a musl or variant target. A url template only has
+// {os} and {arch}, so it would give such a target the archive of the plain
+// gnu target, and nothing at installation checks the platform of an archive.
+func checkHTTPTarget(t resolution.Target) error {
+	if t.LibC == "musl" || t.Variant != "" {
+		return fmt.Errorf("HTTP sources do not support the target %s, because url templates cannot distinguish musl or architecture variants", targetTuple(t))
+	}
+	return nil
+}
+
+// checkHTTPArtifacts checks every recorded artifact of the lock entry d of
+// version v against the source src of the driver list: its target must be
+// one that HTTP sources support, and its URL the one that the url template
+// gives. A recorded URL that the template no longer gives is never used.
+func checkHTTPArtifacts(name string, src httpSource, d lockedDriver, v *semver.Version) error {
+	for _, a := range d.Artifacts {
+		if err := checkHTTPTarget(a.Target); err != nil {
+			return fmt.Errorf("driver %s: the lock file has an artifact for %s, but %w; run `dbc lock` to lock it again", name, targetTuple(a.Target), err)
+		}
+		u, err := src.url.expand(v, a.Target)
+		if err != nil {
+			return fmt.Errorf("driver %s: %w", name, err)
+		}
+		if a.Location.Kind != resolution.ArtifactLocationURL || a.Location.Value != u.String() {
+			return fmt.Errorf("driver %s: the lock file has %s for %s, but the url of the driver list gives %s; run `dbc lock` to lock it again",
+				name, a.Location.Value, targetTuple(a.Target), u)
+		}
+	}
+	return nil
+}
+
+// setHostArtifact makes the recorded artifact a of the current target the
+// package that pd installs.
+func (p *syncPlanner) setHostArtifact(pd *plannedDriver, a lockedArtifact) error {
+	u, err := url.Parse(a.Location.Value)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("driver %s: %w", pd.Name, err)
 	}
-	return []resolution.Target{host}, nil
+	pd.Package.PlatformTuple = p.target
+	pd.Package.Path = u
+	pd.Package.ArchiveSHA256 = strings.TrimPrefix(a.Hash, lockHashPrefix)
+	pd.ArchiveSize = a.Size
+	return nil
 }
 
 // planHTTP plans a driver with an HTTP source. It never fetches anything:
@@ -83,6 +136,10 @@ func (p *syncPlanner) planHTTP(name string, spec driverSpec, old *lockedDriver) 
 		return plannedDriver{}, fmt.Errorf("driver %s: %w", name, err)
 	}
 	source := src.lockedSource()
+	targets, err := p.httpTargets()
+	if err != nil {
+		return plannedDriver{}, fmt.Errorf("driver %s: %w", name, err)
+	}
 
 	var artifacts []lockedArtifact
 	replay := old != nil && old.Source.sameSource(source) && old.Version == v.String()
@@ -94,15 +151,8 @@ func (p *syncPlanner) planHTTP(name string, spec driverSpec, old *lockedDriver) 
 		if signer, err = p.trustedSigner(name, old.Signer, policy); err != nil {
 			return plannedDriver{}, err
 		}
-		for _, a := range old.Artifacts {
-			u, err := src.url.expand(v, a.Target)
-			if err != nil {
-				return plannedDriver{}, fmt.Errorf("driver %s: %w", name, err)
-			}
-			if a.Location.Kind != resolution.ArtifactLocationURL || a.Location.Value != u.String() {
-				return plannedDriver{}, fmt.Errorf("driver %s: the lock file has %s for %s, but the url of the driver list gives %s; run `dbc lock` to lock it again",
-					name, a.Location.Value, targetTuple(a.Target), u)
-			}
+		if err := checkHTTPArtifacts(name, src, *old, v); err != nil {
+			return plannedDriver{}, err
 		}
 		artifacts = slices.Clone(old.Artifacts)
 	} else {
@@ -117,10 +167,6 @@ func (p *syncPlanner) planHTTP(name string, spec driverSpec, old *lockedDriver) 
 		}
 	}
 
-	targets, err := p.httpTargets()
-	if err != nil {
-		return plannedDriver{}, err
-	}
 	var plan httpPlan
 	for _, t := range targets {
 		if slices.ContainsFunc(artifacts, func(a lockedArtifact) bool { return a.Target == t }) {
@@ -169,14 +215,9 @@ func (p *syncPlanner) planHTTP(name string, spec driverSpec, old *lockedDriver) 
 	// A recorded artifact of a platform that is no longer declared is kept,
 	// but not installed.
 	if i := slices.IndexFunc(artifacts, func(a lockedArtifact) bool { return a.Target == host }); i >= 0 && slices.Contains(targets, host) {
-		u, err := url.Parse(artifacts[i].Location.Value)
-		if err != nil {
-			return plannedDriver{}, fmt.Errorf("driver %s: %w", name, err)
+		if err := p.setHostArtifact(&pd, artifacts[i]); err != nil {
+			return plannedDriver{}, err
 		}
-		pd.Package.PlatformTuple = p.target
-		pd.Package.Path = u
-		pd.Package.ArchiveSHA256 = strings.TrimPrefix(artifacts[i].Hash, lockHashPrefix)
-		pd.ArchiveSize = artifacts[i].Size
 	}
 	return pd, nil
 }

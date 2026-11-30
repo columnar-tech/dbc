@@ -142,7 +142,7 @@ func TestChecksumFor(t *testing.T) {
 	for _, tc := range []struct{ want, body string }{
 		{"does not list", b + "  other.tar.gz\n"},
 		{"more than once", a + "  drv_linux_amd64.tar.gz\n" + a + "  drv_linux_amd64.tar.gz\n"},
-		{"does not start with a SHA-256", "SHA256 (drv_linux_amd64.tar.gz) = " + a + "\n"},
+		{"does not start with a SHA-256 hash; " + checksumFormatHint, "SHA256 (drv_linux_amd64.tar.gz) = " + a + "\n"},
 		{"as sha256sum writes them", a + "\tdrv_linux_amd64.tar.gz\n"},
 		{"as sha256sum writes them", a + " \n"},
 		{"as sha256sum writes them", a + " drv_linux_amd64.tar.gz\n"},
@@ -733,4 +733,123 @@ func (suite *SubcommandTestSuite) TestLockHTTPSourcesWithTheSameFileName() {
 	suite.Contains(out, "have the same file name drv.tar.gz")
 	suite.Zero(f.total())
 	suite.NoFileExists(suite.lockPath())
+}
+
+// TestSyncLockedHTTPSource pins that dbc sync --locked installs a driver of
+// an HTTP source from its lock entry without fetching a checksum file or an
+// index, and reports every change of the source, its url template, its
+// version and its signer together, without consulting the registries.
+func (suite *SubcommandTestSuite) TestSyncLockedHTTPSource() {
+	suite.skipUnlessLinuxAMD64()
+	key := generateHTTPTestKey(suite.T(), "acme")
+	armored, err := key.GetArmoredPublicKey()
+	suite.Require().NoError(err)
+	keys := "[signing_keys.acme]\ntype = 'openpgp'\npublic_key = '''\n" + armored + "\n'''\n\n"
+
+	f := newHTTPFiles(suite.T())
+	f.files[hostArchive] = httpArchive(suite.T(), "1.0.0", nil)
+	listPath := suite.httpList(f, keys, "signing_key = false\n")
+	suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(httpBase()))
+	lock := suite.readLockBytes()
+
+	suite.Run("the lock entry is installed as recorded", func() {
+		var counters syncCounters
+		before := f.count(hostArchive)
+		suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, Locked: true}.GetModelCustom(counters.counted(httpBase())))
+		suite.driverIsInstalledWithVersion("httpdrv", "1.0.0", true)
+		suite.Equal(before+1, f.count(hostArchive))
+		suite.Zero(counters.index)
+		suite.Zero(counters.boundIndex)
+		suite.Equal(lock, suite.readLockBytes())
+		suite.Require().NoError(config.UninstallDriver(getConfig(suite.configLevel), suite.getInstalledDriver("httpdrv")))
+	})
+
+	failures := []struct {
+		name, list string
+		want       []string
+	}{
+		{
+			name: "the declaration is removed",
+			list: keys + "[drivers.httpdrv]\n",
+			want: []string{"which the driver list no longer declares", "restore the HTTP source"},
+		},
+		{
+			name: "a registry is named instead",
+			list: keys + "[drivers.httpdrv]\nsource = { type = 'registry', url = 'https://registry.example.com' }\n",
+			want: []string{"the driver list takes it from https://registry.example.com, but the lock file has it from an HTTP source"},
+		},
+		{
+			name: "the url template, the version and the signer change together",
+			list: keys + "[drivers.httpdrv]\nversion = '=1.0.0'\n[drivers.httpdrv.source]\ntype = 'http'\n" +
+				"url = '" + f.URL + "/other/v{version}/drv_{os}_{arch}.tar.gz'\nsigning_key = 'acme'\n",
+			want: []string{"the url of its HTTP source differs from the one it was locked with"},
+		},
+		{
+			name: "the version and the signer change",
+			list: keys + "[drivers.httpdrv]\nversion = '=1.0.0+build.2'\n[drivers.httpdrv.source]\ntype = 'http'\n" +
+				"url = '" + f.URL + "/v{version}/drv_{os}_{arch}.tar.gz'\nsigning_key = 'acme'\n",
+			want: []string{
+				"version 1.0.0 in the lock file is not 1.0.0+build.2",
+				"pins no signing key (an unsigned source), but the configuration of its source selects the signing key " + key.GetFingerprint(),
+				signerChangeHint,
+			},
+		},
+	}
+	for _, tt := range failures {
+		suite.Run(tt.name, func() {
+			listPath := suite.writeList(tt.list)
+			var counters syncCounters
+			before := f.total()
+			out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Locked: true}.GetModelCustom(counters.counted(httpBase())))
+			for _, want := range tt.want {
+				suite.Contains(out, want)
+			}
+			suite.NotContains(out, "not among the configured registries")
+			suite.Zero(counters.index)
+			suite.Zero(counters.boundIndex)
+			suite.Equal(before, f.total(), "nothing is downloaded")
+			suite.Equal(lock, suite.readLockBytes())
+			suite.driverIsNotInstalled("httpdrv")
+		})
+	}
+}
+
+// TestHTTPSourceRejectsMuslAndVariantTargets pins that a url template, which
+// cannot tell a musl or variant target from the plain one, is never locked
+// or replayed for such a target.
+func (suite *SubcommandTestSuite) TestHTTPSourceRejectsMuslAndVariantTargets() {
+	suite.skipUnlessLinuxAMD64()
+	for _, platform := range []string{"linux_amd64_musl", "linux_amd64_v3"} {
+		suite.Run("declared "+platform, func() {
+			f := newHTTPFiles(suite.T())
+			f.files[hostArchive] = httpArchive(suite.T(), "1.0.0", nil)
+			listPath := suite.httpList(f, "platforms = ['linux_amd64', '"+platform+"']\n\n", "signing_key = false\n")
+			out := suite.runCmdErr(LockCmd{Path: listPath}.GetModelCustom(httpBase()))
+			suite.Contains(out, "HTTP sources do not support the target "+platform)
+			suite.Zero(f.total())
+			suite.NoFileExists(suite.lockPath())
+		})
+	}
+
+	suite.Run("recorded in the lock file", func() {
+		f := newHTTPFiles(suite.T())
+		f.files[hostArchive] = httpArchive(suite.T(), "1.0.0", nil)
+		listPath := suite.httpList(f, "", "signing_key = false\n")
+		suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(httpBase()))
+		lock := strings.Replace(string(suite.readLockBytes()), "libc = 'gnu'", "libc = 'musl'", 1)
+		suite.Require().NotEqual(string(suite.readLockBytes()), lock)
+		suite.Require().NoError(os.WriteFile(suite.lockPath(), []byte(lock), 0o644))
+		for _, cmd := range []commandModel{
+			SyncCmd{Path: listPath, Level: suite.configLevel},
+			SyncCmd{Path: listPath, Level: suite.configLevel, Locked: true},
+			LockCmd{Path: listPath},
+		} {
+			before := f.total()
+			out := suite.runCmdErr(cmd.GetModelCustom(httpBase()))
+			suite.Contains(out, "HTTP sources do not support the target linux_amd64_musl")
+			suite.Equal(before, f.total())
+			suite.Equal(lock, string(suite.readLockBytes()))
+		}
+		suite.Require().NoError(os.Remove(suite.lockPath()))
+	})
 }
