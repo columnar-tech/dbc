@@ -56,12 +56,10 @@ const (
 var (
 	knownLockSourceTypes = []string{lockSourceRegistry}
 	knownLockSignerTypes = []string{lockSignerOpenPGP, lockSignerNone}
-	// knownLockLocationKinds includes the path kind, which is known but not
-	// supported in lock files; validate rejects it.
-	knownLockLocationKinds = []resolution.ArtifactLocationKind{
-		resolution.ArtifactLocationURL, resolution.ArtifactLocationRegistryPath, resolution.ArtifactLocationPath,
-	}
-	knownLockEvidenceKinds = []resolution.EvidenceKind{resolution.EvidenceKindReleaseMetadata, resolution.EvidenceKindReleaseIndex}
+	// knownLockLocationKinds includes the path kind, which validate rejects
+	// for artifacts and allows for evidence.
+	knownLockLocationKinds = resolution.ArtifactLocationKinds()
+	knownLockEvidenceKinds = resolution.EvidenceKinds()
 )
 
 var (
@@ -271,6 +269,9 @@ func (lf lockFileV2) validate() error {
 		if err != nil || v.String() != d.Version {
 			return fmt.Errorf("driver %q has a non-canonical or invalid version %q", d.Name, d.Version)
 		}
+		if !slices.Contains(knownLockSignerTypes, d.Signer.Type) {
+			return fmt.Errorf("driver %q has unknown signer type %q", d.Name, d.Signer.Type)
+		}
 		switch d.Signer.Type {
 		case lockSignerOpenPGP:
 			if !lockFingerprintRE.MatchString(d.Signer.Fingerprint) {
@@ -280,8 +281,6 @@ func (lf lockFileV2) validate() error {
 			if d.Signer.Fingerprint != "" {
 				return fmt.Errorf("driver %q has signer type %q, which takes no fingerprint", d.Name, lockSignerNone)
 			}
-		default:
-			return fmt.Errorf("driver %q has unknown signer type %q", d.Name, d.Signer.Type)
 		}
 		if !slices.Contains(knownLockSourceTypes, d.Source.Type) {
 			return fmt.Errorf("driver %q has unknown source type %q", d.Name, d.Source.Type)
@@ -310,6 +309,7 @@ func (lf lockFileV2) validate() error {
 			if a.Format != "tar.gz" {
 				return fmt.Errorf("driver %q target %+v has unsupported format %q; expected tar.gz", d.Name, a.Target, a.Format)
 			}
+			// Every kind of knownLockLocationKinds needs a case here.
 			switch a.Location.Kind {
 			case resolution.ArtifactLocationRegistryPath:
 				if err := validateLockedPath(a.Location.Value); err != nil {
@@ -346,6 +346,7 @@ func (lf lockFileV2) validate() error {
 			return fmt.Errorf("driver %q: %w", d.Name, err)
 		}
 		for _, e := range d.Evidence {
+			// Every kind of knownLockLocationKinds needs a case here.
 			switch e.Location.Kind {
 			case resolution.ArtifactLocationURL:
 				if err := validateLockedURL(e.Location.Value); err != nil {
