@@ -300,19 +300,20 @@ func (p *syncPlanner) checkLockedReplay(list DriversList, lock lockFileV2) ([]pl
 // checkLockedHTTP replays the lock entry d of version v of a driver that
 // the driver list or the lock file takes from an HTTP source, recording its
 // problems, and reports whether it can be installed as planned. Like
-// planHTTP, it checks the signer that the source selects and the recorded
-// URLs, but it never fetches a checksum file or adds an artifact. A
-// different source, url template or version is left to httpMismatches;
-// the registries are never consulted.
+// planHTTP, it checks the targets, the signer that the source selects and
+// the recorded URLs, but it never fetches a checksum file or adds an
+// artifact. The signer is checked even when the url template changed; a
+// different source type, url template or version is left to
+// httpMismatches. The registries are never consulted.
 func (p *syncPlanner) checkLockedHTTP(spec driverSpec, d lockedDriver, v *semver.Version, hostDeclared bool, problems *lockedSyncError) (plannedDriver, bool) {
 	if !spec.isHTTP() || d.Source.Type != lockSourceHTTP {
 		return plannedDriver{}, false
 	}
 	src, err := spec.Source.http()
-	if err != nil || !src.lockedSource().sameSource(d.Source) {
+	if err != nil {
 		return plannedDriver{}, false
 	}
-	ok := true
+	ok := src.lockedSource().sameSource(d.Source)
 	var signer packageSigner
 	if policy, err := src.policy(p.projectSigningPolicy); err != nil {
 		problems.addTrust(fmt.Errorf("driver %s: %w", d.Name, err))
@@ -321,9 +322,18 @@ func (p *syncPlanner) checkLockedHTTP(spec driverSpec, d lockedDriver, v *semver
 		problems.addTrust(err)
 		ok = false
 	}
+	if !ok {
+		return plannedDriver{}, false
+	}
+	// An unsupported target of the driver list is reported once, not again
+	// for the artifact that the lock file records for it.
+	if _, err := p.httpTargets(); err != nil {
+		problems.mismatches = append(problems.mismatches, fmt.Sprintf("driver %s: %v", d.Name, err))
+		return plannedDriver{}, false
+	}
 	if err := checkHTTPArtifacts(d.Name, src, d, v); err != nil {
 		problems.mismatches = append(problems.mismatches, err.Error())
-		ok = false
+		return plannedDriver{}, false
 	}
 	if !hostDeclared {
 		return plannedDriver{}, false
@@ -337,9 +347,6 @@ func (p *syncPlanner) checkLockedHTTP(spec driverSpec, d lockedDriver, v *semver
 	if i < 0 {
 		problems.mismatches = append(problems.mismatches, fmt.Sprintf("driver %s %s has no artifact for this platform (%s) in the lock file",
 			d.Name, d.Version, p.target))
-		return plannedDriver{}, false
-	}
-	if !ok {
 		return plannedDriver{}, false
 	}
 	pd := plannedDriver{Name: d.Name, Entry: d, Signer: signer, http: &httpPlan{},

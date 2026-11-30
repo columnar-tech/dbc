@@ -780,9 +780,19 @@ func (suite *SubcommandTestSuite) TestSyncLockedHTTPSource() {
 		},
 		{
 			name: "the url template, the version and the signer change together",
-			list: keys + "[drivers.httpdrv]\nversion = '=1.0.0'\n[drivers.httpdrv.source]\ntype = 'http'\n" +
+			list: keys + "[drivers.httpdrv]\nversion = '=1.0.0+build.2'\n[drivers.httpdrv.source]\ntype = 'http'\n" +
 				"url = '" + f.URL + "/other/v{version}/drv_{os}_{arch}.tar.gz'\nsigning_key = 'acme'\n",
-			want: []string{"the url of its HTTP source differs from the one it was locked with"},
+			want: []string{
+				"the url of its HTTP source differs from the one it was locked with",
+				"version 1.0.0 in the lock file is not 1.0.0+build.2",
+				"pins no signing key (an unsigned source), but the configuration of its source selects the signing key " + key.GetFingerprint(),
+			},
+		},
+		{
+			name: "the signing key is not defined",
+			list: "[drivers.httpdrv]\nversion = '=1.0.0'\n[drivers.httpdrv.source]\ntype = 'http'\n" +
+				"url = '" + f.URL + "/v{version}/drv_{os}_{arch}.tar.gz'\nsigning_key = 'acme'\n",
+			want: []string{`signing_key "acme" is not defined`, "check the registries and signing keys"},
 		},
 		{
 			name: "the version and the signer change",
@@ -847,9 +857,43 @@ func (suite *SubcommandTestSuite) TestHTTPSourceRejectsMuslAndVariantTargets() {
 			before := f.total()
 			out := suite.runCmdErr(cmd.GetModelCustom(httpBase()))
 			suite.Contains(out, "HTTP sources do not support the target linux_amd64_musl")
+			suite.Contains(out, relockDriverHint("httpdrv"))
 			suite.Equal(before, f.total())
 			suite.Equal(lock, string(suite.readLockBytes()))
 		}
 		suite.Require().NoError(os.Remove(suite.lockPath()))
 	})
+}
+
+// TestSyncLockedHTTPSourceSigned pins that dbc sync --locked replays a
+// signed HTTP source whose key definition was renamed and whose checksum
+// URL changed, since neither changes what the lock entry pins, and only
+// downloads the archive.
+func (suite *SubcommandTestSuite) TestSyncLockedHTTPSourceSigned() {
+	suite.skipUnlessLinuxAMD64()
+	key := generateHTTPTestKey(suite.T(), "acme")
+	armored, err := key.GetArmoredPublicKey()
+	suite.Require().NoError(err)
+	keyDef := func(name string) string {
+		return "[signing_keys." + name + "]\ntype = 'openpgp'\npublic_key = '''\n" + armored + "\n'''\n\n"
+	}
+	f := newHTTPFiles(suite.T())
+	archive := httpArchive(suite.T(), "1.0.0", key)
+	f.files[hostArchive] = archive
+	f.files["/v1.0.0/SHA256SUMS"] = []byte(sha256Hex(archive) + "  drv_linux_amd64.tar.gz\n")
+	listPath := suite.httpList(f, keyDef("acme"), "signing_key = 'acme'\nchecksum_url = '"+f.URL+"/v{version}/SHA256SUMS'\n")
+	suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(httpBase()))
+	suite.Zero(f.count(hostArchive), "the hash comes from the checksum file")
+	lock := suite.readLockBytes()
+
+	listPath = suite.httpList(f, keyDef("renamed"), "signing_key = 'renamed'\nchecksum_url = '"+f.URL+"/moved/SHA256SUMS'\n")
+	var counters syncCounters
+	before := f.total()
+	out := suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, Locked: true, Json: true}.GetModelCustom(counters.counted(httpBase())))
+	suite.Contains(out, `"signature_verified":true`)
+	suite.Equal(before+1, f.total(), "only the archive is downloaded")
+	suite.Equal(1, f.count(hostArchive))
+	suite.Zero(counters.index)
+	suite.Zero(counters.boundIndex)
+	suite.Equal(lock, suite.readLockBytes())
 }

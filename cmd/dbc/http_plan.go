@@ -87,18 +87,24 @@ func checkHTTPTarget(t resolution.Target) error {
 func checkHTTPArtifacts(name string, src httpSource, d lockedDriver, v *semver.Version) error {
 	for _, a := range d.Artifacts {
 		if err := checkHTTPTarget(a.Target); err != nil {
-			return fmt.Errorf("driver %s: the lock file has an artifact for %s, but %w; run `dbc lock` to lock it again", name, targetTuple(a.Target), err)
+			return fmt.Errorf("driver %s: the lock file has an artifact for %s, but %w; %s", name, targetTuple(a.Target), err, relockDriverHint(name))
 		}
 		u, err := src.url.expand(v, a.Target)
 		if err != nil {
 			return fmt.Errorf("driver %s: %w", name, err)
 		}
 		if a.Location.Kind != resolution.ArtifactLocationURL || a.Location.Value != u.String() {
-			return fmt.Errorf("driver %s: the lock file has %s for %s, but the url of the driver list gives %s; run `dbc lock` to lock it again",
-				name, a.Location.Value, targetTuple(a.Target), u)
+			return fmt.Errorf("driver %s: the lock file has %s for %s, but the url of the driver list gives %s; %s",
+				name, a.Location.Value, targetTuple(a.Target), u, relockDriverHint(name))
 		}
 	}
 	return nil
+}
+
+// relockDriverHint tells how to lock a driver anew without changing the
+// lock entries of the other drivers.
+func relockDriverHint(name string) string {
+	return fmt.Sprintf("remove only the lock entry for driver %s and run `dbc lock` again", name)
 }
 
 // setHostArtifact makes the recorded artifact a of the current target the
