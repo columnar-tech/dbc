@@ -193,6 +193,45 @@ func TestPlanLocked(t *testing.T) {
 		assert.NotContains(t, err.Error(), "run `dbc lock` to update the lock file")
 	})
 
+	t.Run("a signer mismatch tells how to accept it once", func(t *testing.T) {
+		f := newPlanFixture(t)
+		beta := lockedNamed("beta", "1.0.0", linux)
+		beta.Signer.Fingerprint = "0000000000000000000000000000000000000000"
+		gamma := lockedNamed("gamma", "1.0.0", linux)
+		gamma.Signer.Fingerprint = "0000000000000000000000000000000000000000"
+		lock := v2Lock(lockedAlpha("1.0.0", linux), beta, gamma)
+		_, err := planLocked(&f.planner, listOf(map[string]driverSpec{"alpha": {}, "beta": {}, "gamma": {}}), lock.V2)
+		var lockedErr *lockedSyncError
+		require.ErrorAs(t, err, &lockedErr)
+		require.Len(t, lockedErr.trust, 2)
+		for _, item := range lockedErr.trust {
+			assert.Contains(t, item, "the configuration of its registry selects")
+			assert.NotContains(t, item, signerChangeHint)
+		}
+		assert.Equal(t, 1, strings.Count(err.Error(), signerChangeHint))
+		assert.True(t, strings.HasSuffix(err.Error(), signerChangeHint), "the hint follows the advice to check the configuration")
+	})
+
+	t.Run("an unconfigured registry does not tell how to change the key", func(t *testing.T) {
+		f := newPlanFixture(t)
+		unbound := lockedNamed("beta", "1.0.0", linux)
+		unbound.Source.URL = "https://unknown.example.com"
+		_, err := planLocked(&f.planner, listOf(map[string]driverSpec{"beta": {}}), v2Lock(unbound).V2)
+		var lockedErr *lockedSyncError
+		require.ErrorAs(t, err, &lockedErr)
+		assert.NotContains(t, err.Error(), signerChangeHint)
+	})
+
+	t.Run("a failure to load the registries is one error", func(t *testing.T) {
+		f := newPlanFixture(t)
+		f.planner.registries = func() ([]dbc.Registry, error) { return nil, errors.New("invalid registry configuration") }
+		lock := v2Lock(lockedAlpha("1.0.0", linux), lockedNamed("beta", "1.0.0", linux))
+		_, err := planLocked(&f.planner, listOf(map[string]driverSpec{"alpha": {}, "beta": {}}), lock.V2)
+		require.EqualError(t, err, "invalid registry configuration")
+		var lockedErr *lockedSyncError
+		assert.False(t, errors.As(err, &lockedErr), "it is not a trust problem of each driver")
+	})
+
 	t.Run("mismatches and problems of the plan are reported together", func(t *testing.T) {
 		f := newPlanFixture(t)
 		untrusted := lockedNamed("beta", "1.0.0", linux)

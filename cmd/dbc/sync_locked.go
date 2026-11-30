@@ -126,6 +126,10 @@ func versionMismatch(name string, spec driverSpec, v *semver.Version) string {
 type lockedSyncError struct {
 	mismatches []string
 	trust      []string
+	// signerChanged is set when a trust problem is a signer that the
+	// configuration selects instead of the pinned one. How to accept such a
+	// change is told once, after all problems.
+	signerChanged bool
 }
 
 func (e *lockedSyncError) Error() string {
@@ -142,6 +146,9 @@ func (e *lockedSyncError) Error() string {
 		b.WriteString("the configuration does not accept the lock file:\n")
 		writeItems(&b, e.trust)
 		b.WriteString("check the registries and signing keys in the configuration; updating the lock file would change what it pins")
+		if e.signerChanged {
+			b.WriteString("\n" + signerChangeHint)
+		}
 	}
 	return b.String()
 }
@@ -219,7 +226,10 @@ func (p *syncPlanner) checkLockedReplay(list DriversList, lock lockFileV2) ([]lo
 		if err != nil {
 			return nil, problems, err
 		}
-		if r.trustErr != nil {
+		if mismatch, ok := errors.AsType[*signerMismatchError](r.trustErr); ok {
+			problems.trust = append(problems.trust, mismatch.problem())
+			problems.signerChanged = true
+		} else if r.trustErr != nil {
 			problems.trust = append(problems.trust, r.trustErr.Error())
 		}
 		switch {

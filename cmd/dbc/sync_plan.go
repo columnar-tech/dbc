@@ -15,6 +15,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -343,7 +344,8 @@ func (r lockReplay) planned() plannedDriver {
 // key is checked before any index is fetched, archive is downloaded or lock
 // file is written, and never falls back to another key or registry. Each
 // check runs whenever what it needs is there, and its problem is recorded in
-// the replay; the error is only about this platform's target.
+// the replay; the error is about this platform's target or a failure to
+// load the configured registries, which is not about this entry.
 func (p *syncPlanner) replayLock(name string, d lockedDriver, v *semver.Version) (lockReplay, error) {
 	host, err := resolution.TargetFromPlatformTuple(p.target)
 	if err != nil {
@@ -354,6 +356,11 @@ func (p *syncPlanner) replayLock(name string, d lockedDriver, v *semver.Version)
 		r.host = &d.Artifacts[i]
 	}
 	r.bound, r.trustErr = p.bind(name, d.Source.URL)
+	// The registries could not be loaded at all: that is not a problem of
+	// this entry, and every other entry would report it again.
+	if cfgErr, ok := errors.AsType[*registryConfigError](r.trustErr); ok {
+		return lockReplay{}, cfgErr
+	}
 	if r.trustErr != nil {
 		return r, nil
 	}
@@ -565,10 +572,26 @@ func (p *syncPlanner) trustedSigner(name string, sig lockedSigner, bound boundRe
 		return packageSigner{}, err
 	}
 	if signer.locked() != sig {
-		return packageSigner{}, fmt.Errorf("driver %s: the lock file pins %s, but the configuration of its registry selects %s; %s",
-			name, sig, signer.locked(), signerChangeHint)
+		return packageSigner{}, &signerMismatchError{name: name, locked: sig, selected: signer.locked()}
 	}
 	return signer, nil
+}
+
+// signerMismatchError reports that the configuration of a registry selects
+// another signer than the one a lock entry pins.
+type signerMismatchError struct {
+	name             string
+	locked, selected lockedSigner
+}
+
+// problem describes the mismatch without telling how to accept it.
+func (e *signerMismatchError) problem() string {
+	return fmt.Sprintf("driver %s: the lock file pins %s, but the configuration of its registry selects %s",
+		e.name, e.locked, e.selected)
+}
+
+func (e *signerMismatchError) Error() string {
+	return e.problem() + "; " + signerChangeHint
 }
 
 // signerChangeHint tells how to accept a change of the pinned signing key
@@ -586,11 +609,19 @@ func signerChangedError(name string, locked, now lockedSigner) error {
 		name, locked, now, signerChangeHint)
 }
 
-// bind finds the one configured registry with the given identity.
+// registryConfigError is a failure to load the configured registries. It
+// is not about any lock entry.
+type registryConfigError struct{ err error }
+
+func (e *registryConfigError) Error() string { return e.err.Error() }
+func (e *registryConfigError) Unwrap() error { return e.err }
+
+// bind finds the one configured registry with the given identity. A failure
+// to load the configured registries is a *registryConfigError.
 func (p *syncPlanner) bind(name, identity string) (boundRegistry, error) {
 	registries, err := p.registries()
 	if err != nil {
-		return boundRegistry{}, redactURLSecrets(err, registrySecrets(registries))
+		return boundRegistry{}, &registryConfigError{redactURLSecrets(err, registrySecrets(registries))}
 	}
 	bound, err := bindLockedRegistry(identity, registries)
 	if err != nil {
