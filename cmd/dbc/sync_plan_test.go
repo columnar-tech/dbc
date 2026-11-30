@@ -662,6 +662,12 @@ func TestCheckSourceContinuity(t *testing.T) {
 				}
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantError)
+				if tc.from == none && tc.to == none {
+					// Only this driver's entry must go.
+					assert.Contains(t, err.Error(), "remove the entry of driver drv from the lock file")
+					assert.NotContains(t, err.Error(), signerChangeHint)
+					return
+				}
 				assert.Contains(t, err.Error(), signerChangeHint)
 			})
 		}
@@ -1018,7 +1024,7 @@ func TestPlanKeepsTheUnsignedRegistryOfALockEntry(t *testing.T) {
 	f := fixture(t, dbc.Unsigned(), true)
 	_, _, err := f.planner.plan(upgrade(nil), v2Lock(unsignedEntry))
 	require.ErrorContains(t, err, "would now come from the unsigned registry "+otherURL.String())
-	assert.Contains(t, err.Error(), signerChangeHint)
+	assert.Contains(t, err.Error(), "remove the entry of driver alpha from the lock file")
 
 	// Choosing the other registry as the source does not allow it either.
 	f = fixture(t, dbc.Unsigned(), false)

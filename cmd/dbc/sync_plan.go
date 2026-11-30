@@ -931,8 +931,9 @@ func checkSourceContinuity(name string, old, now lockedDriver) error {
 		return signerChangedError(name, old.Signer, now.Signer)
 	}
 	if old.Signer.Type == lockSignerNone && !now.Source.sameSource(old.Source) {
-		return fmt.Errorf("driver %s: the lock file has it from the unsigned %s, but it would now come from the unsigned %s, which is another signer; %s",
-			name, old.Source, now.Source, signerChangeHint)
+		return fmt.Errorf("driver %s: the lock file has it from the unsigned %s, but it would now come from the unsigned %s, which is another signer; "+
+			"if the change is intended, remove the entry of driver %s from the lock file and run `dbc lock`, which locks it from the new source and keeps the other drivers",
+			name, old.Source, now.Source, name)
 	}
 	return nil
 }
