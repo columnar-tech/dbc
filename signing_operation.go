@@ -28,8 +28,8 @@ import (
 // from a public_key_file that changes meanwhile. A key file is read only
 // when a key is needed, and the key read from it is reused for the rest of
 // the operation; a failed read is not remembered and is returned to the
-// caller as an error. The next operation reads the file again. The zero value is ready to
-// use; it must not be copied after first use.
+// caller as an error. The next operation reads the file again. The zero
+// value is ready to use; it must not be copied after first use.
 type SigningOperation struct {
 	mu    sync.Mutex
 	files map[*signingKeyFile]*SigningKey
