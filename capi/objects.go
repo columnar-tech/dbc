@@ -120,6 +120,9 @@ func searchList(r api.SearchResult) *listObj {
 
 func resolveList(r api.ResolveResult) *listObj {
 	l := &listObj{info: record{fieldID: C.CString(r.Path), fieldPlatform: C.CString(r.Platform)}}
+	if r.Warning != "" {
+		l.info[fieldWarning] = C.CString(r.Warning)
+	}
 	if r.Latest != nil {
 		l.info[fieldLatestVersion] = C.CString(r.Latest.Version)
 		l.info[fieldLatestURL] = C.CString(r.Latest.URL)

@@ -86,6 +86,7 @@ package main
 //   dbc_search          ID NAME LICENSE DESCRIPTION REGISTRY     WARNING (partial result)
 //                       DOCS_URL (NULL if none), per driver
 //   dbc_resolve         VERSION, per available version          ID PLATFORM LATEST_VERSION LATEST_URL
+//                                                               WARNING (skipped registries)
 //   dbc_install         one row: ID NAME VERSION SOURCE DRIVER_PATH
 //   dbc_list_installed  ID NAME VERSION LOCATION, per driver
 //   dbc_license_path    no rows                                 LOCATION
@@ -310,7 +311,9 @@ func dbc_search(client *C.dbc_client, pattern *C.char, out **C.dbc_list, err_out
 }
 
 // dbc_resolve lists the versions of driver name for platform (NULL = the host
-// platform) and its newest stable package.
+// platform) across the registries that share its signer, and its newest
+// stable package. WARNING is set when the index of such a registry could not
+// be fetched and the result covers only the others.
 //
 //export dbc_resolve
 func dbc_resolve(client *C.dbc_client, name, platform *C.char, out **C.dbc_list, err_out **C.dbc_error) (status C.dbc_status) {
