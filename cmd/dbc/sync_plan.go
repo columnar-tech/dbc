@@ -297,10 +297,8 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 		warnings = append(warnings, fmt.Sprintf("warning: this platform (%s) is not in platforms of the driver list (%s), so dbc sync cannot install its drivers here",
 			p.target, platformList(p.platforms)))
 	default:
-		// Match the canonical host target as fromLock does. An alias can
-		// supply a replayable artifact even when the index lookup finds no
-		// package for the raw host tuple. With the host declared, every
-		// entry records it.
+		// Match the canonical host target used in the lock. With the host
+		// declared, every entry records it.
 		host, err := resolution.TargetFromPlatformTuple(p.target)
 		if err != nil {
 			return nil, nil, err
@@ -715,10 +713,14 @@ func (p *syncPlanner) hostDeclared() bool {
 }
 
 // hostBuildMissing reports whether d lists packages for exactly v, but none
-// with the requested platform tuple. This lets dbc lock proceed without a
+// matching the requested target. This lets dbc lock proceed without a
 // host package for a listed version. Missing versions, nil versions, and
 // matching entries without packages are left to the package lookup.
 func hostBuildMissing(d dbc.Driver, v *semver.Version, platform string) bool {
+	target, err := resolution.TargetFromPlatformTuple(platform)
+	if err != nil {
+		return false
+	}
 	listed := false
 	for _, info := range d.AllVersions() {
 		if info.Version == nil {
@@ -734,11 +736,7 @@ func hostBuildMissing(d dbc.Driver, v *semver.Version, platform string) bool {
 		}
 		listed = true
 		for _, pkg := range info.Packages {
-			// Match the raw tuple so this check agrees with GetPackage.
-			// Counting an alias as a host build would make GetPackage look
-			// for a tuple the index lacks. lockArtifacts can still record
-			// an unambiguous alias with a published hash for the host target.
-			if pkg.Platform == platform {
+			if target.MatchesPlatformTuple(pkg.Platform) {
 				return false
 			}
 		}

@@ -89,7 +89,7 @@ func platformPackages(d dbc.Driver, v *semver.Version, t resolution.Target) []db
 			continue
 		}
 		for _, pkg := range info.Packages {
-			if target, err := resolution.TargetFromPlatformTuple(pkg.Platform); err == nil && target == t {
+			if t.MatchesPlatformTuple(pkg.Platform) {
 				out = append(out, pkg)
 			}
 		}

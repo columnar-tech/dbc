@@ -71,6 +71,12 @@ func TargetFromPlatformTuple(tuple string) (Target, error) {
 	return t, nil
 }
 
+// MatchesPlatformTuple reports whether tuple denotes this canonical target.
+func (t Target) MatchesPlatformTuple(tuple string) bool {
+	target, err := TargetFromPlatformTuple(tuple)
+	return err == nil && target == t
+}
+
 // CanonicalTarget applies established aliases at adapter boundaries. Unknown
 // tokens are preserved rather than guessed.
 func CanonicalTarget(t Target) Target {
