@@ -115,7 +115,7 @@ func publishedArtifacts(drv dbc.Driver, v *semver.Version, required []lockedArti
 		if len(packages) != 1 || unrecordableRelativePackageURL(packages[0].URL) {
 			continue
 		}
-		pkg, err := withExactVersion(drv, v).GetPackage(v, packages[0].Platform, true)
+		pkg, err := drv.GetPackage(v, packages[0].Platform, true)
 		if err != nil || publishedHash(pkg) == "" {
 			continue
 		}

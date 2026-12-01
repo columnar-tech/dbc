@@ -445,7 +445,7 @@ func (p *syncPlanner) fromLock(name string, d lockedDriver, v *semver.Version) (
 		// Nothing to add: the entry is kept as it is.
 		return r.planned(), nil
 	}
-	pkg, err := withExactVersion(drv, v).GetPackage(v, p.target, true)
+	pkg, err := drv.GetPackage(v, p.target, true)
 	if err != nil {
 		return plannedDriver{}, fmt.Errorf("could not complete the lock entry of driver %s: %w", name, redactRegistryError(err, p.registries, bound.BaseURL))
 	}
@@ -538,7 +538,7 @@ func (p *syncPlanner) relock(name string, d lockedDriver, v *semver.Version) (pd
 			if err != nil {
 				return plannedDriver{}, nil, err
 			}
-			current, err = withExactVersion(drv, v).GetPackage(v, entry.Platform, true)
+			current, err = drv.GetPackage(v, entry.Platform, true)
 			if err != nil {
 				return plannedDriver{}, nil, fmt.Errorf("driver %s: %w", name, redactRegistryError(err, p.registries, bound.BaseURL))
 			}
@@ -670,21 +670,6 @@ func (p *syncPlanner) bind(name, identity string) (boundRegistry, error) {
 	return bound, nil
 }
 
-// withExactVersion returns d with only the versions spelled as v, so that
-// GetPackage, which ignores build metadata, picks the package of exactly v:
-// installs check the package against that spelling. Versions without a
-// value are kept for GetPackage to report.
-func withExactVersion(d dbc.Driver, v *semver.Version) dbc.Driver {
-	exact := d.PkgInfo[:0:0]
-	for _, info := range d.PkgInfo {
-		if info.Version == nil || info.Version.String() == v.String() {
-			exact = append(exact, info)
-		}
-	}
-	d.PkgInfo = exact
-	return d
-}
-
 // findLockedVersionDriver checks exact records across all entries of the
 // bound registry. Other spellings with the same precedence can still coexist
 // when completing a v2 lock. The driver without the exact version is returned
@@ -736,7 +721,7 @@ func hostBuildMissing(d dbc.Driver, v *semver.Version, platform string) bool {
 		if info.Version == nil {
 			return false
 		}
-		// Include build metadata to match withExactVersion. Sync checks the
+		// Match the full version, as GetPackage does. Sync checks the
 		// package manifest against the full version recorded in the lock.
 		if info.Version.String() != v.String() {
 			continue

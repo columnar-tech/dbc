@@ -27,6 +27,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc/config"
+	"github.com/columnar-tech/dbc/internal/registryindex"
 	"github.com/go-faster/yaml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -741,7 +742,7 @@ func TestSelectRegistryVersionPriority(t *testing.T) {
 			assert.Equal(t, tc.registry, pkg.Driver.Registry.Name)
 		})
 	}
-	_, err := registry("private", "4.0.0-beta.1").GetLatestPackage("linux_amd64", false)
+	_, err := registry("private", "4.0.0-beta.1").GetPackage(nil, "linux_amd64", false)
 	require.ErrorIs(t, err, ErrPackageMiss)
 }
 
@@ -804,9 +805,14 @@ func TestSelectRegistryHostCompatibility(t *testing.T) {
 				assert.Equal(t, fallback.Registry.BaseURL, pkg.Driver.Registry.BaseURL)
 			}
 
-			latest, err := first.GetLatestVersionAnyPlatform(c, false)
+			selected, err := SelectRegistry(&SigningOperation{}, registryindex.New([]Driver{first}, 1, nil),
+				Request{Name: "shared", Constraint: c.String()})
 			require.NoError(t, err)
-			assert.Equal(t, "2.0.0", latest.String())
+			assert.Equal(t, "2.0.0", selected.Version().String())
+			latest, err := selectTestPackage(&SigningOperation{}, []Driver{first}, nil,
+				Request{Name: "shared", Constraint: c.String(), Targets: []string{"linux_amd64"}}, "linux_amd64")
+			require.NoError(t, err)
+			assert.Equal(t, "1.0.0", latest.Version.String())
 			_, err = selectTestPackage(&SigningOperation{}, []Driver{first}, nil,
 				Request{Name: "shared", Exact: semver.MustParse("2.0.0"), Targets: []string{"linux_amd64"}}, "linux_amd64")
 			require.EqualError(t, err, "no package found for platform 'linux_amd64'")

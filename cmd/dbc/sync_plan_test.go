@@ -248,6 +248,9 @@ func TestPlanRecordsTargetsOfExactVersionOnly(t *testing.T) {
           - platform: linux_amd64
             url: gamma/a/gamma-linux.tar.gz
             hash: sha256:` + planHashA + `
+          - platform: windows_amd64
+            url: gamma/a/gamma-windows.tar.gz
+            hash: sha256:` + planHashD + `
 `
 	fetch := func() ([]dbc.Driver, error) {
 		var decoded struct {
@@ -287,6 +290,32 @@ func TestPlanRecordsTargetsOfExactVersionOnly(t *testing.T) {
 	assert.Equal(t, map[resolution.Target]string{
 		testSyncTarget(t, "linux_amd64"): lockHashPrefix + planHashA,
 	}, artifactTargets(planned[0].Entry), "the macos artifact of 1.0.0+b is not recorded for 1.0.0+a")
+
+	t.Run("complete changed declared platforms", func(t *testing.T) {
+		f := newPlanFixture(t)
+		f.planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return fetch() })
+		existing := pathArtifact(t, "linux_arm64", "gamma/recorded.tar.gz", planHashE)
+		entry := entry
+		entry.Artifacts = []lockedArtifact{existing}
+		list := listWithPlatforms([]string{"linux_amd64", "windows_amd64"}, map[string]driverSpec{"gamma": {}})
+
+		planned, warnings, err := f.planner.plan(list, v2Lock(entry))
+		require.NoError(t, err)
+		require.Empty(t, warnings)
+		require.Len(t, planned, 1)
+		result := planned[0]
+		assert.Equal(t, entry.Source, result.Entry.Source)
+		assert.Equal(t, entry.Version, result.Entry.Version)
+		assert.Equal(t, "https://registry.example.com/gamma/a/gamma-linux.tar.gz", result.Package.Path.String())
+		assert.Equal(t, planHashA, result.Package.ArchiveSHA256)
+		assert.ElementsMatch(t, []lockedArtifact{
+			existing,
+			pathArtifact(t, "linux_amd64", "gamma/a/gamma-linux.tar.gz", planHashA),
+			pathArtifact(t, "windows_amd64", "gamma/a/gamma-windows.tar.gz", planHashD),
+		}, result.Entry.Artifacts)
+		assert.Zero(t, f.indexCalls, "only the locked registry is queried")
+	})
+
 	f.planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) {
 		drivers, err := fetch()
 		if err != nil {
@@ -298,7 +327,6 @@ func TestPlanRecordsTargetsOfExactVersionOnly(t *testing.T) {
 	_, _, err = f.planner.plan(list, v2Lock(entry))
 	require.ErrorContains(t, err, "more than one record for locked version 1.0.0+a")
 	assert.NotErrorIs(t, err, dbc.ErrPackageMiss)
-
 }
 
 func TestPlanPartialLockKeepsCurrentTargetWithoutHash(t *testing.T) {

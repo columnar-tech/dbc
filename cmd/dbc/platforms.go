@@ -149,7 +149,7 @@ func (p *syncPlanner) declaredArtifacts(drv dbc.Driver, current dbc.PkgInfo, exi
 		isHost := current.Path != nil && t == host
 		pkg := current
 		if !isHost {
-			pkg, err = withExactVersion(drv, current.Version).GetPackage(current.Version, entry.Platform, true)
+			pkg, err = drv.GetPackage(current.Version, entry.Platform, true)
 			if err != nil {
 				return nil, nil, err
 			}
