@@ -225,10 +225,16 @@ public_key_file = "keys/example.asc"
 `dbc lock` records in `dbc.lock` which key each driver must be signed with, or
 that its registry is unsigned. If you later point a registry at a different key
 or make it unsigned, `dbc lock` and `dbc sync` fail before downloading any
-archives, even with `dbc sync --no-verify`; delete `dbc.lock` and run `dbc lock`
-again to accept the new key.
-Since every unsigned registry is a signer of its own, a driver locked from one
-is not resolved again from another either, also when its `source` changes.
+archives, even with `dbc sync --no-verify`. If the change is intended, follow
+the command in the error. Use `dbc lock --upgrade-driver NAME --allow-signer-change NAME`
+for a driver whose lock entry would otherwise be reused. If the driver is
+already being resolved again, use `dbc lock --allow-signer-change NAME`. See
+[Lockfile](../guides/driver_list.md#lockfile) for details.
+
+Each unsigned registry counts as a signer of its own. To move a locked driver
+between unsigned registries, declare the destination as its `source` and
+approve the signer change.
+
 `dbc.lock` records the fingerprint of the primary key, so an updated
 certificate of the same key, for example with a new subkey or a revocation,
 keeps the pin valid; signatures are then verified with the updated

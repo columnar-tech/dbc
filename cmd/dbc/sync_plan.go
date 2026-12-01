@@ -796,7 +796,7 @@ func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version,
 		selected, err = dbc.SelectRegistry(op, index, exact)
 		if errors.Is(err, resolution.ErrExactVersionMissing) {
 			err = fmt.Errorf("driver %s: version %s recorded in the version 1 lock file was not found in the available registry indexes (%w); "+
-				"restore the registry configuration or the original release, or to resolve again, remove this driver's entry from the lock file and run `dbc lock`", name, pin, err)
+				"restore the registry configuration or the original release, or run `dbc lock --upgrade-driver %s` to resolve again", name, pin, err, quoteLockDriverName(name))
 			return plannedDriver{}, wrapWithRegistryContext(redactRegistryError(err, p.registries),
 				redactRegistryError(registryindex.Failures(index), p.registries))
 		}

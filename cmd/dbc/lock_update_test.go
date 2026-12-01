@@ -163,6 +163,7 @@ func TestPlanLockUpgradeReusesArtifactPins(t *testing.T) {
 			planned, _, err := f.planner.plan(list, v2Lock(entry))
 			if tc.wantError != "" {
 				require.ErrorContains(t, err, "published archive hash")
+				assert.ErrorContains(t, err, "If the publisher confirms the change, see 'Accepting a corrected archive' at https://docs.columnar.tech/dbc/guides/driver_list/")
 				assert.ErrorContains(t, err, tc.wantError)
 				return
 			}

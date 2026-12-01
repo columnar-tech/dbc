@@ -102,6 +102,12 @@ When selecting a version, `dbc add`, `dbc lock` and `dbc sync` choose the newest
 
 `dbc.lock` records an archive for each listed platform. If the registry publishes no hash for an archive, dbc downloads it to compute the hash. `dbc sync` requires the current platform to be listed. When the list changes, dbc keeps the recorded archives and fills missing platforms from the locked version and registry. If that version lacks a required build, dbc resolves the driver again and warns if the version or registry changes. If the locked registry uses a query string or no longer lists the driver, adding a missing archive fails.
 
+The listed platforms are the minimum set required in the lockfile. While a
+driver stays at the same version and source, dbc keeps recorded artifacts
+outside that set when it does not replace them. Adding a platform back can
+reuse its pinned archive hash. The current platform must still be listed
+to run `dbc sync`.
+
 Omit `platforms` to select versions without a platform requirement. An empty list is an error.
 
 ## Registries

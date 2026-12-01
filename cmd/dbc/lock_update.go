@@ -116,13 +116,7 @@ func (e *signerMismatchError) problem() string {
 
 func (e *signerMismatchError) Error() string {
 	cmd := "dbc lock"
-	name := e.name
-	// Keep ordinary driver names readable and quote shell metacharacters.
-	if strings.ContainsFunc(name, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_.-", r))
-	}) {
-		name = "'" + strings.ReplaceAll(name, "'", `'\''`) + "'"
-	}
+	name := quoteLockDriverName(e.name)
 	if e.includeUpgrade || (e.needsUpgrade && !e.requireExplicit) {
 		cmd += " --upgrade-driver " + name
 	}
@@ -132,6 +126,16 @@ func (e *signerMismatchError) Error() string {
 		hint = "to accept the change, declare the destination registry as the driver's source, then run "
 	}
 	return e.problem() + "; the lock file was not changed; " + hint + "`" + cmd + "`"
+}
+
+func quoteLockDriverName(name string) string {
+	// Keep ordinary driver names readable and quote shell metacharacters.
+	if strings.ContainsFunc(name, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_.-", r))
+	}) {
+		name = "'" + strings.ReplaceAll(name, "'", `'\''`) + "'"
+	}
+	return name
 }
 
 func (e *signerMismatchError) accepted() string {
@@ -195,7 +199,8 @@ func (pins artifactPins) reuse(a *lockedArtifact) error {
 			continue
 		}
 		if a.Hash != "" && a.Hash != old.Hash {
-			return fmt.Errorf("driver %s: the published archive hash for %s at %s differs from the lock file (locked %s, published %s); the lock file was not changed",
+			return fmt.Errorf("driver %s: the published archive hash for %s at %s differs from the lock file (locked %s, published %s); the lock file was not changed. "+
+				"If the publisher confirms the change, see 'Accepting a corrected archive' at https://docs.columnar.tech/dbc/guides/driver_list/",
 				pins.name, targetTuple(a.Target), a.Location.Value, old.Hash, a.Hash)
 		}
 		a.Hash, a.Size = old.Hash, old.Size

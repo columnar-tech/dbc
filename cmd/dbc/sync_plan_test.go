@@ -1130,8 +1130,17 @@ func TestPlanMissingV1VersionStopsMigration(t *testing.T) {
 			planned, _, err := f.planner.plan(list, lock)
 			assert.Equal(t, 1, f.indexCalls)
 			require.ErrorContains(t, err, "version 1.0.0+unlisted recorded in the version 1 lock file was not found")
-			assert.ErrorContains(t, err, "remove this driver's entry from the lock file and run `dbc lock`")
+			assert.ErrorContains(t, err, "run `dbc lock --upgrade-driver alpha`")
 			assert.Empty(t, planned)
+
+			f = newPlanFixture(t)
+			f.planner.update.drivers = lockDriverNames{"alpha"}
+			planned, warnings, err := f.planner.plan(list, lock)
+			require.NoError(t, err)
+			require.Len(t, planned, 1)
+			assert.Equal(t, "1.1.0", planned[0].Entry.Version)
+			assert.Empty(t, planned[0].LibrarySHA256)
+			assert.Contains(t, warnings, "warning: driver alpha: version 1.1.0 was selected instead of version 1.0.0+unlisted, ignoring the checksum in the lock file")
 		})
 	}
 }
@@ -1151,5 +1160,5 @@ func TestPlanMissingV1DriverReportsUnavailableRegistry(t *testing.T) {
 	_, _, err := f.planner.plan(list, lock)
 	require.ErrorContains(t, err, "version 1.0.0 recorded in the version 1 lock file was not found")
 	assert.ErrorContains(t, err, "registry https://backup.example.com: timeout")
-	assert.ErrorContains(t, err, "run `dbc lock`")
+	assert.ErrorContains(t, err, "run `dbc lock --upgrade-driver missing`")
 }
