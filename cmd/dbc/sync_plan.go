@@ -319,11 +319,12 @@ func (p *syncPlanner) v1Proof(name string, info lockInfo, pinned bool) (proof, w
 	if info.Checksum == "" {
 		return "", ""
 	}
+	host, err := resolution.TargetFromPlatformTuple(p.target)
 	var reason string
 	switch {
 	case !pinned:
 		reason = "the locked version no longer satisfies the version constraint"
-	case info.Platform != p.target:
+	case err != nil || !host.MatchesPlatformTuple(info.Platform):
 		reason = fmt.Sprintf("it was not recorded for this platform (%s)", p.target)
 	default:
 		return info.Checksum, ""

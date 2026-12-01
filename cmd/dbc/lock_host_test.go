@@ -141,6 +141,48 @@ func TestPlanV1ProofWithAliasHostBuild(t *testing.T) {
 	assert.Empty(t, warnings)
 }
 
+func TestPlanV1ProofMatchesCanonicalHostTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		recorded       string
+		host           string
+		indexPlatform  string
+		retainChecksum bool
+	}{
+		{"macOS alias", "darwin_arm64", "macos_arm64", "macos_arm64", true},
+		{"Linux default libc", "linux_amd64", "linux_amd64_gnu", "linux_amd64", true},
+		{"architecture alias", "linux_x86_64", "linux_amd64", "linux_amd64", true},
+		{"different libc", "linux_amd64_musl", "linux_amd64", "linux_amd64", false},
+		{"different variant", "linux_amd64_v3", "linux_amd64", "linux_amd64", false},
+		{"missing platform", "", "linux_amd64", "linux_amd64", false},
+		{"invalid platform", "linux__amd64", "linux_amd64", "linux_amd64", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := hostlessPlanFixture(t, tc.host, true)
+			checksum := strings.Repeat("f", 64)
+			lock := v1Lock(lockInfo{Name: "alpha", Version: semver.MustParse("1.1.0"), Platform: tc.recorded, Checksum: checksum})
+			planned, warnings, err := f.planner.plan(listOf(map[string]driverSpec{"alpha": {}}), lock)
+			require.NoError(t, err)
+			require.Len(t, planned, 1)
+			require.True(t, planned[0].hasHostPackage())
+			assert.Equal(t, tc.indexPlatform, planned[0].Package.PlatformTuple)
+			if tc.retainChecksum {
+				assert.Equal(t, checksum, planned[0].LibrarySHA256)
+				assert.Empty(t, warnings)
+				return
+			}
+			assert.Empty(t, planned[0].LibrarySHA256)
+			recorded := tc.recorded
+			if recorded == "" {
+				recorded = "unknown"
+			}
+			assert.Equal(t, []string{fmt.Sprintf(
+				"warning: ignoring the checksum in the lock file for driver alpha (recorded platform: %s): it was not recorded for this platform (%s)",
+				recorded, tc.host)}, warnings)
+		})
+	}
+}
+
 func TestPlanCompletesV2LockWithAliasHostBuild(t *testing.T) {
 	entry := lockedAlpha("1.1.0", pathArtifact(t, "linux_amd64", "alpha/1.1.0/alpha-linux.tar.gz", planHashC))
 	f := hostlessPlanFixture(t, "darwin_arm64", true)
