@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -124,6 +125,12 @@ const (
 	ArtifactLocationRegistryPath ArtifactLocationKind = "registry-path"
 )
 
+// ArtifactLocationKinds returns every known ArtifactLocationKind. Which of
+// them a field accepts is up to its validation.
+func ArtifactLocationKinds() []ArtifactLocationKind {
+	return []ArtifactLocationKind{ArtifactLocationURL, ArtifactLocationPath, ArtifactLocationRegistryPath}
+}
+
 // ArtifactLocation identifies where bytes are located.
 type ArtifactLocation struct {
 	Kind  ArtifactLocationKind `toml:"kind"`
@@ -164,6 +171,11 @@ const (
 	EvidenceKindReleaseIndex    EvidenceKind = "release-index"
 )
 
+// EvidenceKinds returns every known EvidenceKind.
+func EvidenceKinds() []EvidenceKind {
+	return []EvidenceKind{EvidenceKindReleaseMetadata, EvidenceKindReleaseIndex}
+}
+
 // Evidence records release metadata used to resolve an artifact.
 type Evidence struct {
 	Kind     EvidenceKind     `toml:"kind"`
@@ -195,10 +207,10 @@ func ValidateEvidence(evidence []Evidence) error {
 	seen := make(map[evidenceKey]bool)
 	hashes := make(map[ArtifactLocation]string)
 	for _, e := range evidence {
-		if e.Kind != EvidenceKindReleaseMetadata && e.Kind != EvidenceKindReleaseIndex {
+		if !slices.Contains(EvidenceKinds(), e.Kind) {
 			return fmt.Errorf("unknown evidence kind %q", e.Kind)
 		}
-		if e.Location.Kind != ArtifactLocationURL && e.Location.Kind != ArtifactLocationPath && e.Location.Kind != ArtifactLocationRegistryPath {
+		if !slices.Contains(ArtifactLocationKinds(), e.Location.Kind) {
 			return fmt.Errorf("unknown evidence location kind %q", e.Location.Kind)
 		}
 		if e.Location.Value == "" {
