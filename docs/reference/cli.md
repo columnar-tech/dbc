@@ -320,7 +320,7 @@ dbc sync --file dbc.toml
 Create or update `dbc.lock` next to the [driver list](../concepts/driver_list.md) without installing drivers or changing their configuration.
 
 - **Without `platforms`**, version selection ignores the current platform. If the selected version has a build for the current platform, its artifact is required. Otherwise, `dbc lock` can create an entry using published hashes or reusable pins for other platforms and fails if none can be recorded. [`dbc sync`](#sync) fails on a platform without a build for the selected version and keeps the selected version and registry.
-- **With [`platforms`](driver_list.md#platforms)**, version selection requires a build for every listed platform, regardless of the current platform. Every listed artifact is required. Missing builds do not trigger registry fallback.
+- **With [`platforms`](driver_list.md#platforms)**, version selection requires a build for every listed platform, regardless of the current platform. Every listed artifact is required, and all of them come from the same registry and version.
 
 For a new required artifact, `dbc lock` records the published hash when available. Otherwise, it computes the hash from the downloaded archive, without extracting it, and removes the download. This pins the archive's bytes: [`dbc sync`](#sync) checks the archive during extraction and verifies the driver library's signature with the pinned key when signature verification is enabled. A malformed archive or one with an invalid signature can therefore be locked and fail to install. `dbc lock` never verifies signatures. A change to the pinned signer requires approval before any archives are downloaded.
 
