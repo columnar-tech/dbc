@@ -157,6 +157,8 @@ typedef int32_t dbc_field;
 #define DBC_FIELD_SOURCE 5
 #define DBC_FIELD_DRIVER_PATH 6
 #define DBC_FIELD_LOCATION 7
+// Set when some registries could not be read: dbc_search returns a partial
+// result, and dbc_resolve skipped registries with the same signer.
 #define DBC_FIELD_WARNING 8
 #define DBC_FIELD_PLATFORM 9
 #define DBC_FIELD_LATEST_VERSION 10
