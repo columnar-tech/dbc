@@ -175,20 +175,30 @@ func (c *Client) FetchIndex(ctx context.Context) (Index, error) {
 	return index, nil
 }
 
-// FetchRegistryIndex fetches only the configured registry at endpoint.
+// FetchRegistryIndex fetches only the configured registry at endpoint. It
+// fails when no configured registry or more than one has that endpoint, for
+// example when WithRegistries lists it twice with different signing policies.
 func (c *Client) FetchRegistryIndex(ctx context.Context, endpoint *url.URL) (Index, error) {
+	var matches []Registry
 	if endpoint != nil {
-		for _, registry := range c.registries {
-			if registryURLKey(registry.BaseURL) == registryURLKey(endpoint) {
-				index := c.fetchIndexes(ctx, []Registry{copyRegistryMetadata(&registry)})
-				if err := registryindex.Failures(index); err != nil {
-					return nil, err
-				}
-				return index, nil
+		for i := range c.registries {
+			if registryURLKey(c.registries[i].BaseURL) == registryURLKey(endpoint) {
+				matches = append(matches, copyRegistryMetadata(&c.registries[i]))
 			}
 		}
 	}
-	return nil, errors.New("registry is not configured")
+	switch len(matches) {
+	case 0:
+		return nil, errors.New("registry is not configured")
+	case 1:
+	default:
+		return nil, fmt.Errorf("registry is ambiguous: it matches %d configured registries", len(matches))
+	}
+	index := c.fetchIndexes(ctx, matches)
+	if err := registryindex.Failures(index); err != nil {
+		return nil, err
+	}
+	return index, nil
 }
 
 func (c *Client) fetchIndexes(ctx context.Context, registries []Registry) Index {

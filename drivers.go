@@ -471,11 +471,21 @@ func (d Driver) validatePackageVersions() error {
 }
 
 // GetWithConstraint returns the newest compatible package satisfying c.
+//
+// Like the other lookups on a single Driver, it does not apply the rules of
+// SelectRegistry: it checks no signers, does not compare registries, and does
+// not reject build metadata in constraints or versions of equal precedence.
+// Use SelectRegistry to choose a driver version from the registries.
 func (d Driver) GetWithConstraint(c *semver.Constraints, platformTuple string) (PkgInfo, error) {
 	return d.latestPackage(c, platformTuple, false)
 }
 
 // GetLatestPackage returns the newest compatible package for the given platform.
+//
+// Like the other lookups on a single Driver, it does not apply the rules of
+// SelectRegistry: it checks no signers, does not compare registries, and does
+// not reject build metadata in constraints or versions of equal precedence.
+// Use SelectRegistry to choose a driver version from the registries.
 func (d Driver) GetLatestPackage(platform string, allowPrerelease bool) (PkgInfo, error) {
 	return d.latestPackage(nil, platform, allowPrerelease)
 }
@@ -564,6 +574,14 @@ func (d Driver) Versions(platformTuple string) semver.Collection {
 	return versions
 }
 
+// GetPackage returns the package of version for platformTuple, or of the
+// newest version when version is nil. A version matches a record of equal
+// SemVer precedence, so build metadata is ignored.
+//
+// Like the other lookups on a single Driver, it does not apply the rules of
+// SelectRegistry: it checks no signers, does not compare registries, and does
+// not reject build metadata in constraints or versions of equal precedence.
+// Use SelectRegistry to choose a driver version from the registries.
 func (d Driver) GetPackage(version *semver.Version, platformTuple string, allowPrerelease bool) (PkgInfo, error) {
 	target, err := resolution.TargetFromPlatformTuple(platformTuple)
 	if err != nil {

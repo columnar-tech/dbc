@@ -151,6 +151,21 @@ func TestFetchRegistryIndexUsesOnlyTheConfiguredEndpoint(t *testing.T) {
 	assert.Equal(t, []string{"/second/index.yaml"}, requests)
 }
 
+func TestFetchRegistryIndexRejectsAmbiguousEndpoint(t *testing.T) {
+	requested := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested = true
+		fmt.Fprint(w, "drivers: []")
+	}))
+	t.Cleanup(server.Close)
+	endpoint := mustParseURL(server.URL)
+	client, err := NewClient(WithRegistries([]Registry{{BaseURL: endpoint}, {BaseURL: endpoint, Signing: Unsigned()}}))
+	require.NoError(t, err)
+	_, err = client.FetchRegistryIndex(t.Context(), endpoint)
+	require.ErrorContains(t, err, "registry is ambiguous: it matches 2 configured registries")
+	assert.False(t, requested)
+}
+
 func TestSelectRegistryKeepsSigningPoliciesPrivate(t *testing.T) {
 	first := &Registry{BaseURL: mustParseURL("https://first.test")}
 	second := &Registry{BaseURL: mustParseURL("https://second.test"), Signing: Unsigned()}
