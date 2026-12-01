@@ -14,7 +14,29 @@
 
 package resolution
 
-import "github.com/Masterminds/semver/v3"
+import (
+	"errors"
+	"strings"
+
+	"github.com/Masterminds/semver/v3"
+)
+
+// ParseRegistryConstraint parses a version constraint for registry resolution.
+func ParseRegistryConstraint(value string) (*semver.Constraints, error) {
+	if strings.Contains(value, "+") {
+		return nil, errors.New("version constraints cannot contain build metadata")
+	}
+	return semver.NewConstraint(value)
+}
+
+// ErrPrereleaseFiltered marks a miss that allowing prereleases would resolve.
+var ErrPrereleaseFiltered = errors.New("prerelease versions filtered out")
+
+// ErrExactVersionMissing marks a miss where no record had the exact version.
+var ErrExactVersionMissing = errors.New("exact version is missing")
+
+// ErrRequiredTargets marks a miss where no eligible record covers the targets.
+var ErrRequiredTargets = errors.New("no version covers the required targets")
 
 // VersionEligible reports whether v may be selected without a pin. A
 // constraint alone decides, including whether a prerelease is allowed;

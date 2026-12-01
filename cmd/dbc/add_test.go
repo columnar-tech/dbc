@@ -55,7 +55,7 @@ func TestAddEmptyPackageInfo(t *testing.T) {
 						"pkginfo:\n - version: 1.0.0\n   packages:\n    - platform: %s\n", config.PlatformTuple())))
 				}
 				model := AddCmd{Path: path, Driver: []string{"shared"}, Pre: true}.GetModelCustom(baseModel{
-					getDriverRegistry: func() ([]dbc.Driver, error) { return drivers, nil },
+					getDriverRegistry: testIndexFetcher(func() ([]dbc.Driver, error) { return drivers, nil }),
 				})
 				var msg tea.Msg
 				require.NotPanics(t, func() { msg = model.Init()() })
@@ -106,7 +106,7 @@ func TestAddFallbackMetadataError(t *testing.T) {
 					registryErr = &dbc.RegistryIndexError{Registry: &dbc.Registry{BaseURL: must(url.Parse("https://cdn-fallback.example.com"))}, Err: errors.New("DNS resolution failed")}
 				}
 				model := AddCmd{Path: path, Driver: []string{"shared"}}.GetModelCustom(baseModel{
-					getDriverRegistry: func() ([]dbc.Driver, error) { return drivers, registryErr },
+					getDriverRegistry: testIndexFetcher(func() ([]dbc.Driver, error) { return drivers, registryErr }),
 				})
 				msg := model.Init()()
 				selectionErr, ok := msg.(error)
@@ -174,10 +174,10 @@ func TestAdd(t *testing.T) {
 func TestAddRepeatedNewWithConstraint(t *testing.T) {
 	// Test what happens when we `add` without a constraint and then add with a
 	// constraint. This specifically tests the bubbletea output
-	defer func(fn func() ([]dbc.Driver, error)) {
+	defer func(fn func() (dbc.Index, error)) {
 		getDriverRegistry = fn
 	}(getDriverRegistry)
-	getDriverRegistry = getTestDriverRegistry
+	getDriverRegistry = testIndexFetcher(getTestDriverRegistry)
 
 	dir := t.TempDir()
 	var err error
@@ -255,10 +255,10 @@ version = '>=1.0.0'
 func TestAddMultiple(t *testing.T) {
 	// Test what happens when we `add` without a constraint and then add with a
 	// constraint. This specifically tests the bubbletea output
-	defer func(fn func() ([]dbc.Driver, error)) {
+	defer func(fn func() (dbc.Index, error)) {
 		getDriverRegistry = fn
 	}(getDriverRegistry)
-	getDriverRegistry = getTestDriverRegistry
+	getDriverRegistry = testIndexFetcher(getTestDriverRegistry)
 
 	dir := t.TempDir()
 	var err error
@@ -440,7 +440,7 @@ func (suite *SubcommandTestSuite) TestAddPartialRegistryFailure() {
 			return drivers, registryErr
 		}
 		return AddCmd{Path: listPath, Driver: []string{driver}}.GetModelCustom(
-			withRegistries(baseModel{getDriverRegistry: partialFailingRegistry, downloadPkg: downloadTestPkg}))
+			withRegistries(baseModel{getDriverRegistry: testIndexFetcher(partialFailingRegistry), downloadPkg: downloadTestPkg}))
 	}
 
 	suite.runCmd(add("test-driver-1", failedRegistry))
@@ -477,7 +477,7 @@ func (suite *SubcommandTestSuite) TestAddCompleteRegistryFailure() {
 		Driver: []string{"test-driver-1"},
 		Pre:    false,
 	}.GetModelCustom(
-		baseModel{getDriverRegistry: completeFailingRegistry, downloadPkg: downloadTestPkg})
+		baseModel{getDriverRegistry: testIndexFetcher(completeFailingRegistry), downloadPkg: downloadTestPkg})
 
 	out := suite.runCmdErr(m)
 	suite.Contains(out, "error getting driver list")
@@ -508,7 +508,7 @@ func (suite *SubcommandTestSuite) TestAdd_JSON() {
 		Driver: []string{"test-driver-1"},
 		Json:   true,
 	}.GetModelCustom(
-		baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 
 	out := suite.runCmd(m)
 
@@ -533,7 +533,7 @@ func (suite *SubcommandTestSuite) TestAdd_JSON_Constraint() {
 		Driver: []string{"test-driver-1>=1.0.0"},
 		Json:   true,
 	}.GetModelCustom(
-		baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 
 	out := suite.runCmd(m)
 
@@ -657,7 +657,7 @@ func (suite *SubcommandTestSuite) TestAdd_JSON_DriverNotFound() {
 		Path:   filepath.Join(suite.tempdir, "dbc.toml"),
 		Driver: []string{"nonexistent-driver"},
 		Json:   true,
-	}.GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+	}.GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmdErr(m)
 	suite.assertJSONErrorEnvelope(out, "add_failed")
 }
@@ -675,7 +675,7 @@ func (suite *SubcommandTestSuite) TestAdd_JSON_RegistryFailure() {
 		Path:   filepath.Join(suite.tempdir, "dbc.toml"),
 		Driver: []string{"test-driver-1"},
 		Json:   true,
-	}.GetModelCustom(baseModel{getDriverRegistry: failingRegistry, downloadPkg: downloadTestPkg})
+	}.GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(failingRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmdErr(m)
 	suite.assertJSONErrorEnvelope(out, "add_failed", "network unreachable")
 }
@@ -688,19 +688,21 @@ func TestInstallHostCompatibleSelection(t *testing.T) {
    packages: [{platform: %s}]
 `, config.PlatformTuple()))
 	fallback := addSelectionTestDriver(t, fmt.Sprintf("pkginfo: [{version: 2.0.0, packages: [{platform: %s}]}]", config.PlatformTuple()))
-	for _, request := range []string{"shared", "shared>=1.0.0"} {
-		_, cmd := (progressiveInstallModel{Driver: request}).searchForDriver([]dbc.Driver{primary, fallback})
+	fallback.Registry = &dbc.Registry{BaseURL: must(url.Parse("https://fallback.example.com"))}
+	for _, request := range []string{"shared", "shared>=1.0.0", "shared=2.0.0"} {
+		_, cmd := (progressiveInstallModel{Driver: request}).searchForDriver(testIndex([]dbc.Driver{primary, fallback}))
 		msg := cmd()
 		require.IsType(t, dbc.PkgInfo{}, msg)
-		assert.Equal(t, "1.0.0", msg.(dbc.PkgInfo).Version.String())
+		assert.Equal(t, "2.0.0", msg.(dbc.PkgInfo).Version.String())
+		assert.Equal(t, fallback.Registry.BaseURL, msg.(dbc.PkgInfo).Driver.Registry.BaseURL)
 	}
-	_, cmd := (progressiveInstallModel{Driver: "shared=2.0.0"}).searchForDriver([]dbc.Driver{primary, fallback})
+	_, cmd := (progressiveInstallModel{Driver: "shared=2.0.0"}).searchForDriver(testIndex([]dbc.Driver{primary}))
 	msg := cmd()
 	require.Implements(t, (*error)(nil), msg)
 	assert.EqualError(t, msg.(error), fmt.Sprintf("no package found for platform '%s'", config.PlatformTuple()))
 
 	prerelease := addSelectionTestDriver(t, fmt.Sprintf("pkginfo: [{version: 3.0.0-beta.1, packages: [{platform: %s}]}]", config.PlatformTuple()))
-	_, cmd = (progressiveInstallModel{Driver: "shared", Pre: true}).searchForDriver([]dbc.Driver{prerelease, fallback})
+	_, cmd = (progressiveInstallModel{Driver: "shared", Pre: true}).searchForDriver(testIndex([]dbc.Driver{prerelease, fallback}))
 	msg = cmd()
 	require.IsType(t, dbc.PkgInfo{}, msg)
 	assert.Equal(t, "3.0.0-beta.1", msg.(dbc.PkgInfo).Version.String())
@@ -716,7 +718,7 @@ func (suite *SubcommandTestSuite) TestProjectCommandsRequireArtifactForNewestVer
    packages: [{platform: %s}]
 `, config.PlatformTuple()))
 	base := testBaseModel()
-	base.getDriverRegistry = func() ([]dbc.Driver, error) { return []dbc.Driver{driver}, nil }
+	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) { return []dbc.Driver{driver}, nil })
 
 	for _, model := range []tea.Model{
 		AddCmd{Path: path, Driver: []string{"shared>=1.0.0"}}.GetModelCustom(base),
@@ -736,7 +738,7 @@ func TestAddRejectsMissingVersion(t *testing.T) {
 		addSelectionTestDriver(t, fmt.Sprintf("pkginfo: [{version: 1.0.0, packages: [{platform: %s}]}]", config.PlatformTuple())),
 	}
 	model := AddCmd{Path: path, Driver: []string{"shared"}, Pre: true}.GetModelCustom(baseModel{
-		getDriverRegistry: func() ([]dbc.Driver, error) { return drivers, nil },
+		getDriverRegistry: testIndexFetcher(func() ([]dbc.Driver, error) { return drivers, nil }),
 	})
 	msg := model.Init()()
 	require.Implements(t, (*error)(nil), msg)

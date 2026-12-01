@@ -15,8 +15,11 @@
 package main
 
 import (
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/columnar-tech/dbc"
@@ -47,7 +50,7 @@ type commandModel interface {
 
 func (r *signerRegistries) base() baseModel {
 	base := r.twoRegistries.base()
-	base.getDriverRegistry = func() ([]dbc.Driver, error) {
+	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
 		r.merged++
 		drivers, err := r.index(&r.first, true)
 		if err != nil {
@@ -61,7 +64,7 @@ func (r *signerRegistries) base() baseModel {
 			return nil, err
 		}
 		return append(drivers, second...), nil
-	}
+	})
 	base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) {
 		r.downloads++
 		data, err := os.ReadFile(r.archive)
@@ -216,4 +219,38 @@ func (suite *SubcommandTestSuite) TestSyncVerifiesWithTheCertificateOfTheSignerC
 	suite.Equal(replacement.Fingerprint(), suite.lockedDriverEntry("test-driver-no-sig").Signer.Fingerprint)
 	out = suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(regs.base()))
 	suite.Contains(out, "failed to verify signature")
+}
+
+func (suite *SubcommandTestSuite) TestInstallNoVerifyStillChecksEveryListingSigner() {
+	registries := newTwoRegistries()
+	registries.first.Signing = dbc.Unsigned()
+	out := suite.runCmdErr(InstallCmd{
+		Driver: "test-driver-1=1.1.0", Level: suite.configLevel, NoVerify: true,
+	}.GetModelCustom(registries.base()))
+	suite.Contains(out, "different signers")
+	suite.Contains(out, registryHint)
+	suite.driverIsNotInstalled("test-driver-1")
+}
+
+func (suite *SubcommandTestSuite) TestAddWarnsOnceAboutSkippedRegistry() {
+	registries := newTwoRegistries()
+	urlWithCredentials := must(url.Parse("https://skip-user:skip-password@second.example.com/?token=skip-token"))
+	registries.second.BaseURL = urlWithCredentials
+	base := registries.base()
+	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
+		drivers, err := registries.index(&registries.first, false)
+		if err != nil {
+			return nil, err
+		}
+		return drivers, &dbc.RegistryIndexError{Registry: &registries.second, Err: fmt.Errorf("failed to fetch %s", urlWithCredentials)}
+	})
+	listPath := suite.writeList("[drivers]\n")
+	stderr := captureStderr(suite, func() {
+		suite.runCmd(AddCmd{Path: listPath, Driver: []string{"test-driver-1", "test-driver-2"}}.GetModelCustom(base))
+	})
+	suite.Equal(1, strings.Count(stderr, "selected from the registry indexes that could be fetched"))
+	suite.Contains(stderr, "second.example.com")
+	for _, secret := range []string{"skip-user", "skip-password", "skip-token"} {
+		suite.NotContains(stderr, secret)
+	}
 }

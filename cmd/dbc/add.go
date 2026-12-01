@@ -30,6 +30,8 @@ import (
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
+	"github.com/columnar-tech/dbc/internal/registryindex"
+	"github.com/columnar-tech/dbc/internal/resolution"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -185,45 +187,11 @@ func (m addModel) Init() tea.Cmd {
 			}
 		}
 
-		// The merged index is only fetched for drivers without a source.
-		var (
-			merged         []dbc.Driver
-			registryErrors error
-			mergedLoaded   bool
-		)
-		mergedIndex := func() ([]dbc.Driver, error) {
-			if !mergedLoaded {
-				mergedLoaded = true
-				merged, registryErrors = m.getDriverRegistry()
-			}
-			// If we have no drivers and there's an error, fail immediately.
-			// Otherwise registry errors are kept to explain a missing driver.
-			if len(merged) == 0 && registryErrors != nil {
-				return nil, fmt.Errorf("error getting driver list: %w", registryErrors)
-			}
-			return merged, nil
+		// Fetch each index only if a requested driver needs it.
+		planner := syncPlanner{
+			registries: m.getRegistries, index: m.getDriverRegistry, registryIndex: m.getRegistryIndex,
 		}
-		sourceIndexes := map[string][]dbc.Driver{}
-		sourceIndex := func(name string, target sourceTarget) ([]dbc.Driver, error) {
-			if drivers, ok := sourceIndexes[target.identity]; ok {
-				return drivers, nil
-			}
-			registries, err := m.getRegistries()
-			if err != nil {
-				return nil, err
-			}
-			reg, err := target.bind(registries)
-			if err != nil {
-				return nil, fmt.Errorf("driver %s: %w", name, err)
-			}
-			drivers, err := m.getRegistryIndex(reg)
-			if err != nil {
-				return nil, fmt.Errorf("could not fetch the index of registry %s, which driver %s is taken from: %w",
-					target.identity, name, redactRegistryError(err, m.getRegistries, reg.BaseURL))
-			}
-			sourceIndexes[target.identity] = drivers
-			return drivers, nil
-		}
+		var registryNotice string
 
 		if m.list.Drivers == nil {
 			m.list.Drivers = make(map[string]driverSpec)
@@ -255,63 +223,52 @@ func (m addModel) Init() tea.Cmd {
 				requested.Source = previous[spec.Name]
 			}
 
-			var drivers []dbc.Driver
+			var index dbc.Index
 			var target *sourceTarget
 			if requested.Source != nil {
-				t, err := requested.Source.target(m.list.Registries)
-				if err != nil {
-					return fmt.Errorf("driver %s: %w", spec.Name, err)
+				t, targetErr := requested.Source.target(m.list.Registries)
+				if targetErr != nil {
+					return fmt.Errorf("driver %s: %w", spec.Name, targetErr)
 				}
 				target = &t
-				drivers, err = sourceIndex(spec.Name, t)
-				if err != nil {
-					return err
-				}
-			} else if drivers, err = mergedIndex(); err != nil {
-				return err
-			}
-			// Only the merged index of all registries can be incomplete.
-			var indexErr error
-			if target == nil {
-				indexErr = registryErrors
-			}
-			pkg, err := signing.ResolvePackage(drivers, indexErr, spec.Name, func(candidate *dbc.Driver) (dbc.PkgInfo, error) {
-				if platforms != nil {
-					return selectDeclaredPackage(candidate, requested, platforms)
-				}
-				// Without platforms the version does not depend on this
-				// platform, which needs a build only to install the driver.
-				// When it has one, its package metadata is checked.
-				version, err := selectProjectVersion(candidate, requested, nil, nil)
-				if err != nil {
-					return dbc.PkgInfo{}, err
-				}
-				if hostBuildMissing(*candidate, version, config.PlatformTuple()) {
-					return dbc.PkgInfo{Version: version}, nil
-				}
-				return selectProjectPackage(candidate, requested, nil, config.PlatformTuple())
-			})
-			if err != nil && target != nil {
-				if pkg.Driver.Path == "" {
-					return fmt.Errorf("driver `%s` not found in %s (%s)", spec.Name, target.source, target.identity)
-				}
-				return fmt.Errorf("error getting driver %s from %s: %w", spec.Name, target.source, redactRegistryError(err, m.getRegistries))
+				index, err = planner.sourceIndex(spec.Name, t)
+			} else {
+				index, err = planner.loadIndex()
 			}
 			if err != nil {
-				err = redactRegistryError(err, m.getRegistries)
-				switch {
-				case isSelectionError(err):
-					return fmt.Errorf("%w\n%s", err, registryHint)
-				case pkg.Driver.Path == "":
-					return wrapWithRegistryContext(err, registryErrors)
-				case spec.Vers != nil:
-					return fmt.Errorf("error getting driver: %w", err)
-				case errors.Is(err, dbc.ErrPackageMiss) && !m.Pre && len(pkg.Driver.PkgInfo) > 0 && !pkg.Driver.HasNonPrerelease():
-					err = fmt.Errorf("driver `%s` not found in driver registry index (but prerelease versions filtered out); try: dbc add --pre %s", spec.Name, spec.Name)
-				case errors.Is(err, dbc.ErrPackageMiss) && !m.Pre:
-					err = fmt.Errorf("driver `%s` not found in driver registry index", spec.Name)
+				return err
+			}
+
+			req := registryRequest(spec.Name, requested.Version, m.Pre, targetTuples(platforms))
+			selected, err := dbc.SelectRegistry(&signing, index, req)
+			if err != nil {
+				if isSelectionError(err) {
+					return fmt.Errorf("%w\n%s", redactRegistryError(err, m.getRegistries), registryHint)
 				}
-				return wrapWithRegistryContext(err, registryErrors)
+				if errors.Is(err, resolution.ErrPrereleaseFiltered) {
+					if spec.Vers == nil {
+						err = fmt.Errorf("driver `%s` not found in driver registry index (but prerelease versions filtered out); try: dbc add --pre %s", spec.Name, spec.Name)
+					} else {
+						err = fmt.Errorf("%w; try: dbc add --pre %s", err, spec.Name)
+					}
+				}
+				err = projectSelectionError(req, err)
+				if target != nil {
+					if errors.Is(err, dbc.ErrPackageMiss) && !selected.Found() {
+						return fmt.Errorf("driver `%s` not found in %s (%s)", spec.Name, target.source, target.identity)
+					}
+					return fmt.Errorf("error getting driver %s from %s: %w", spec.Name, target.source, redactRegistryError(err, m.getRegistries))
+				}
+				if selected.Found() && spec.Vers != nil {
+					err = fmt.Errorf("error getting driver: %w", err)
+				}
+				return wrapWithRegistryContext(redactRegistryError(err, m.getRegistries), redactRegistryError(registryindex.Failures(index), m.getRegistries))
+			}
+			if err := validateAddSelection(selected, req.Targets); err != nil {
+				return wrapWithRegistryContext(redactRegistryError(err, m.getRegistries), redactRegistryError(registryindex.Failures(index), m.getRegistries))
+			}
+			if warning := registryWarning(selected, m.getRegistries); warning != "" {
+				registryNotice = warning
 			}
 
 			current, ok := m.list.Drivers[spec.Name]
@@ -412,9 +369,28 @@ func (m addModel) Init() tea.Cmd {
 		if err := toml.NewEncoder(wf).Encode(current); err != nil {
 			return err
 		}
+		if registryNotice != "" {
+			fmt.Fprintln(os.Stderr, registryNotice)
+		}
 		result += "\nuse `dbc sync` to install the drivers in the list"
 		return addDoneMsg{result: result, resolvedPath: p}
 	}
+}
+
+func validateAddSelection(selected dbc.Selection, platforms []string) error {
+	if platforms == nil {
+		host := config.PlatformTuple()
+		if hostBuildMissing(selected.Driver(), selected.Version(), host) {
+			return nil
+		}
+		platforms = []string{host}
+	}
+	for _, platform := range platforms {
+		if _, err := selected.Package(platform); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m addModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {

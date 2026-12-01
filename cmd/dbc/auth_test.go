@@ -31,7 +31,7 @@ func (suite *SubcommandTestSuite) TestLoginCmdDefaults() {
 	// Test that LoginCmd properly sets defaults
 	cmd := LoginCmd{}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -46,7 +46,7 @@ func (suite *SubcommandTestSuite) TestLoginCmdWithRegistryURL() {
 	// Test that LoginCmd uses provided registry URL
 	cmd := LoginCmd{RegistryURL: "https://custom-registry.example.com"}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -60,7 +60,7 @@ func (suite *SubcommandTestSuite) TestLoginCmdWithClientID() {
 	// Test that LoginCmd uses provided client ID when using default registry
 	cmd := LoginCmd{ClientID: "custom-client-id"}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -110,7 +110,7 @@ func (suite *SubcommandTestSuite) TestLoginCmdWithApiKey() {
 		ApiKey:      "test-api-key",
 	}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -129,7 +129,7 @@ func (suite *SubcommandTestSuite) TestLoginCmdInvalidURL() {
 	// so we expect the error to occur during OpenID config fetch
 	cmd := LoginCmd{RegistryURL: "ht!tp://invalid url"}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -162,7 +162,7 @@ func (suite *SubcommandTestSuite) TestLoginCmdApiKeyAuthFails() {
 		ApiKey:      "invalid-key",
 	}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -174,7 +174,7 @@ func (suite *SubcommandTestSuite) TestLogoutCmdDefaults() {
 	// Test that LogoutCmd properly sets defaults
 	cmd := LogoutCmd{}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -187,7 +187,7 @@ func (suite *SubcommandTestSuite) TestLogoutCmdWithRegistryURL() {
 	// Test that LogoutCmd uses provided registry URL
 	cmd := LogoutCmd{RegistryURL: "https://custom-registry.example.com"}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -222,7 +222,7 @@ func (suite *SubcommandTestSuite) TestLogoutCmdSuccess() {
 	// Test LogoutCmd
 	cmd := LogoutCmd{RegistryURL: "https://example.com"}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -264,7 +264,7 @@ func (suite *SubcommandTestSuite) TestLogoutCmdPurge() {
 		Purge:       true,
 	}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -307,7 +307,7 @@ func (suite *SubcommandTestSuite) TestLogoutCmdNotFound() {
 	// Test LogoutCmd with non-existent credential
 	cmd := LogoutCmd{RegistryURL: "https://nonexistent.example.com"}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -320,7 +320,7 @@ func (suite *SubcommandTestSuite) TestLogoutCmdInvalidURL() {
 	// so we expect the error to occur during credential removal
 	cmd := LogoutCmd{RegistryURL: "ht!tp://invalid url"}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -337,7 +337,7 @@ func (suite *SubcommandTestSuite) TestLicenseInstallFileNotFound() {
 
 	cmd := LicenseInstallCmd{LicensePath: "/nonexistent/columnar.lic"}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -357,7 +357,7 @@ func (suite *SubcommandTestSuite) TestLicenseInstallWrongFilename() {
 
 	cmd := LicenseInstallCmd{LicensePath: srcFile}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -376,7 +376,7 @@ func (suite *SubcommandTestSuite) TestLicenseInstallWrongFilenameWithForce() {
 
 	cmd := LicenseInstallCmd{LicensePath: srcFile, Force: true}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -405,7 +405,7 @@ func (suite *SubcommandTestSuite) TestLicenseInstallAlreadyExists() {
 
 	cmd := LicenseInstallCmd{LicensePath: srcFile}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -428,7 +428,7 @@ func (suite *SubcommandTestSuite) TestLicenseInstallAlreadyExistsWithForce() {
 
 	cmd := LicenseInstallCmd{LicensePath: srcFile, Force: true}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -453,7 +453,7 @@ func (suite *SubcommandTestSuite) TestLicenseInstallHappyPath() {
 
 	cmd := LicenseInstallCmd{LicensePath: srcFile}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 

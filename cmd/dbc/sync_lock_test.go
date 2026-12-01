@@ -51,18 +51,18 @@ type syncCounters struct {
 // counted wraps base so that every registry and download access is counted.
 func (c *syncCounters) counted(base baseModel) baseModel {
 	index, boundIndex, download := base.getDriverRegistry, base.getRegistryIndex, base.downloadPkg
-	base.getDriverRegistry = func() ([]dbc.Driver, error) {
+	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
 		c.mu.Lock()
 		c.index++
 		c.mu.Unlock()
-		return index()
-	}
-	base.getRegistryIndex = func(r dbc.Registry) ([]dbc.Driver, error) {
+		return registryDrivers(index())
+	})
+	base.getRegistryIndex = testSingleIndexFetcher(func(r dbc.Registry) ([]dbc.Driver, error) {
 		c.mu.Lock()
 		c.boundIndex++
 		c.mu.Unlock()
-		return boundIndex(r)
-	}
+		return registryDrivers(boundIndex(r))
+	})
 	base.downloadPkg = func(pkg dbc.PkgInfo) (*os.File, error) {
 		c.mu.Lock()
 		c.downloads++
@@ -81,8 +81,8 @@ func (c *syncCounters) counted(base baseModel) baseModel {
 
 // unreachableRegistries makes every registry index access fail.
 func unreachableRegistries(base baseModel) baseModel {
-	base.getDriverRegistry = func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }
-	base.getRegistryIndex = func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }
+	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
+	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 	return base
 }
 
@@ -103,7 +103,7 @@ func decodeTestIndex(index string) ([]dbc.Driver, error) {
 // the given hash and for another target with a fixed one.
 func multiTargetBase(hash string) baseModel {
 	base := testBaseModel()
-	base.getDriverRegistry = func() ([]dbc.Driver, error) {
+	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
 		return decodeTestIndex(fmt.Sprintf(`drivers:
   - name: Test Driver 1
     path: test-driver-1
@@ -117,7 +117,7 @@ func multiTargetBase(hash string) baseModel {
             url: test-driver-1/1.0.0/test-driver-1-other.tar.gz
             hash: sha256:%s
 `, config.PlatformTuple(), hash, otherTarget, strings.Repeat("a", 64)))
-	}
+	})
 	return base
 }
 
@@ -268,8 +268,8 @@ func (suite *SubcommandTestSuite) TestSyncCompletesLockedDriverFromBoundRegistry
 	var counters syncCounters
 	base := multiTargetBase(hash)
 	publish := base.getDriverRegistry
-	base.getRegistryIndex = func(dbc.Registry) ([]dbc.Driver, error) { return publish() }
-	base.getDriverRegistry = func() ([]dbc.Driver, error) { return nil, fmt.Errorf("merged index must not be fetched") }
+	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return registryDrivers(publish()) })
+	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) { return nil, fmt.Errorf("merged index must not be fetched") })
 	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(counters.counted(base)))
 
 	suite.Equal(1, counters.boundIndex)
@@ -439,7 +439,7 @@ func (suite *SubcommandTestSuite) TestSyncInstallFailureKeepsWrittenLock() {
 func (suite *SubcommandTestSuite) TestSyncPlanningFailureLeavesEveryDriverUntouched() {
 	listPath := suite.writeDriverList("test-driver-1", "test-driver-2")
 	base := testBaseModel()
-	base.getDriverRegistry = func() ([]dbc.Driver, error) {
+	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
 		return decodeTestIndex(fmt.Sprintf(`drivers:
   - name: Test Driver 1
     path: test-driver-1
@@ -459,7 +459,7 @@ func (suite *SubcommandTestSuite) TestSyncPlanningFailureLeavesEveryDriverUntouc
           - platform: %[2]s
             url: test-driver-2/2.0.0/other.tar.gz
 `, config.PlatformTuple(), otherTarget))
-	}
+	})
 	var counters syncCounters
 	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(counters.counted(base)))
 	suite.Contains(out, "invalid archive hash")
@@ -603,9 +603,9 @@ func (suite *SubcommandTestSuite) TestSyncReplayDoesNotSendCredentialsToOtherHos
 	registryURL := must(url.Parse(registry.URL))
 	base := baseModel{
 		downloadPkg:       downloadPkg,
-		getDriverRegistry: func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") },
+		getDriverRegistry: testIndexFetcher(func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }),
 		getRegistries:     func() ([]dbc.Registry, error) { return []dbc.Registry{{BaseURL: registryURL}}, nil },
-		getRegistryIndex:  func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") },
+		getRegistryIndex:  testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }),
 	}
 	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
 
@@ -631,7 +631,7 @@ func (suite *SubcommandTestSuite) TestSyncKeepsRegistrySecretsOutOfLockOutputAnd
 
 	model := baseModel{
 		downloadPkg: downloadPkg,
-		getDriverRegistry: func() ([]dbc.Driver, error) {
+		getDriverRegistry: testIndexFetcher(func() ([]dbc.Driver, error) {
 			drivers, err := decodeTestIndex(fmt.Sprintf(`drivers:
   - name: Test Driver 1
     path: test-driver-1
@@ -646,9 +646,9 @@ func (suite *SubcommandTestSuite) TestSyncKeepsRegistrySecretsOutOfLockOutputAnd
 				drivers[i].Registry = registry
 			}
 			return drivers, err
-		},
+		}),
 		getRegistries:    func() ([]dbc.Registry, error) { return []dbc.Registry{*registry}, nil },
-		getRegistryIndex: func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") },
+		getRegistryIndex: testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }),
 	}
 
 	var counters syncCounters
@@ -669,7 +669,7 @@ func (suite *SubcommandTestSuite) TestSyncKeepsRegistrySecretsOutOfLockOutputAnd
 	// the rebound registry URL, then once more against a failing registry.
 	suite.T().Setenv("ADBC_DRIVER_PATH", filepath.Join(suite.tempdir, "second"))
 	replay := model
-	replay.getDriverRegistry = func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }
+	replay.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 	second := suite.runCmd(SyncCmd{Path: listPath, Level: config.ConfigEnv, Json: true}.GetModelCustom(replay))
 	suite.NotContains(second, "SUPERSECRET")
 
@@ -735,7 +735,7 @@ func (suite *SubcommandTestSuite) TestSyncFirstResolutionErrorsHideRegistrySecre
 			suite.Require().NoError(err)
 			base := testBaseModel()
 			// The real client produces the error text, including the registry URL.
-			base.getDriverRegistry = func() ([]dbc.Driver, error) { return client.Search(context.Background(), "") }
+			base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) { return client.Search(context.Background(), "") })
 			base.getRegistries = func() ([]dbc.Registry, error) { return registries, nil }
 
 			out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))

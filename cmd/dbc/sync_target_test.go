@@ -47,7 +47,7 @@ func TestPlanRetainsPlatformTupleForArchiveURLs(t *testing.T) {
 			planner := syncPlanner{
 				target:     tc.hostTuple,
 				registries: func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry}, nil },
-				index:      func() ([]dbc.Driver, error) { return decodeTestIndex(index) },
+				index:      testIndexFetcher(func() ([]dbc.Driver, error) { return decodeTestIndex(index) }),
 			}
 			planned, err := planner.resolve("alpha", driverSpec{}, nil, nil)
 			require.NoError(t, err)
@@ -58,7 +58,7 @@ func TestPlanRetainsPlatformTupleForArchiveURLs(t *testing.T) {
 
 			// Matching a canonical target must use its recorded location, not
 			// guess the registry's original platform spelling from the target.
-			planner.index = func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }
+			planner.index = testIndexFetcher(func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 			replayed, err := planner.fromLock("alpha", planned.Entry, planned.Package.Version)
 			require.NoError(t, err)
 			assert.Equal(t, planned.Package.Path.String(), replayed.Package.Path.String())
@@ -211,6 +211,6 @@ func targetTestPlanner(target, index string) syncPlanner {
 	return syncPlanner{
 		target:     target,
 		registries: func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry}, nil },
-		index:      func() ([]dbc.Driver, error) { return decodeTestIndex(index) },
+		index:      testIndexFetcher(func() ([]dbc.Driver, error) { return decodeTestIndex(index) }),
 	}
 }

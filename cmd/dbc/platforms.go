@@ -102,14 +102,6 @@ func platformPackage(d dbc.Driver, v *semver.Version, t resolution.Target) (dbc.
 	}
 }
 
-// coversPlatforms reports whether version v has a build for every target.
-// Several packages for one target count as a build: the version is selected
-// and platformPackage reports them as ambiguous, rather than an older version
-// being selected because of broken metadata.
-func coversPlatforms(d dbc.Driver, v *semver.Version, targets []resolution.Target) bool {
-	return len(uncoveredPlatforms(d, v, targets)) == 0
-}
-
 // uncoveredPlatforms returns the targets that version v has no build for.
 func uncoveredPlatforms(d dbc.Driver, v *semver.Version, targets []resolution.Target) []resolution.Target {
 	var out []resolution.Target
@@ -121,28 +113,15 @@ func uncoveredPlatforms(d dbc.Driver, v *semver.Version, targets []resolution.Ta
 	return out
 }
 
-// newestCoveringVersion returns the newest version of d that is eligible for
-// spec and has a build for every target. latest is the newest eligible version
-// regardless of platforms. A version that has no build for some target is
-// not a miss: the next registry would not be asked, so it is a plain error.
-func newestCoveringVersion(d dbc.Driver, spec driverSpec, latest *semver.Version, targets []resolution.Target) (*semver.Version, error) {
-	if coversPlatforms(d, latest, targets) {
-		return latest, nil
+func targetTuples(targets []resolution.Target) []string {
+	if targets == nil {
+		return nil
 	}
-	var best *semver.Version
-	for _, info := range d.AllVersions() {
-		v := info.Version
-		if v == nil || !resolution.VersionEligible(v, spec.Version, spec.Prerelease == "allow") || (best != nil && !v.GreaterThan(best)) {
-			continue
-		}
-		if coversPlatforms(d, v, targets) {
-			best = v
-		}
+	tuples := make([]string, len(targets))
+	for i, target := range targets {
+		tuples[i] = targetTuple(target)
 	}
-	if best == nil {
-		return nil, fmt.Errorf("no version of driver %s that the driver list allows has a build for every platform in platforms (%s)", d.Path, platformList(targets))
-	}
-	return best, nil
+	return tuples
 }
 
 // declaredArtifacts keeps existing artifacts for the locked source and
@@ -189,24 +168,4 @@ func (p *syncPlanner) declaredArtifacts(drv dbc.Driver, current dbc.PkgInfo, exi
 		return nil, nil, err
 	}
 	return append(artifacts, published...), unmeasured, nil
-}
-
-// selectDeclaredPackage selects the version of d for spec that has a build
-// for every target, and checks the package metadata of each of them. The
-// returned package has no Path: there is no host package.
-func selectDeclaredPackage(d *dbc.Driver, spec driverSpec, targets []resolution.Target) (dbc.PkgInfo, error) {
-	version, err := selectProjectVersion(d, spec, nil, targets)
-	if err != nil {
-		return dbc.PkgInfo{}, err
-	}
-	for _, t := range targets {
-		entry, err := platformPackage(*d, version, t)
-		if err != nil {
-			return dbc.PkgInfo{}, err
-		}
-		if _, err := withExactVersion(*d, version).GetPackage(version, entry.Platform, true); err != nil {
-			return dbc.PkgInfo{}, err
-		}
-	}
-	return dbc.PkgInfo{Version: version}, nil
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/registryurl"
+	"github.com/columnar-tech/dbc/internal/resolution"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -288,8 +289,8 @@ func (spec driverSpec) isHTTP() bool { return spec.Source != nil && spec.Source.
 // decodeHTTPSources reads, from the same bytes as list, what the typed
 // decoding of a driver with an HTTP source loses or ignores: the version
 // requirement as written, which must pin one exact version, and the keys of
-// the source, which must all be known. A driver without an HTTP source is
-// left as it is.
+// the source, which must all be known. Registry constraints are validated
+// separately so HTTP exact versions can retain build metadata.
 func decodeHTTPSources(data []byte, list *DriversList) error {
 	var raw struct {
 		Drivers map[string]struct {
@@ -303,10 +304,18 @@ func decodeHTTPSources(data []byte, list *DriversList) error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(list.Drivers)) {
 		spec := list.Drivers[name]
+		d := raw.Drivers[name]
 		if !spec.isHTTP() {
+			if value, ok := d.Version.(string); ok {
+				constraint, err := resolution.ParseRegistryConstraint(value)
+				if err != nil {
+					return fmt.Errorf("driver %s: invalid version constraint: %w", name, err)
+				}
+				spec.Version = constraint
+				list.Drivers[name] = spec
+			}
 			continue
 		}
-		d := raw.Drivers[name]
 		for _, key := range slices.Sorted(maps.Keys(d.Source)) {
 			if !slices.Contains(httpSourceKeys, key) {
 				return fmt.Errorf("driver %s: an HTTP source has no key %q; this version of dbc supports %s, and a newer version of dbc may be required",
@@ -368,72 +377,57 @@ func GetDriverList(fname string) ([]dbc.PkgInfo, error) {
 		}
 	}
 
-	// The merged index is only needed for drivers without a source; a
-	// driver with a source is resolved from that registry's index alone.
-	var merged []dbc.Driver
-	mergedLoaded := false
-	sourceIndexes := map[string][]dbc.Driver{}
-	indexFor := func(name string, spec driverSpec) ([]dbc.Driver, error) {
-		if spec.Source == nil {
-			if !mergedLoaded {
-				drivers, err := client.Search(context.Background(), "")
-				if err != nil {
-					return nil, err
-				}
-				merged, mergedLoaded = drivers, true
-			}
-			return merged, nil
-		}
-		target, err := spec.Source.target(m.Registries)
-		if err != nil {
-			return nil, fmt.Errorf("driver %s: %w", name, err)
-		}
-		if drivers, ok := sourceIndexes[target.identity]; ok {
-			return drivers, nil
-		}
-		reg, err := target.bind(client.Registries())
-		if err != nil {
-			return nil, fmt.Errorf("driver %s: %w", name, err)
-		}
-		drivers, err := fetchRegistryIndex(reg)
-		if err != nil {
-			return nil, fmt.Errorf("could not fetch the index of registry %s, which driver %s is taken from: %w",
-				target.identity, name, redactURLSecrets(err, registrySecrets(client.Registries())))
-		}
-		sourceIndexes[target.identity] = drivers
-		return drivers, nil
+	configured := func() ([]dbc.Registry, error) { return client.Registries(), nil }
+	ctx := context.Background()
+	planner := syncPlanner{
+		registries: configured,
+		index:      func() (dbc.Index, error) { return client.FetchIndex(ctx) },
+		registryIndex: func(reg dbc.Registry) (dbc.Index, error) {
+			return client.FetchRegistryIndex(ctx, reg.BaseURL)
+		},
 	}
-
 	var signing dbc.SigningOperation
 	var pkgs []dbc.PkgInfo
-	for name, spec := range m.Drivers {
-		spec = spec.withPrerelease()
-		drivers, err := indexFor(name, spec)
+	var warning string
+	platform := config.PlatformTuple()
+	for _, name := range slices.Sorted(maps.Keys(m.Drivers)) {
+		spec := m.Drivers[name].withPrerelease()
+		var index dbc.Index
+		if spec.Source == nil {
+			index, err = planner.loadIndex()
+		} else {
+			target, targetErr := spec.Source.target(m.Registries)
+			if targetErr != nil {
+				return nil, fmt.Errorf("driver %s: %w", name, targetErr)
+			}
+			index, err = planner.sourceIndex(name, target)
+		}
 		if err != nil {
 			return nil, err
 		}
-		// indexFor already fails on an incomplete index.
-		pkg, err := signing.ResolvePackage(drivers, nil, name, func(candidate *dbc.Driver) (dbc.PkgInfo, error) {
-			if spec.Version != nil {
-				return candidate.GetWithConstraint(spec.Version, config.PlatformTuple())
-			}
-			return candidate.GetLatestPackage(config.PlatformTuple(), spec.Prerelease == "allow")
-		})
-		if err != nil {
-			// A signer conflict has no selected driver, but is not a miss.
-			if isSelectionError(err) {
-				return nil, fmt.Errorf("%w\n%s", redactRegistryError(err, func() ([]dbc.Registry, error) { return client.Registries(), nil }), sourceHint)
-			}
-			if pkg.Driver.Path == "" && spec.Source != nil {
-				return nil, fmt.Errorf("driver `%s` not found in %s", name, spec.Source)
-			}
-			if pkg.Driver.Path == "" {
-				return nil, fmt.Errorf("driver `%s` not found", name)
-			}
-			return nil, fmt.Errorf("error finding version for driver %s: %w", name, err)
+		selected, err := dbc.SelectRegistry(&signing, index, registryRequest(name, spec.Version, spec.Prerelease == "allow", []string{platform}))
+		if isSelectionError(err) {
+			return nil, fmt.Errorf("%w\n%s", redactRegistryError(err, configured), sourceHint)
 		}
-
-		pkgs = append(pkgs, pkg)
+		if errors.Is(err, dbc.ErrPackageMiss) && !selected.Found() && spec.Source != nil {
+			return nil, fmt.Errorf("driver `%s` not found in %s", name, spec.Source)
+		}
+		if err == nil {
+			var pkg dbc.PkgInfo
+			pkg, err = selected.Package(platform)
+			if err == nil {
+				pkgs = append(pkgs, pkg)
+				if notice := registryWarning(selected, configured); notice != "" {
+					warning = notice
+				}
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("error finding version for driver %s: %w", name, redactRegistryError(err, configured))
+		}
+	}
+	if warning != "" {
+		fmt.Fprintln(os.Stderr, warning)
 	}
 
 	return pkgs, nil
