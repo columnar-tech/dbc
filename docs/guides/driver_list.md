@@ -102,7 +102,8 @@ The first time you run `dbc sync`, dbc creates a [lockfile](#lockfile) in the sa
 By default, this file is called `dbc.lock` but will match the name of your driver list file if you choose to use a custom one.
 
 When you run `dbc sync` and a lockfile already exists, dbc installs the versions recorded in it, from the sources recorded in it, as long as they still satisfy the driver list (see [Lockfile](#lockfile)).
-Run `dbc lock --upgrade` to upgrade all drivers within the driver list's constraints, or `dbc lock --upgrade-driver NAME` to upgrade a single driver. Repeat `--upgrade-driver` to select multiple drivers. Run `dbc sync` to install the locked versions.
+Run `dbc sync --upgrade` to resolve and install upgrades for all drivers within the driver list's constraints, or `dbc sync --upgrade-driver NAME` to select a single driver for upgrade. Repeat `--upgrade-driver` to select multiple drivers.
+To update and review the lockfile before installing, use `dbc lock --upgrade` or `dbc lock --upgrade-driver NAME`, then run `dbc sync`.
 
 To create or refresh the lockfile without installing any driver, for example in a CI job or before committing, run [`dbc lock`](../reference/cli.md#lock).
 It resolves the driver list the same way `dbc sync` does and keeps existing compatible pins.

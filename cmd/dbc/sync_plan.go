@@ -82,8 +82,9 @@ type syncPlanner struct {
 	// allowSourceChange lets a driver whose source in the driver list
 	// selects another registry than its lock entry be resolved again. Only
 	// dbc lock sets it; dbc sync stops instead.
-	allowSourceChange bool
-	update            lockUpdate
+	allowSourceChange         bool
+	update                    lockUpdate
+	signerHintIncludesUpgrade bool
 	// projectSigningPolicy looks up a [signing_keys] definition of the
 	// project for an HTTP source (see dbc.Client.ProjectSigningPolicy).
 	projectSigningPolicy func(string) (dbc.SigningPolicy, error)
@@ -643,7 +644,10 @@ func (p *syncPlanner) trustedSigner(name string, old lockedDriver, source locked
 		return packageSigner{}, err
 	}
 	if signer.locked() != old.Signer {
-		return packageSigner{}, &signerMismatchError{name: name, old: old, candidate: lockedDriver{Source: source, Signer: signer.locked()}, replay: true, needsUpgrade: needsUpgrade}
+		return packageSigner{}, &signerMismatchError{
+			name: name, old: old, candidate: lockedDriver{Source: source, Signer: signer.locked()},
+			replay: true, needsUpgrade: needsUpgrade, includeUpgrade: p.signerHintIncludesUpgrade,
+		}
 	}
 	return signer, nil
 }

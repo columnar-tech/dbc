@@ -273,7 +273,7 @@ $ dbc remove <DRIVER>
 
 Install drivers from a [driver list](../concepts/driver_list.md).
 Also creates a `dbc.lock` file next to the [driver list](../concepts/driver_list.md).
-If `dbc.lock` exists, the versions, sources and archive hashes recorded in it are used as long as they still satisfy the driver list; see [Lockfile](../guides/driver_list.md#lockfile).
+By default, if `dbc.lock` exists, the versions, sources and archive hashes recorded in it are used as long as they still satisfy the driver list. See [Lockfile](../guides/driver_list.md#lockfile).
 Drivers are installed to the same location as [install](#install), replacing any other installed version of the same driver. See [Lockfile](../guides/driver_list.md#lockfile) for how to isolate drivers per project.
 
 <h3>Usage</h3>
@@ -300,6 +300,14 @@ dbc sync --file dbc.toml
 `--locked` {{ since_version('v0.4.0') }}
 
 :   Install from the lockfile without updating it or fetching a registry index or checksum file. Fails before downloading any driver if the lockfile is missing or version 1, the current platform is excluded by the driver list, or a driver has no recorded artifact for the current platform. The lockfile must match the driver list's drivers and platforms, and each locked entry must satisfy the list's version constraint, pre-release setting, and any explicit source. A driver with an HTTP source must keep the same URL template and exact version, including build metadata. Run [`dbc lock`](#lock) to create or update the lockfile.
+
+`--upgrade` {{ since_version('v0.4.0') }}
+
+:   Resolve every driver again within the driver list's version constraints, prerelease policy, platforms, and sources. Save the lockfile before installing the drivers. Cannot be combined with `--locked` or `--upgrade-driver`.
+
+`--upgrade-driver NAME` {{ since_version('v0.4.0') }}
+
+:   Resolve the named driver again without preferring its locked version. Repeat for multiple drivers. The other drivers follow the usual sync rules. Cannot be combined with `--locked` or `--upgrade`. To approve a signer change, follow the [`dbc lock`](#lock) command shown in the error.
 
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
 

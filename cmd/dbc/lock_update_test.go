@@ -41,8 +41,6 @@ func TestLockUpdateFlags(t *testing.T) {
 		{"lock", "--allow-signer-change", "--upgrade"},
 		{"lock", "--allow-signer-change"},
 		{"lock", "--allow-signer-change", "alpha", "--allow-signer-change"},
-		{"sync", "--upgrade"},
-		{"sync", "--upgrade-driver", "alpha"},
 		{"sync", "--allow-signer-change", "alpha"},
 	} {
 		var args cmds

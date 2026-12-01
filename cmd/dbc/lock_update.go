@@ -96,6 +96,7 @@ type signerMismatchError struct {
 	old, candidate  lockedDriver
 	replay          bool
 	needsUpgrade    bool
+	includeUpgrade  bool
 	requireExplicit bool
 }
 
@@ -122,7 +123,7 @@ func (e *signerMismatchError) Error() string {
 	}) {
 		name = "'" + strings.ReplaceAll(name, "'", `'\''`) + "'"
 	}
-	if e.needsUpgrade && !e.requireExplicit {
+	if e.includeUpgrade || (e.needsUpgrade && !e.requireExplicit) {
 		cmd += " --upgrade-driver " + name
 	}
 	cmd += " --allow-signer-change " + name
@@ -164,6 +165,7 @@ func (p *syncPlanner) acceptSignerChange(pd *plannedDriver, old lockedDriver, ex
 	}
 	change := &signerMismatchError{name: pd.Name, old: old, candidate: pd.Entry,
 		needsUpgrade:    needsUpgrade,
+		includeUpgrade:  p.signerHintIncludesUpgrade,
 		requireExplicit: old.Signer.Type == lockSignerNone && pd.Entry.Signer.Type == lockSignerNone && !explicitSource}
 	if change.requireExplicit || !slices.Contains(p.update.allowSigners, pd.Name) {
 		return change

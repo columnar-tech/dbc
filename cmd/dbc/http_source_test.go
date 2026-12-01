@@ -827,7 +827,7 @@ func (suite *SubcommandTestSuite) TestSyncLockedHTTPSource() {
 			want: []string{
 				"version 1.0.0 in the lock file is not 1.0.0+build.2",
 				"pins no signing key (an unsigned source), but the configuration of its source selects the signing key " + key.GetFingerprint(),
-				"dbc lock --allow-signer-change httpdrv",
+				"dbc lock --upgrade-driver httpdrv --allow-signer-change httpdrv",
 			},
 		},
 	}
