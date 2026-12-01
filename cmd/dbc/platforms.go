@@ -126,7 +126,7 @@ func targetTuples(targets []resolution.Target) []string {
 
 // declaredArtifacts keeps existing artifacts for the locked source and
 // version, fills missing declared targets, and adds recordable artifacts
-// with published hashes. It returns new non-host packages without hashes
+// with published or pinned hashes. It returns new non-host packages without hashes
 // for measureDeclared to verify and hash.
 func (p *syncPlanner) declaredArtifacts(drv dbc.Driver, current dbc.PkgInfo, existing []lockedArtifact, pins artifactPins) (artifacts []lockedArtifact, unmeasured []dbc.PkgInfo, err error) {
 	host, err := resolution.TargetFromPlatformTuple(p.target)
@@ -166,9 +166,9 @@ func (p *syncPlanner) declaredArtifacts(drv dbc.Driver, current dbc.PkgInfo, exi
 		}
 		artifacts = append(artifacts, art)
 	}
-	published, err := publishedArtifacts(drv, current.Version, artifacts, pins)
+	additional, err := additionalRegistryArtifacts(drv, current.Version, artifacts, pins)
 	if err != nil {
 		return nil, nil, err
 	}
-	return append(artifacts, published...), unmeasured, nil
+	return append(artifacts, additional...), unmeasured, nil
 }

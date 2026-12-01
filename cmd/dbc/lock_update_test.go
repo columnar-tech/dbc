@@ -22,6 +22,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/internal/resolution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -182,6 +183,104 @@ func optionalTestHash(hash string) string {
 	return "            hash: sha256:" + hash + "\n"
 }
 
+func TestPlanLockUpgradeRetainsUnreplacedArtifacts(t *testing.T) {
+	host := pathArtifact(t, planTarget, "alpha-linux.tar.gz", planHashA)
+	other := pathArtifact(t, "macos_arm64", "alpha-macos.tar.gz", planHashB)
+	other.Size = new(int64(42))
+	for _, tc := range []struct {
+		name     string
+		packages string
+		declared bool
+	}{
+		{name: "target missing"},
+		{name: "target ambiguous", packages: `          - platform: macos_arm64
+            url: alpha-macos.tar.gz
+          - platform: darwin_aarch64
+            url: other-macos.tar.gz
+`},
+		{name: "invalid published hash", packages: `          - platform: macos_arm64
+            url: alpha-macos.tar.gz
+            hash: sha256:invalid
+`},
+		{name: "target removed from declared platforms", declared: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPlanFixture(t)
+			f.planner.update.all = true
+			f.planner.index = updateTestIndex(f.registries[0], `drivers:
+  - path: alpha
+    pkginfo:
+      - version: 1.0.0
+        packages:
+          - platform: linux_amd64
+            url: alpha-linux.tar.gz
+`+optionalTestHash(planHashA)+tc.packages)
+			old := v2Lock(lockedAlpha("1.0.0", host, other))
+			specs := map[string]driverSpec{"alpha": {}}
+			list := listOf(specs)
+			if tc.declared {
+				old.V2.Platforms = []resolution.Target{host.Target, other.Target}
+				list = listWithPlatforms([]string{planTarget}, specs)
+			}
+			planned, warnings, err := f.planner.plan(list, old)
+			require.NoError(t, err)
+			require.Len(t, planned, 1)
+			assert.Empty(t, warnings)
+			assert.ElementsMatch(t, []lockedArtifact{host, other}, planned[0].Entry.Artifacts)
+			assert.Empty(t, planned[0].Unmeasured)
+			result := v2Lock(planned[0].Entry).V2
+			result.Platforms = f.planner.platforms
+			if tc.declared {
+				assert.Equal(t, []resolution.Target{host.Target}, result.Platforms)
+			}
+			require.NoError(t, result.validate())
+		})
+	}
+}
+
+func TestPlanLockUpgradeRetainsPinsAtSharedLocation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hash string
+	}{
+		{"same hash", planHashA},
+		{"different hash", planHashB},
+		{"hash pending measurement", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPlanFixture(t)
+			f.planner.update.all = true
+			f.planner.index = updateTestIndex(f.registries[0], `drivers:
+  - path: alpha
+    pkginfo:
+      - version: 1.0.0
+        packages:
+          - platform: linux_amd64
+            url: shared.tar.gz
+`+optionalTestHash(tc.hash))
+			old := pathArtifact(t, "macos_arm64", "shared.tar.gz", planHashA)
+			old.Location = resolution.ArtifactLocation{Kind: resolution.ArtifactLocationURL, Value: planRegistryURL.String() + "/shared.tar.gz"}
+			lock := v2Lock(lockedAlpha("1.0.0", old))
+			planned, _, err := f.planner.plan(listOf(map[string]driverSpec{"alpha": {}}), lock)
+			if tc.hash == planHashB {
+				require.ErrorContains(t, err, "cannot retain the locked artifact for macos_arm64")
+				assert.ErrorContains(t, err, "the selected artifact for linux_amd64 has a different hash")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, planned, 1)
+			assert.Contains(t, planned[0].Entry.Artifacts, old)
+			if tc.hash == "" {
+				// The final lock validation rejects a conflicting measured hash.
+				planned[0].Entry.Artifacts[0].Hash = lockHashPrefix + planHashB
+				require.ErrorContains(t, v2Lock(planned[0].Entry).V2.validate(), "appears with different hashes")
+				planned[0].Entry.Artifacts[0].Hash = lockHashPrefix + planHashA
+			}
+			require.NoError(t, v2Lock(planned[0].Entry).V2.validate())
+		})
+	}
+}
+
 func updateTestIndex(registry dbc.Registry, data string) func() (dbc.Index, error) {
 	return testIndexFetcher(func() ([]dbc.Driver, error) {
 		drivers, err := decodeTestIndex(data)
@@ -209,13 +308,19 @@ func TestPlanLockUpgradeChangesVersionOrSourceWithoutReusingPins(t *testing.T) {
             url: alpha.tar.gz
             hash: sha256:%s
 `, tc.version, planHashB))
-			old := lockedAlpha("1.0.0+a", pathArtifact(t, planTarget, tc.oldLocation, planHashA))
+			other := pathArtifact(t, "macos_arm64", "alpha-macos.tar.gz", planHashC)
+			old := lockedAlpha("1.0.0+a", pathArtifact(t, planTarget, tc.oldLocation, planHashA), other)
 			old.Source.URL = tc.oldRegistry
 			planned, _, err := f.planner.plan(listOf(map[string]driverSpec{"alpha": {}}), v2Lock(old))
 			require.NoError(t, err)
 			assert.Equal(t, planRegistryURL.String(), planned[0].Entry.Source.URL)
 			assert.Equal(t, tc.version, planned[0].Entry.Version)
 			assert.Equal(t, planHashB, planned[0].Package.ArchiveSHA256)
+			if old.Version == tc.version && old.Source.URL == planRegistryURL.String() {
+				assert.Contains(t, planned[0].Entry.Artifacts, other)
+			} else {
+				assert.Len(t, planned[0].Entry.Artifacts, 1)
+			}
 			assert.Empty(t, f.boundIndexed)
 			assert.Contains(t, strings.Join(planned[0].lockNotices, "\n"), tc.notice)
 		})
