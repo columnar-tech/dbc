@@ -16,6 +16,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -158,6 +159,8 @@ func (suite *SubcommandTestSuite) TestSyncUpgradeRejectsSignerChangeBeforeDownlo
 	suite.driverIsNotInstalled(driver)
 }
 
+const lockWrittenWarning = "warning: the lock file was written, but installation did not complete. Fix the error and rerun dbc sync."
+
 func (suite *SubcommandTestSuite) TestSyncUpgradeInstallFailureKeepsNewLock() {
 	const driver = "test-driver-1"
 	path := suite.writeList("[drivers." + driver + "]\nversion = '=1.0.0'\n")
@@ -170,8 +173,49 @@ func (suite *SubcommandTestSuite) TestSyncUpgradeInstallFailureKeepsNewLock() {
 	base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) {
 		return openTestdataCopy("test-driver-no-sig.tar.gz")
 	}
-	out := suite.runCmdErr(cmd.GetModelCustom(base))
+	var out string
+	stderr := captureStderr(suite, func() { out = suite.runCmdErr(cmd.GetModelCustom(base)) })
+	suite.Equal(1, strings.Count(stderr, lockWrittenWarning))
 	suite.Contains(out, "failed to verify signature")
 	suite.assertLockedArchive(driver, "1.1.0", "test-driver-no-sig.tar.gz")
 	suite.driverIsInstalledWithVersion(driver, "1.0.0", true)
+}
+
+func (suite *SubcommandTestSuite) TestSyncInstallFailureWarnsOnlyAfterWritingLock() {
+	const driver = "test-driver-1"
+	path := suite.writeList("[drivers." + driver + "]\nversion = '=1.1.0'\n")
+	base := testBaseModel()
+	base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) {
+		return openTestdataCopy("test-driver-no-sig.tar.gz")
+	}
+	suite.runCmd(LockCmd{Path: path}.GetModelCustom(base))
+
+	for _, locked := range []bool{false, true} {
+		cmd := SyncCmd{Path: path, Level: suite.configLevel, Locked: locked, Json: true}
+		var out string
+		stderr := captureStderr(suite, func() { out = suite.runCmdErr(cmd.GetModelCustom(base)) })
+		if locked {
+			suite.NotContains(stderr, lockWrittenWarning)
+		} else {
+			suite.Equal(1, strings.Count(stderr, lockWrittenWarning))
+		}
+		var envelope jsonschema.Envelope
+		suite.Require().NoError(json.Unmarshal([]byte(out), &envelope))
+		suite.Equal("error", envelope.Kind)
+		var response jsonschema.ErrorResponse
+		suite.Require().NoError(json.Unmarshal(envelope.Payload, &response))
+		suite.Equal("sync_failed", response.Code)
+		suite.Contains(response.Message, "failed to verify signature")
+		suite.NotContains(response.Message, lockWrittenWarning)
+	}
+
+	base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) {
+		return nil, errors.New("download failed")
+	}
+	cmd := SyncCmd{Path: path, Level: suite.configLevel}
+	stderr := captureStderr(suite, func() {
+		out := suite.runCmdErr(cmd.GetModelCustom(base))
+		suite.Contains(out, "download failed")
+	})
+	suite.NotContains(stderr, lockWrittenWarning)
 }

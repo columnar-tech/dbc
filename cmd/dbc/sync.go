@@ -224,6 +224,8 @@ func (s syncModel) Init() tea.Cmd {
 	}
 }
 
+type syncInstallFailedMsg struct{ err error }
+
 type syncPreparedMsg struct {
 	items    []syncItem
 	warnings []string
@@ -743,10 +745,11 @@ func (s syncModel) installDriver(cfg config.Config, item syncItem) tea.Cmd {
 			if err != nil {
 				s.projectLock.release()
 				if sigErr := (*signatureVerificationError)(nil); errors.As(err, &sigErr) {
-					program.Send(fmt.Errorf("failed to verify signature: %w", err))
-					return
+					err = fmt.Errorf("failed to verify signature: %w", err)
+				} else {
+					err = fmt.Errorf("failed to install driver package: %w", err)
 				}
-				program.Send(fmt.Errorf("failed to install driver package: %w", err))
+				program.Send(syncInstallFailedMsg{err: err})
 				return
 			}
 
@@ -918,6 +921,11 @@ func (s syncModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			printCmd,
 			s.installDriver(s.cfg, s.installItems[s.index]),
 		)
+	case syncInstallFailedMsg:
+		if !s.Locked {
+			fmt.Fprintln(os.Stderr, "warning: the lock file was written, but installation did not complete. Fix the error and rerun dbc sync.")
+		}
+		return s.Update(msg.err)
 	case error:
 		msg = redactURLSecrets(msg, nil)
 		s.projectLock.release()
