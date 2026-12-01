@@ -275,9 +275,11 @@ func TestPlanRecordsTargetsOfExactVersionOnly(t *testing.T) {
 	require.Len(t, migrated, 1)
 	assert.Equal(t, "1.0.0+a", migrated[0].Entry.Version)
 	assert.Equal(t, planHashE, migrated[0].LibrarySHA256)
-	assert.Equal(t, map[resolution.Target]string{
-		testSyncTarget(t, "linux_amd64"): lockHashPrefix + planHashA,
-	}, artifactTargets(migrated[0].Entry))
+	// Record both artifacts of +a, and none from the +b variant.
+	assert.ElementsMatch(t, []lockedArtifact{
+		pathArtifact(t, "linux_amd64", "gamma/a/gamma-linux.tar.gz", planHashA),
+		pathArtifact(t, "windows_amd64", "gamma/a/gamma-windows.tar.gz", planHashD),
+	}, migrated[0].Entry.Artifacts)
 
 	// Completing a v2 lock stays on the exact recorded version and source.
 	entry := lockedAlpha("1.0.0+a")

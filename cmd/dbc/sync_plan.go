@@ -723,7 +723,7 @@ func hostBuildMissing(d dbc.Driver, v *semver.Version, platform string) bool {
 		}
 		// Match the full version, as GetPackage does. Sync checks the
 		// package manifest against the full version recorded in the lock.
-		if info.Version.String() != v.String() {
+		if !resolution.SameVersion(info.Version, v) {
 			continue
 		}
 		if len(info.Packages) == 0 {

@@ -76,7 +76,7 @@ func targetTuple(t resolution.Target) string {
 func platformPackages(d dbc.Driver, v *semver.Version, t resolution.Target) []dbc.PackageInfo {
 	var out []dbc.PackageInfo
 	for _, info := range d.AllVersions() {
-		if info.Version == nil || info.Version.String() != v.String() {
+		if !resolution.SameVersion(info.Version, v) {
 			continue
 		}
 		for _, pkg := range info.Packages {

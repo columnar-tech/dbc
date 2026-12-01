@@ -36,9 +36,7 @@ func (p *syncPlanner) lockArtifacts(drv dbc.Driver, current dbc.PkgInfo) ([]lock
 	var artifacts []lockedArtifact
 	if current.Path != nil {
 		for _, version := range drv.AllVersions() {
-			// Compare the spelling: Equal ignores build metadata, and
-			// installs check the package against the locked spelling.
-			if version.Version == nil || version.Version.String() != current.Version.String() {
+			if !resolution.SameVersion(version.Version, current.Version) {
 				continue
 			}
 			if i := slices.IndexFunc(version.Packages, func(pkg dbc.PackageInfo) bool { return pkg.Platform == current.PlatformTuple }); i >= 0 {
@@ -86,9 +84,7 @@ func publishedArtifacts(drv dbc.Driver, v *semver.Version, required []lockedArti
 	// Group raw tuples by target before resolving the unambiguous packages.
 	groups := map[resolution.Target][]dbc.PackageInfo{}
 	for _, version := range drv.AllVersions() {
-		// Compare the spelling: Equal ignores build metadata, and installs
-		// check the package against the locked spelling.
-		if version.Version == nil || version.Version.String() != v.String() {
+		if !resolution.SameVersion(version.Version, v) {
 			continue
 		}
 		for _, pkg := range version.Packages {

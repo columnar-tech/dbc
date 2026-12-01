@@ -547,8 +547,9 @@ func (d Driver) Versions(platformTuple string) semver.Collection {
 // before checking platform availability and reports an error if multiple
 // records share that precedence. Prereleases require allowPrerelease.
 //
-// Use SelectRegistry to choose a driver version from the registries with
-// signer checks and target requirements.
+// GetWithConstraint can choose an older version that has a build for
+// platformTuple. GetPackage with a nil version fails if the highest version
+// lacks that build. Use SelectRegistry for constraint-based resolution.
 func (d Driver) GetPackage(version *semver.Version, platformTuple string, allowPrerelease bool) (PkgInfo, error) {
 	target, err := resolution.TargetFromPlatformTuple(platformTuple)
 	if err != nil {
@@ -595,13 +596,12 @@ func (d Driver) GetPackage(version *semver.Version, platformTuple string, allowP
 			return PkgInfo{}, fmt.Errorf("driver %s lists multiple records at the same highest SemVer precedence as %s, so the latest version is ambiguous", d.Path, pkg.Version)
 		}
 	} else {
-		want := version.String()
 		for _, candidate := range pkglist {
-			if candidate.Version.String() != want {
+			if !resolution.SameVersion(candidate.Version, version) {
 				continue
 			}
 			if pkg.Version != nil {
-				return PkgInfo{}, fmt.Errorf("driver %s lists more than one record for version %s, so the version is ambiguous", d.Path, want)
+				return PkgInfo{}, fmt.Errorf("driver %s lists more than one record for version %s, so the version is ambiguous", d.Path, version)
 			}
 			pkg = candidate
 		}
