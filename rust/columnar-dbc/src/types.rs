@@ -227,6 +227,9 @@ pub struct ResolveResult {
     pub versions: Vec<String>,
     /// Newest stable package for `platform`, if any.
     pub latest: Option<Latest>,
+    /// Set when the index of a registry that shares the driver's signer could
+    /// not be fetched, so the result covers only the other registries.
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone)]

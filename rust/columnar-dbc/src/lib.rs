@@ -178,6 +178,7 @@ impl Client {
             platform: list.info(sys::DBC_FIELD_PLATFORM).unwrap_or_default(),
             versions: (0..list.len()).map(|i| list.get(i, sys::DBC_FIELD_VERSION)).collect(),
             latest,
+            warning: list.info(sys::DBC_FIELD_WARNING),
         })
     }
 

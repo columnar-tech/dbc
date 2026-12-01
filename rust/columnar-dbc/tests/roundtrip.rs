@@ -98,6 +98,7 @@ fn search_resolve_install_list_uninstall() {
     assert_eq!(resolved.path, "test-driver-1");
     assert_eq!(resolved.versions.len(), 1, "{resolved:?}");
     assert!(resolved.latest.as_ref().is_some_and(|l| l.url.ends_with(".tar.gz")), "{resolved:?}");
+    assert_eq!(resolved.warning, None);
 
     let (_dir, location) = temp_location();
     let manifest = client.install_at("test-driver-1", &location).unwrap();
