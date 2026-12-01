@@ -33,6 +33,19 @@ type Target struct {
 	Variant string `toml:"variant,omitempty" json:"variant,omitempty"`
 }
 
+// PlatformTuple spells a canonical target as a platform tuple, omitting the
+// default Linux libc.
+func (t Target) PlatformTuple() string {
+	parts := []string{t.OS, t.Arch}
+	if t.LibC != "" && !(t.OS == "linux" && t.LibC == "gnu") {
+		parts = append(parts, t.LibC)
+	}
+	if t.Variant != "" {
+		parts = append(parts, t.Variant)
+	}
+	return strings.Join(parts, "_")
+}
+
 // TargetFromPlatformTuple adapts a legacy platform tuple to the structured
 // target schema. Only known libc tokens are interpreted; callers needing
 // a tuple for a registry URL must retain the original spelling separately.

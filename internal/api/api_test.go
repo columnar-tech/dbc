@@ -416,12 +416,26 @@ func TestResolveUsesRequestedPlatform(t *testing.T) {
 	c, err := api.NewClient(api.ClientConfig{BaseURL: srv.URL}, nil)
 	require.NoError(t, err)
 
-	res, err := api.Resolve(t.Context(), c, "test-driver", "linux_amd64")
+	res, err := api.Resolve(t.Context(), c, "test-driver", "linux_amd64_gnu")
 	require.NoError(t, err)
+	assert.Equal(t, "linux_amd64_gnu", res.Platform)
 	assert.Equal(t, []string{"1.0.0"}, res.Versions)
 	require.NotNil(t, res.Latest)
 	assert.Equal(t, "1.0.0", res.Latest.Version)
 	assert.Equal(t, srv.URL+"/test-driver/1.0.0/test-driver_linux_x86_64-1.0.0.tar.gz", res.Latest.URL)
+
+	res, err = api.Resolve(t.Context(), c, "test-driver", "windows_amd64")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"2.0.0"}, res.Versions)
+	require.NotNil(t, res.Latest)
+	assert.Equal(t, "2.0.0", res.Latest.Version)
+	assert.Equal(t, srv.URL+"/test-driver/2.0.0/windows.tar.gz", res.Latest.URL)
+}
+
+func TestResolveRejectsInvalidPlatformBeforeSearch(t *testing.T) {
+	// Input validation must succeed without accessing a client.
+	_, err := api.Resolve(t.Context(), nil, "test-driver", "linux-amd64")
+	require.ErrorContains(t, err, "invalid platform tuple")
 }
 
 func TestClientConfigWireFormat(t *testing.T) {

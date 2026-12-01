@@ -377,29 +377,23 @@ func (p pkginfo) hasBuildFor(target resolution.Target) bool {
 	})
 }
 
-// packageForVersion finds a unique build for the selected version's target.
-// Use the full version spelling to keep builds of different metadata variants
-// separate, and keep the index tuple for constructing the archive URL.
+// packageForVersion finds a unique build in the selected version record.
+// Keep the index tuple for constructing the archive URL.
 func (d Driver) packageForVersion(selected pkginfo, target resolution.Target, platformTuple string) (PkgInfo, error) {
 	var pkg pkgEntry
 	found := false
 	version := selected.Version.String()
-	for _, record := range d.PkgInfo {
-		if record.Version.String() != version {
+	for _, entry := range selected.Packages {
+		if !target.MatchesPlatformTuple(entry.PlatformTuple) {
 			continue
 		}
-		for _, entry := range record.Packages {
-			if !target.MatchesPlatformTuple(entry.PlatformTuple) {
-				continue
-			}
-			if found {
-				return PkgInfo{}, fmt.Errorf("version %s of driver %s lists more than one package for %s, so its build for that platform is ambiguous",
-					version, d.Path, platformTuple)
-			}
-			pkg, found = entry, true
+		if found {
+			return PkgInfo{}, fmt.Errorf("version %s of driver %s lists more than one package for %s, so its build for that platform is ambiguous",
+				version, d.Path, target.PlatformTuple())
 		}
+		pkg, found = entry, true
 	}
-	if !found && len(selected.Packages) == 0 {
+	if len(selected.Packages) == 0 {
 		return PkgInfo{}, fmt.Errorf("no packages available for version %s", version)
 	}
 	if d.Registry == nil {
@@ -525,10 +519,13 @@ func (d Driver) selectionMiss(constraint *semver.Constraints) error {
 }
 
 func (d Driver) latestPackage(constraint *semver.Constraints, platform string, allowPrerelease bool) (PkgInfo, error) {
+	target, err := resolution.TargetFromPlatformTuple(platform)
+	if err != nil {
+		return PkgInfo{}, err
+	}
 	if err := d.validatePackageVersions(); err != nil {
 		return PkgInfo{}, err
 	}
-	target, _ := resolution.TargetFromPlatformTuple(platform)
 	var latest pkginfo
 	var eligible bool
 	for pkg := range d.eligiblePackages(constraint, allowPrerelease) {
@@ -549,9 +546,14 @@ func (d Driver) latestPackage(constraint *semver.Constraints, platform string, a
 	return d.packageForVersion(latest, target, platform)
 }
 
+// Versions lists versions with a build for platformTuple. An invalid platform
+// tuple yields an empty collection.
 func (d Driver) Versions(platformTuple string) semver.Collection {
+	target, err := resolution.TargetFromPlatformTuple(platformTuple)
+	if err != nil {
+		return semver.Collection{}
+	}
 	versions := make(semver.Collection, 0, len(d.PkgInfo))
-	target, _ := resolution.TargetFromPlatformTuple(platformTuple)
 	for _, pkg := range d.PkgInfo {
 		if pkg.Version != nil && pkg.hasBuildFor(target) {
 			versions = append(versions, pkg.Version)
@@ -563,6 +565,10 @@ func (d Driver) Versions(platformTuple string) semver.Collection {
 }
 
 func (d Driver) GetPackage(version *semver.Version, platformTuple string, allowPrerelease bool) (PkgInfo, error) {
+	target, err := resolution.TargetFromPlatformTuple(platformTuple)
+	if err != nil {
+		return PkgInfo{}, err
+	}
 	if err := d.validatePackageVersions(); err != nil {
 		return PkgInfo{}, err
 	}
@@ -607,7 +613,6 @@ func (d Driver) GetPackage(version *semver.Version, platformTuple string, allowP
 		pkg = pkglist[idx]
 	}
 
-	target, _ := resolution.TargetFromPlatformTuple(platformTuple)
 	return d.packageForVersion(pkg, target, platformTuple)
 }
 

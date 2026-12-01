@@ -273,22 +273,56 @@ func TestDriverPackageLookupRejectsAmbiguousBuild(t *testing.T) {
 		name    string
 		records string
 	}{
-		{"aliases", "  - version: 2.0.0\n    packages: [{platform: macos_arm64}, {platform: darwin_aarch64}]\n"},
-		{"duplicates", "  - version: 2.0.0\n    packages: [{platform: macos_arm64}, {platform: macos_arm64}]\n"},
-		{"split records", "  - version: 2.0.0\n    packages: [{platform: macos_arm64}]\n  - version: 2.0.0\n    packages: [{platform: darwin_aarch64}]\n"},
+		{"aliases", "  - version: 2.0.0\n    packages: [{platform: linux_amd64}, {platform: linux_x86_64}]\n"},
+		{"duplicates", "  - version: 2.0.0\n    packages: [{platform: linux_amd64}, {platform: linux_amd64}]\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			driver := dbc.Driver{Path: "alpha", Registry: &dbc.Registry{BaseURL: mustParseURL("https://registry.example.com")}}
-			index := "pkginfo:\n  - version: 1.0.0\n    packages: [{platform: macos_arm64}]\n" + tc.records
+			index := "pkginfo:\n  - version: 1.0.0\n    packages: [{platform: linux_amd64}]\n" + tc.records
 			require.NoError(t, yaml.Unmarshal([]byte(index), &driver))
-			_, err := driver.GetLatestPackage("macos_arm64", false)
-			require.ErrorContains(t, err, "version 2.0.0 of driver alpha lists more than one package for macos_arm64")
+			_, err := driver.GetLatestPackage("linux_amd64_gnu", false)
+			require.ErrorContains(t, err, "version 2.0.0 of driver alpha lists more than one package for linux_amd64,")
 			assert.NotErrorIs(t, err, dbc.ErrPackageMiss)
 
-			_, err = driver.GetPackage(semver.MustParse("2.0.0"), "macos_arm64", false)
+			_, err = driver.GetPackage(semver.MustParse("2.0.0"), "linux_amd64_gnu", false)
 			require.ErrorContains(t, err, "its build for that platform is ambiguous")
 		})
 	}
+}
+
+func TestDriverPackageLookupUsesOnlySelectedRecord(t *testing.T) {
+	driver := dbc.Driver{Path: "alpha", Registry: &dbc.Registry{BaseURL: mustParseURL("https://registry.example.com")}}
+	require.NoError(t, yaml.Unmarshal([]byte(`pkginfo:
+  - version: 2.0.0
+    packages: [{platform: macos_arm64}]
+  - version: 2.0.0
+    packages: [{platform: darwin_aarch64}, {platform: linux_x86_64}]
+`), &driver))
+
+	constraint, err := semver.NewConstraint(">=2.0.0")
+	require.NoError(t, err)
+	pkg, err := driver.GetWithConstraint(constraint, "darwin_arm64")
+	require.NoError(t, err)
+	assert.Equal(t, "macos_arm64", pkg.PlatformTuple)
+
+	pkg, err = driver.GetLatestPackage("linux_amd64", false)
+	require.NoError(t, err)
+	assert.Equal(t, "linux_x86_64", pkg.PlatformTuple)
+
+	_, err = driver.GetPackage(semver.MustParse("2.0.0"), "linux_amd64", false)
+	require.ErrorContains(t, err, "no package found for platform 'linux_amd64'")
+}
+
+func TestDriverPackageLookupRejectsInvalidPlatform(t *testing.T) {
+	var driver dbc.Driver
+	const platform = "linux-amd64"
+	_, err := driver.GetLatestPackage(platform, false)
+	require.ErrorContains(t, err, "invalid platform tuple")
+	_, err = driver.GetWithConstraint(nil, platform)
+	require.ErrorContains(t, err, "invalid platform tuple")
+	_, err = driver.GetPackage(nil, platform, false)
+	require.ErrorContains(t, err, "invalid platform tuple")
+	assert.Equal(t, semver.Collection{}, driver.Versions(platform))
 }
 
 func TestDriverGetPackage(t *testing.T) {

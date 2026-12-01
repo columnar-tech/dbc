@@ -356,6 +356,63 @@ func TestPlanAmbiguousPlatformIsAnError(t *testing.T) {
 	require.ErrorContains(t, err, "version 2.0.0 of driver delta lists more than one package for macos_arm64, so its build for that platform is ambiguous")
 }
 
+func TestPlanRejectsSplitRecordsForSelectedVersion(t *testing.T) {
+	const index = `drivers:
+  - name: Alpha
+    path: alpha
+    pkginfo:
+      - version: 2.0.0
+        packages: [{platform: linux_amd64}]
+      - version: 2.0.0
+        packages: [{platform: macos_arm64}]
+      - version: 1.0.0
+        packages: [{platform: linux_amd64}, {platform: macos_arm64}, {platform: windows_amd64}]
+`
+	drivers := map[string]driverSpec{"alpha": {}}
+	entry := lockedAlpha("2.0.0", pathArtifact(t, "linux_amd64", "alpha/linux.tar.gz", planHashA))
+	entry.Source.URL = testRegistry.BaseURL.String()
+	pin := v1Lock(lockInfo{Name: "alpha", Version: semver.MustParse("2.0.0"), Platform: planTarget, Checksum: planHashA})
+	for _, tc := range []struct {
+		name      string
+		host      string
+		platforms []string
+		lock      parsedLockFile
+	}{
+		{"fresh with declared targets", planTarget, []string{planTarget, "macos_arm64"}, parsedLockFile{}},
+		{"fresh without a host build", "windows_amd64", nil, parsedLockFile{}},
+		{"v1 with proof", planTarget, []string{planTarget, "macos_arm64"}, pin},
+		{"v2 completion with optional host", "windows_amd64", nil, v2Lock(entry)},
+		{"v2 relock with an uncovered target", planTarget, []string{planTarget, "windows_amd64"}, v2Lock(entry)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			planner := targetTestPlanner(tc.host, index)
+			planner.hostOptional = true
+			planner.registryIndex = func(dbc.Registry) ([]dbc.Driver, error) {
+				return decodeTestIndex(index)
+			}
+			_, _, err := planner.plan(listWithPlatforms(tc.platforms, drivers), tc.lock)
+			require.ErrorContains(t, err, "driver alpha lists more than one record for version 2.0.0")
+			assert.NotErrorIs(t, err, dbc.ErrPackageMiss)
+		})
+	}
+
+	t.Run("v2 replay without an index", func(t *testing.T) {
+		planner := targetTestPlanner(planTarget, index)
+		noIndex := func() ([]dbc.Driver, error) {
+			t.Fatal("replay must not fetch an index")
+			return nil, nil
+		}
+		planner.index = noIndex
+		planner.registryIndex = func(dbc.Registry) ([]dbc.Driver, error) { return noIndex() }
+		for _, platforms := range [][]string{nil, {planTarget}} {
+			planned, _, err := planner.plan(listWithPlatforms(platforms, drivers), v2Lock(entry))
+			require.NoError(t, err)
+			require.Len(t, planned, 1)
+			assert.Equal(t, entry, planned[0].Entry)
+		}
+	})
+}
+
 func TestLockFilePlatformsRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dbc.lock")
 	entry := lockedAlpha("1.0.0",
