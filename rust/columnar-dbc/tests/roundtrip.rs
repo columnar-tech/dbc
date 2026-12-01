@@ -212,6 +212,18 @@ fn explicit_registry_list_searches_every_entry() {
 }
 
 #[test]
+fn resolve_warns_about_a_skipped_registry_with_the_same_signer() {
+    let Some(_root) = isolated("resolve_warns_about_a_skipped_registry_with_the_same_signer") else { return };
+    let unavailable = common::http_serve(|_| (503, b"unavailable".to_vec()));
+    let cfg = ClientConfig::default()
+        .registries(vec![Registry::new(common::serve()), Registry::new(unavailable)])
+        .credential_store(CredentialStore::None);
+    let resolved = Client::with_config(&cfg).unwrap().resolve("test-driver-1", None).unwrap();
+    assert_eq!(resolved.latest.as_ref().map(|l| l.version.as_str()), Some("1.0.0"), "{resolved:?}");
+    assert!(resolved.warning.is_some(), "{resolved:?}");
+}
+
+#[test]
 fn explicit_registry_signing_key() {
     let Some(_root) = isolated("explicit_registry_signing_key") else { return };
     let unsigned = ClientConfig::default()
