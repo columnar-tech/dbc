@@ -265,12 +265,16 @@ func TestPlanRecordsTargetsOfExactVersionOnly(t *testing.T) {
 	f.planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return fetch() })
 	list := listOf(map[string]driverSpec{"gamma": {}})
 
-	// A v1 exact attempt is a new resolution, so conflicting precedence
-	// fails even when the requested full version is present.
-	v1 := v1Lock(lockInfo{Name: "gamma", Version: semver.MustParse("1.0.0+a")})
-	_, _, err := f.planner.plan(list, v1)
-	require.ErrorContains(t, err, "same SemVer precedence")
-	assert.NotErrorIs(t, err, dbc.ErrPackageMiss)
+	v1 := v1Lock(lockInfo{Name: "gamma", Version: semver.MustParse("1.0.0+a"), Platform: planTarget, Checksum: planHashE})
+	migrated, warnings, err := f.planner.plan(list, v1)
+	require.NoError(t, err)
+	require.Empty(t, warnings)
+	require.Len(t, migrated, 1)
+	assert.Equal(t, "1.0.0+a", migrated[0].Entry.Version)
+	assert.Equal(t, planHashE, migrated[0].LibrarySHA256)
+	assert.Equal(t, map[resolution.Target]string{
+		testSyncTarget(t, "linux_amd64"): lockHashPrefix + planHashA,
+	}, artifactTargets(migrated[0].Entry))
 
 	// Completing a v2 lock stays on the exact recorded version and source.
 	entry := lockedAlpha("1.0.0+a")
@@ -1083,7 +1087,7 @@ func TestPlanKeepsTheUnsignedRegistryOfALockEntry(t *testing.T) {
 	assert.Equal(t, other, planned[0].Entry.Source.URL)
 }
 
-func TestPlanMissingV1VersionFallsBackOnlyWithDeclaredPlatforms(t *testing.T) {
+func TestPlanMissingV1VersionStopsMigration(t *testing.T) {
 	for _, declarePlatforms := range []bool{false, true} {
 		t.Run(fmt.Sprintf("declared=%t", declarePlatforms), func(t *testing.T) {
 			f := newPlanFixture(t)
@@ -1094,17 +1098,29 @@ func TestPlanMissingV1VersionFallsBackOnlyWithDeclaredPlatforms(t *testing.T) {
 			}
 			pin := semver.MustParse("1.0.0+unlisted")
 			lock := v1Lock(lockInfo{Name: "alpha", Version: pin, Platform: planTarget, Checksum: planHashE})
-			planned, warnings, err := f.planner.plan(list, lock)
+			planned, _, err := f.planner.plan(list, lock)
 			assert.Equal(t, 1, f.indexCalls)
-			if !declarePlatforms {
-				require.ErrorContains(t, err, "version 1.0.0+unlisted not found")
-				return
-			}
-			require.NoError(t, err)
-			require.Len(t, planned, 1)
-			assert.Equal(t, "1.1.0", planned[0].Entry.Version)
-			assert.Empty(t, planned[0].LibrarySHA256)
-			assert.Equal(t, []string{"warning: driver alpha: version 1.0.0+unlisted in the lock file is no longer listed in the registry index, so version 1.1.0 was selected instead, ignoring the checksum in the lock file"}, warnings)
+			require.ErrorContains(t, err, "version 1.0.0+unlisted recorded in the version 1 lock file was not found")
+			assert.ErrorContains(t, err, "remove this driver's entry from the lock file and run `dbc lock`")
+			assert.Empty(t, planned)
 		})
 	}
+}
+
+func TestPlanMissingV1DriverReportsUnavailableRegistry(t *testing.T) {
+	f := newPlanFixture(t)
+	inner := f.planner.index
+	f.planner.index = testIndexFetcher(func() ([]dbc.Driver, error) {
+		drivers, _ := registryDrivers(inner())
+		return drivers, &dbc.RegistryIndexError{
+			Registry: &dbc.Registry{BaseURL: must(url.Parse("https://backup.example.com"))},
+			Err:      errors.New("timeout"),
+		}
+	})
+	list := listWithPlatforms([]string{planTarget}, map[string]driverSpec{"missing": {}})
+	lock := v1Lock(lockInfo{Name: "missing", Version: semver.MustParse("1.0.0")})
+	_, _, err := f.planner.plan(list, lock)
+	require.ErrorContains(t, err, "version 1.0.0 recorded in the version 1 lock file was not found")
+	assert.ErrorContains(t, err, "registry https://backup.example.com: timeout")
+	assert.ErrorContains(t, err, "run `dbc lock`")
 }

@@ -60,14 +60,19 @@ func TestSelectRegistryBuildMetadata(t *testing.T) {
 	_, err = SelectRegistry(op, registryindex.New([]Driver{a}, 1, nil), exact)
 	require.ErrorIs(t, err, ErrPackageMiss)
 
-	duplicate := driver(first, "1.0.0+b")
-	for _, extra := range []Driver{duplicate, a} {
-		// Both spellings and exact duplicates are invalid, including when
-		// they occur in separately listed entries for the same driver.
-		_, err := SelectRegistry(op, registryindex.New([]Driver{a, extra, b}, 2, nil), exact)
-		require.ErrorContains(t, err, "same SemVer precedence")
-		assert.NotErrorIs(t, err, ErrPackageMiss)
-	}
+	sameRegistry := driver(first, "1.0.0+b")
+	selected, err = SelectRegistry(op, registryindex.New([]Driver{a, sameRegistry, b}, 2, nil), exact)
+	require.NoError(t, err)
+	assert.Equal(t, first.BaseURL, selected.Driver().Registry.BaseURL)
+
+	_, err = SelectRegistry(op, registryindex.New([]Driver{a, sameRegistry, b}, 2, nil), req)
+	require.ErrorContains(t, err, "same SemVer precedence")
+	assert.NotErrorIs(t, err, ErrPackageMiss)
+
+	_, err = SelectRegistry(op, registryindex.New([]Driver{a, sameRegistry, sameRegistry, b}, 2, nil), exact)
+	require.ErrorContains(t, err, "more than one record for version 1.0.0+b")
+	assert.NotErrorIs(t, err, ErrPackageMiss)
+
 	for _, constraint := range []string{"=1.0.0+a", ">=0.5.0 <2.0.0+x", "1.0.0 || ^2.0.0+x"} {
 		req.Constraint = constraint
 		_, err := SelectRegistry(op, registryindex.New([]Driver{a, b}, 2, nil), req)
@@ -191,4 +196,48 @@ func TestSelectRegistryKeepsSigningPoliciesPrivate(t *testing.T) {
 	failure.Registry.Signing = SigningPolicy{}
 	_, err = SelectRegistry(op, index, req)
 	require.ErrorIs(t, err, ErrIncompleteIndex)
+}
+
+func TestSelectRegistryChecksOnlyWinningAmbiguity(t *testing.T) {
+	user := &Registry{BaseURL: mustParseURL("https://user.test")}
+	public := &Registry{BaseURL: mustParseURL("https://public.test")}
+	record := func(registry *Registry, version, platform string) Driver {
+		return Driver{Path: "foo", Registry: registry, PkgInfo: []pkginfo{{
+			Version: semver.MustParse(version), Packages: []pkgEntry{{PlatformTuple: platform}},
+		}}}
+	}
+	linux := "linux_amd64"
+	mac := "macos_arm64"
+	older := record(user, "2.0.0", linux)
+	a := record(user, "3.0.0+a", linux)
+	b := record(user, "3.0.0+b", linux)
+	noHostA := record(user, "3.0.0+a", mac)
+	noHostB := record(user, "3.0.0+b", mac)
+	publicB := record(public, "3.0.0+b", linux)
+	publicC := record(public, "3.0.0+c", linux)
+	for _, tc := range []struct {
+		name                         string
+		drivers                      []Driver
+		constraint, want, diagnostic string
+	}{
+		{"losing registry", []Driver{a, publicB, publicC}, "", "3.0.0+a", ""},
+		{"winning registry", []Driver{publicB, publicC, a}, "", "", "public.test lists versions 3.0.0+b and 3.0.0+c"},
+		{"outside constraint", []Driver{a, b, older}, "<3", "2.0.0", ""},
+		{"missing target", []Driver{noHostA, noHostB, older}, "", "2.0.0", ""},
+		{"one eligible variant", []Driver{a, noHostB, older}, "", "3.0.0+a", ""},
+		{"duplicate full version", []Driver{a, noHostA, older}, "", "", "more than one record for version 3.0.0+a"},
+		{"later higher version", []Driver{a, b, record(user, "4.0.0", linux)}, "", "4.0.0", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selected, err := SelectRegistry(&SigningOperation{}, registryindex.New(tc.drivers, 1, nil),
+				Request{Name: "foo", Targets: []string{linux}, Constraint: tc.constraint})
+			if tc.diagnostic != "" {
+				require.ErrorContains(t, err, tc.diagnostic)
+				assert.NotErrorIs(t, err, ErrPackageMiss)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, selected.Version().String())
+		})
+	}
 }

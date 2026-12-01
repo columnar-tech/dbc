@@ -372,17 +372,25 @@ func TestPlanRejectsSplitRecordsForSelectedVersion(t *testing.T) {
 	entry := lockedAlpha("2.0.0", pathArtifact(t, "linux_amd64", "alpha/linux.tar.gz", planHashA))
 	entry.Source.URL = testRegistry.BaseURL.String()
 	pin := v1Lock(lockInfo{Name: "alpha", Version: semver.MustParse("2.0.0"), Platform: planTarget, Checksum: planHashA})
+	t.Run("fresh with declared targets selects the complete record", func(t *testing.T) {
+		planner := targetTestPlanner(planTarget, index)
+		planned, _, err := planner.plan(listWithPlatforms([]string{planTarget, "macos_arm64"}, drivers), parsedLockFile{})
+		require.NoError(t, err)
+		require.Len(t, planned, 1)
+		assert.Equal(t, "1.0.0", planned[0].Entry.Version)
+	})
+
 	for _, tc := range []struct {
-		name      string
-		host      string
-		platforms []string
-		lock      parsedLockFile
+		name       string
+		host       string
+		platforms  []string
+		lock       parsedLockFile
+		diagnostic string
 	}{
-		{"fresh with declared targets", planTarget, []string{planTarget, "macos_arm64"}, parsedLockFile{}},
-		{"fresh without a host build", "windows_amd64", nil, parsedLockFile{}},
-		{"v1 with proof", planTarget, []string{planTarget, "macos_arm64"}, pin},
-		{"v2 completion with optional host", "windows_amd64", nil, v2Lock(entry)},
-		{"v2 relock with an uncovered target", planTarget, []string{planTarget, "windows_amd64"}, v2Lock(entry)},
+		{"fresh without a host build", "windows_amd64", nil, parsedLockFile{}, "in registry https://registry.columnar.tech lists more than one record for version 2.0.0"},
+		{"v1 with proof", planTarget, []string{planTarget, "macos_arm64"}, pin, "in registry https://registry.columnar.tech lists more than one record for version 2.0.0"},
+		{"v2 completion with optional host", "windows_amd64", nil, v2Lock(entry), "driver alpha lists more than one record for locked version 2.0.0"},
+		{"v2 relock with an uncovered target", planTarget, []string{planTarget, "windows_amd64"}, v2Lock(entry), "driver alpha lists more than one record for locked version 2.0.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			planner := targetTestPlanner(tc.host, index)
@@ -391,8 +399,7 @@ func TestPlanRejectsSplitRecordsForSelectedVersion(t *testing.T) {
 				return decodeTestIndex(index)
 			})
 			_, _, err := planner.plan(listWithPlatforms(tc.platforms, drivers), tc.lock)
-			require.Error(t, err)
-			assert.Regexp(t, `driver alpha (lists more than one record for (locked )?version 2\.0\.0|in registry \S+ lists versions 2\.0\.0 and 2\.0\.0)`, err.Error())
+			require.ErrorContains(t, err, tc.diagnostic)
 			assert.NotErrorIs(t, err, dbc.ErrPackageMiss)
 		})
 	}

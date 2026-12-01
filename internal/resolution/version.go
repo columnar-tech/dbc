@@ -24,7 +24,7 @@ import (
 // ParseRegistryConstraint parses a version constraint for registry resolution.
 func ParseRegistryConstraint(value string) (*semver.Constraints, error) {
 	if strings.Contains(value, "+") {
-		return nil, errors.New("version constraints cannot contain build metadata")
+		return nil, errors.New("version constraints cannot contain build metadata (for example, use =1.0.0 instead of =1.0.0+build)")
 	}
 	return semver.NewConstraint(value)
 }
@@ -46,4 +46,9 @@ func VersionEligible(v *semver.Version, constraint *semver.Constraints, allowPre
 		return constraint.Check(v)
 	}
 	return allowPrerelease || v.Prerelease() == ""
+}
+
+// SameVersion compares the full normalized versions, including build metadata.
+func SameVersion(a, b *semver.Version) bool {
+	return a != nil && b != nil && a.String() == b.String()
 }

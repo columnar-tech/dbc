@@ -397,6 +397,10 @@ func TestResolveUsesRequestedPlatform(t *testing.T) {
   - name: Test Driver
     path: test-driver
     pkginfo:
+      - version: v0.9.0
+        packages: [{platform: linux_amd64}]
+      - version: v0.9.0
+        packages: [{platform: linux_amd64}]
       - version: v1.0.0
         packages:
           - platform: linux_x86_64
@@ -419,7 +423,7 @@ func TestResolveUsesRequestedPlatform(t *testing.T) {
 	res, err := api.Resolve(t.Context(), c, "test-driver", "linux_amd64_gnu")
 	require.NoError(t, err)
 	assert.Equal(t, "linux_amd64_gnu", res.Platform)
-	assert.Equal(t, []string{"1.0.0"}, res.Versions)
+	assert.Equal(t, []string{"0.9.0", "1.0.0"}, res.Versions)
 	require.NotNil(t, res.Latest)
 	assert.Equal(t, "1.0.0", res.Latest.Version)
 	assert.Equal(t, srv.URL+"/test-driver/1.0.0/test-driver_linux_x86_64-1.0.0.tar.gz", res.Latest.URL)

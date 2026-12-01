@@ -170,6 +170,8 @@ The top-level `version = 2` is the version of the lockfile format. Each `[[drive
 
 For a driver locked to a registry, omitting `source` keeps using that registry while the locked version meets the driver's version requirements. Adding registries or changing their priority does not change the selected registry; dbc must find exactly one configured registry with the locked URL. If the locked version no longer meets the requirements, dbc resolves the driver again, using the usual [version and registry selection rules](../concepts/driver_registry.md#priority-and-conflicts) when the driver has no `source`. It does the same when [`platforms`](../reference/driver_list.md#platforms) changes and the locked version lacks a build for a listed platform; otherwise it adds the missing archives from the locked version and registry.
 
+To select a particular registry regardless of priority or versions offered elsewhere, set the driver's [`source`](../reference/driver_list.md#source) and run `dbc lock`.
+
 To move a locked driver to another registry or between a registry and an HTTP source, set its `source` and run [`dbc lock`](../reference/cli.md#lock). `dbc sync` stops when the declared source differs from the lock. Removing a locked driver's HTTP source stops both commands without searching registries for that driver.
 
 A driver resolved again, from the same source or another, must keep its `signer`: for a signed source, the same OpenPGP primary key fingerprint. Each unsigned source counts as a signer of its own, so changing the URL template of an unsigned HTTP source also changes the signer. To accept that change, remove only that driver's lock entry and run `dbc lock`.

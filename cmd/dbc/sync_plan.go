@@ -268,11 +268,7 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 		}
 		if pd.pinMiss != nil {
 			// A proof is about the old version.
-			reason := "does not cover all declared platforms"
-			if errors.Is(pd.pinMiss, resolution.ErrExactVersionMissing) {
-				reason = "is no longer listed in the registry index"
-			}
-			warning := fmt.Sprintf("warning: driver %s: version %s in the lock file %s, so version %s was selected instead", name, pin, reason, pd.Package.Version)
+			warning := fmt.Sprintf("warning: driver %s: version %s in the lock file does not cover all declared platforms, so version %s was selected instead", name, pin, pd.Package.Version)
 			if proof != "" {
 				warning += ", ignoring the checksum in the lock file"
 				proof = ""
@@ -698,14 +694,13 @@ func findLockedVersionDriver(name string, version *semver.Version, drivers []dbc
 	if err != nil {
 		return dbc.Driver{}, err
 	}
-	want := version.String()
 	var match dbc.Driver
 	for _, driver := range drivers {
 		if driver.Path != name {
 			continue
 		}
 		for _, record := range driver.AllVersions() {
-			if record.Version == nil || record.Version.String() != want {
+			if !resolution.SameVersion(record.Version, version) {
 				continue
 			}
 			if match.Path != "" {
@@ -811,7 +806,13 @@ func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version,
 	if pin != nil {
 		exact := dbc.Request{Name: name, Exact: pin, Targets: req.Targets}
 		selected, err = dbc.SelectRegistry(op, index, exact)
-		if p.platforms != nil && errors.Is(err, dbc.ErrPackageMiss) {
+		if errors.Is(err, resolution.ErrExactVersionMissing) {
+			err = fmt.Errorf("driver %s: version %s recorded in the version 1 lock file was not found in the available registry indexes (%w); "+
+				"restore the registry configuration or the original release, or to resolve again, remove this driver's entry from the lock file and run `dbc lock`", name, pin, err)
+			return plannedDriver{}, wrapWithRegistryContext(redactRegistryError(err, p.registries),
+				redactRegistryError(registryindex.Failures(index), p.registries))
+		}
+		if p.platforms != nil && errors.Is(err, resolution.ErrRequiredTargets) {
 			pinMiss = err
 			selected, err = dbc.SelectRegistry(op, index, req)
 			if errors.Is(err, dbc.ErrPackageMiss) {

@@ -26,7 +26,9 @@ import (
 )
 
 // Index is a snapshot of the ordered registry entries and any partial fetch
-// failures. Obtain an index from Client.FetchIndex or Client.FetchRegistryIndex.
+// failures. Obtain it from [Client.FetchIndex] or [Client.FetchRegistryIndex].
+// External tests can use [NewClient] with [WithRegistries] and [WithHTTPClient],
+// backed by an httptest server or a stub HTTP transport.
 type Index = *registryindex.Snapshot[Driver]
 
 // Request describes a registry selection. A nil Targets slice accepts any
@@ -202,7 +204,8 @@ func SelectRegistry(op *SigningOperation, index Index, req Request) (Selection, 
 	}
 	versions := map[string]*semver.Version{}
 	var versionMatched, targetMatched, prereleaseFiltered bool
-	for _, candidate := range records {
+	for i := range records {
+		candidate := &records[i]
 		record := candidate.record
 		version := record.Version
 		versionString := version.String()
@@ -220,12 +223,13 @@ func SelectRegistry(op *SigningOperation, index Index, req Request) (Selection, 
 
 		eligible := resolution.VersionEligible(version, constraint, req.AllowPrerelease)
 		if req.Exact != nil {
-			eligible = versionString == req.Exact.String()
+			eligible = resolution.SameVersion(version, req.Exact)
 		} else if hasTargets && version.Prerelease() != "" && !eligible && !req.AllowPrerelease {
 			prereleaseFiltered = prereleaseFiltered || resolution.VersionEligible(version, withPrerelease, true)
 		}
 		versionMatched = versionMatched || eligible
-		if hasTargets && eligible && (out.record.Version == nil || version.GreaterThan(out.record.Version)) {
+		candidate.eligible = hasTargets && eligible
+		if candidate.eligible && (out.record.Version == nil || version.Compare(out.record.Version) > 0) {
 			out.driver, out.record = candidate.driver, record
 		}
 	}
@@ -239,6 +243,9 @@ func SelectRegistry(op *SigningOperation, index Index, req Request) (Selection, 
 		}
 		return strings.Compare(a, b)
 	})
+	if err := checkVersionAmbiguity(records, out, req.Exact); err != nil {
+		return Selection{}, err
+	}
 	if out.record.Version != nil {
 		return out, nil
 	}
@@ -246,6 +253,9 @@ func SelectRegistry(op *SigningOperation, index Index, req Request) (Selection, 
 	var miss registryMiss
 	switch {
 	case !found:
+		if req.Exact != nil {
+			miss.reason = resolution.ErrExactVersionMissing
+		}
 		miss.error = fmt.Errorf("driver `%s` not found in driver registry index; try: `dbc search` to list available drivers", req.Name)
 	case req.Exact != nil && !versionMatched:
 		miss.error = fmt.Errorf("version %s not found for driver %s", req.Exact, req.Name)
@@ -282,14 +292,14 @@ type registryMiss struct {
 func (e registryMiss) Is(target error) bool { return target == ErrPackageMiss || target == e.reason }
 
 type registryVersion struct {
-	driver Driver
-	record pkginfo
+	driver   Driver
+	record   pkginfo
+	eligible bool
 }
 
 // registryVersions validates the entire driver's version metadata before
 // filtering. Its order is the configured registry order.
 func registryVersions(drivers []Driver, name string) ([]registryVersion, bool, error) {
-	seen := map[*Registry]map[string]string{}
 	var records []registryVersion
 	found := false
 	for _, driver := range drivers {
@@ -300,19 +310,57 @@ func registryVersions(drivers []Driver, name string) ([]registryVersion, bool, e
 		if err := driver.validatePackageVersions(); err != nil {
 			return nil, found, err
 		}
-		if seen[driver.Registry] == nil {
-			seen[driver.Registry] = map[string]string{}
-		}
 		for _, record := range driver.PkgInfo {
-			version := record.Version.String()
-			precedence, _, _ := strings.Cut(version, "+")
-			if other, ok := seen[driver.Registry][precedence]; ok {
-				return nil, found, fmt.Errorf("driver %s in registry %s lists versions %s and %s with the same SemVer precedence",
-					name, registryLabel(driver.Registry), other, version)
-			}
-			seen[driver.Registry][precedence] = version
-			records = append(records, registryVersion{driver, record})
+			records = append(records, registryVersion{driver: driver, record: record})
 		}
 	}
 	return records, found, nil
+}
+
+// checkVersionAmbiguity inspects the winning registry only. On an exact miss,
+// duplicate records for the pin must still be distinguished from missing builds.
+func checkVersionAmbiguity(records []registryVersion, winner Selection, exact *semver.Version) error {
+	if winner.record.Version == nil {
+		if exact == nil {
+			return nil
+		}
+		seen := make(map[*Registry]bool)
+		for _, candidate := range records {
+			if resolution.SameVersion(candidate.record.Version, exact) {
+				if seen[candidate.driver.Registry] {
+					return duplicateVersionError(candidate.driver, exact)
+				}
+				seen[candidate.driver.Registry] = true
+			}
+		}
+		return nil
+	}
+
+	version := winner.record.Version
+	var exactSeen bool
+	var other *semver.Version
+	for _, candidate := range records {
+		if candidate.driver.Registry != winner.driver.Registry {
+			continue
+		}
+		v := candidate.record.Version
+		if resolution.SameVersion(v, version) {
+			if exactSeen {
+				return duplicateVersionError(winner.driver, version)
+			}
+			exactSeen = true
+		} else if exact == nil && candidate.eligible && v.Compare(version) == 0 {
+			other = v
+		}
+	}
+	if other != nil {
+		return fmt.Errorf("driver %s in registry %s lists versions %s and %s with the same SemVer precedence",
+			winner.driver.Path, registryLabel(winner.driver.Registry), version, other)
+	}
+	return nil
+}
+
+func duplicateVersionError(driver Driver, version *semver.Version) error {
+	return fmt.Errorf("driver %s in registry %s lists more than one record for version %s, so the version is ambiguous",
+		driver.Path, registryLabel(driver.Registry), version)
 }
