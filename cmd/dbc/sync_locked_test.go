@@ -453,7 +453,7 @@ func (suite *SubcommandTestSuite) TestSyncLockedChecksumMismatch() {
 // policy and installs it with dbc sync --locked without any index. Once the
 // registry is configured with changed, dbc sync --locked fails before any
 // download, also with --no-verify, and reports a trust problem.
-func (suite *SubcommandTestSuite) assertSignedLockedSync(policy, changed dbc.RegistrySigningPolicy, archive string) {
+func (suite *SubcommandTestSuite) assertSignedLockedSync(policy, changed dbc.SigningPolicy, archive string) {
 	listPath := suite.writeDriverList("test-driver-no-sig")
 	suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(signedBase(policy, archive)))
 	lock := suite.readLockBytes()
@@ -487,7 +487,7 @@ func (suite *SubcommandTestSuite) TestSyncLockedWithCustomSigningKey() {
 		suite.assertSignedLockedSync(dbc.SignWith(key), dbc.SignWith(other), archive)
 	})
 	suite.Run("the Columnar key", func() {
-		suite.assertSignedLockedSync(dbc.SignWith(key), dbc.RegistrySigningPolicy{}, archive)
+		suite.assertSignedLockedSync(dbc.SignWith(key), dbc.SigningPolicy{}, archive)
 	})
 	suite.Run("unsigned", func() {
 		suite.assertSignedLockedSync(dbc.SignWith(key), dbc.Unsigned(), archive)
