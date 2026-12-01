@@ -785,6 +785,9 @@ func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version,
 	} else {
 		drivers, err = p.loadIndex()
 	}
+	if target == nil && errors.Is(err, errNoRegistries) {
+		return plannedDriver{}, fmt.Errorf("driver %s has no source, so it needs a registry: %w", name, err)
+	}
 	if err != nil {
 		return plannedDriver{}, err
 	}

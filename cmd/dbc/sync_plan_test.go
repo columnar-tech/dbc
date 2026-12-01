@@ -614,6 +614,16 @@ func TestPlanOrderIsDeterministic(t *testing.T) {
 	}
 }
 
+// TestPlanNamesTheDriverThatNeedsARegistry pins that, without any
+// registry, the error names the driver that has no source.
+func TestPlanNamesTheDriverThatNeedsARegistry(t *testing.T) {
+	f := newPlanFixture(t)
+	f.planner.index = func() ([]dbc.Driver, error) { return nil, errNoRegistries }
+	_, _, err := f.planner.plan(listOf(map[string]driverSpec{"alpha": {}}), parsedLockFile{})
+	require.ErrorIs(t, err, errNoRegistries)
+	assert.Contains(t, err.Error(), "driver alpha has no source, so it needs a registry")
+}
+
 func TestPlanFailsWhenNoRegistryDelivers(t *testing.T) {
 	f := newPlanFixture(t)
 	f.planner.index = func() ([]dbc.Driver, error) { return nil, errors.New("connection refused") }
