@@ -32,7 +32,7 @@ import (
 // plannedDriver.hasHostPackage) is not recorded; at least one secondary
 // package with a published hash must then be, since no archive of another
 // target is downloaded to measure its hash.
-func (p *syncPlanner) lockArtifacts(drv dbc.Driver, current dbc.PkgInfo) ([]lockedArtifact, error) {
+func (p *syncPlanner) lockArtifacts(drv dbc.Driver, current dbc.PkgInfo, pins artifactPins) ([]lockedArtifact, error) {
 	var artifacts []lockedArtifact
 	if current.Path != nil {
 		for _, version := range drv.AllVersions() {
@@ -50,9 +50,12 @@ func (p *syncPlanner) lockArtifacts(drv dbc.Driver, current dbc.PkgInfo) ([]lock
 		if err != nil {
 			return nil, err
 		}
+		if err := pins.reuse(&currentArtifact); err != nil {
+			return nil, err
+		}
 		artifacts = append(artifacts, currentArtifact)
 	}
-	published, err := publishedArtifacts(drv, current.Version, artifacts)
+	published, err := publishedArtifacts(drv, current.Version, artifacts, pins)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +71,7 @@ func (p *syncPlanner) lockArtifacts(drv dbc.Driver, current dbc.PkgInfo) ([]lock
 // that required does not cover and whose package has a published hash and
 // can be represented unambiguously in the lock file. Problematic packages are
 // omitted, not errors.
-func publishedArtifacts(drv dbc.Driver, v *semver.Version, required []lockedArtifact) ([]lockedArtifact, error) {
+func publishedArtifacts(drv dbc.Driver, v *semver.Version, required []lockedArtifact, pins artifactPins) ([]lockedArtifact, error) {
 	identity, err := canonicalRegistryIdentity(drv.Registry.BaseURL)
 	if err != nil {
 		return nil, err
@@ -112,11 +115,17 @@ func publishedArtifacts(drv dbc.Driver, v *semver.Version, required []lockedArti
 			continue
 		}
 		pkg, err := drv.GetPackage(v, packages[0].Platform, true)
-		if err != nil || publishedHash(pkg) == "" {
+		if err != nil {
 			continue
 		}
 		artifact, err := newLockedArtifact(drv.Registry.BaseURL, pkg.Path, packages[0].Platform, publishedHash(pkg))
 		if err != nil {
+			continue
+		}
+		if err := pins.reuse(&artifact); err != nil {
+			return nil, err
+		}
+		if artifact.Hash == "" {
 			continue
 		}
 		candidates = append(candidates, candidate{artifact: artifact, location: lockedLocation(source, artifact)})

@@ -346,6 +346,7 @@ type driverListResolution struct {
 	// hostOptional plans drivers whose locked version has no build for this
 	// platform; see syncPlanner.hostOptional.
 	hostOptional bool
+	update       lockUpdate
 	// locked plans every driver from its lock entry and never writes the
 	// lock file or fetches an index. The lock file must exist and match the
 	// driver list; otherwise resolve fails before fetch runs. dbc sync
@@ -426,6 +427,7 @@ func (r driverListResolution) resolve(fetch func(*plannedDriver) (syncItem, erro
 		registryIndex:     r.base.getRegistryIndex,
 		allowSourceChange: r.allowSourceChange,
 		hostOptional:      r.hostOptional,
+		update:            r.update,
 
 		projectSigningPolicy: r.base.projectSigningPolicy,
 	}
@@ -476,6 +478,9 @@ func (r driverListResolution) resolve(fetch func(*plannedDriver) (syncItem, erro
 	}
 	if err := writeLockFileV2(lockPath, lockFileV2{Version: lockFileVersionV2, Platforms: planner.platforms, Drivers: entries}); err != nil {
 		return items, warnings, err
+	}
+	for _, pd := range planned {
+		warnings = append(warnings, pd.lockNotices...)
 	}
 	return items, warnings, nil
 }

@@ -61,6 +61,8 @@ type plannedDriver struct {
 
 	registryNotice string
 	pinMiss        error
+	signerChange   *signerMismatchError
+	lockNotices    []string
 }
 
 // hasHostPackage reports whether the planned driver has an archive for the
@@ -81,6 +83,7 @@ type syncPlanner struct {
 	// selects another registry than its lock entry be resolved again. Only
 	// dbc lock sets it; dbc sync stops instead.
 	allowSourceChange bool
+	update            lockUpdate
 	// projectSigningPolicy looks up a [signing_keys] definition of the
 	// project for an HTTP source (see dbc.Client.ProjectSigningPolicy).
 	projectSigningPolicy func(string) (dbc.SigningPolicy, error)
@@ -129,6 +132,9 @@ func lockSatisfies(spec driverSpec, v *semver.Version) bool {
 // plan resolves every driver in name order. The returned warnings describe
 // lock file data that was ignored.
 func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriver, []string, error) {
+	if err := p.update.validate(list); err != nil {
+		return nil, nil, err
+	}
 	locked := map[string]lockedDriver{}
 	for _, d := range lock.V2.Drivers {
 		locked[d.Name] = d
@@ -152,12 +158,13 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 	)
 	for _, name := range slices.Sorted(maps.Keys(list.Drivers)) {
 		spec := list.Drivers[name].withPrerelease()
+		upgrade := p.update.upgrades(name)
 		if spec.isHTTP() {
 			var old *lockedDriver
 			if d, ok := locked[name]; ok {
 				old = &d
 			}
-			pd, err := p.planHTTP(name, spec, old)
+			pd, err := p.planHTTP(name, spec, old, upgrade)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -174,6 +181,9 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 				}
 				pd.LibrarySHA256 = proof
 			}
+			if upgrade && old != nil {
+				pd.noteUpgrade(*old)
+			}
 			planned = append(planned, pd)
 			continue
 		}
@@ -187,8 +197,8 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 		}
 
 		var (
-			oldEntry lockedDriver
-			hadLock  bool
+			oldEntry     *lockedDriver
+			wouldKeepPin bool
 			// replaced is the lock entry that relock could not keep because
 			// its version has no build for the uncovered platforms.
 			replaced  *lockedDriver
@@ -215,7 +225,8 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 				return nil, nil, fmt.Errorf("driver %s: the driver list takes it from %s, but the lock file has it from %s; "+
 					"run `dbc lock` to resolve it again from %s", name, target.identity, d.Source.URL, target.identity)
 			}
-			if !sourceChanged && lockSatisfies(spec, v) {
+			wouldKeepPin = !sourceChanged && lockSatisfies(spec, v)
+			if !upgrade && wouldKeepPin {
 				var (
 					pd   plannedDriver
 					kept = true
@@ -237,12 +248,13 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 				replaced = &d
 			}
 			// The driver is resolved again; its signer must not change silently.
-			oldEntry, hadLock = d, true
+			oldEntry = &d
 		}
 
 		var pin *semver.Version
 		var proof string
-		if info, ok := lock.V1.lockinfo[name]; ok {
+		info, hasV1 := lock.V1.lockinfo[name]
+		if hasV1 && !upgrade {
 			if info.Version != nil && lockSatisfies(spec, info.Version) {
 				pin = info.Version
 			}
@@ -253,13 +265,29 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 			}
 		}
 
-		pd, err := p.resolve(name, spec, pin, target)
+		pd, err := p.resolve(name, spec, pin, target, oldEntry)
 		if err != nil {
 			return nil, nil, err
 		}
-		if hadLock {
-			if err := checkSourceContinuity(name, oldEntry, pd.Entry); err != nil {
+		if oldEntry != nil {
+			if err := p.acceptSignerChange(&pd, *oldEntry, target != nil, upgrade && wouldKeepPin); err != nil {
 				return nil, nil, err
+			}
+			if upgrade {
+				pd.noteUpgrade(*oldEntry)
+			}
+		}
+		if hasV1 && upgrade {
+			satisfies := info.Version != nil && lockSatisfies(spec, info.Version)
+			var warning string
+			proof, warning = p.v1Proof(name, info, satisfies)
+			if proof != "" && info.Version.String() != pd.Entry.Version {
+				warning = fmt.Sprintf("warning: driver %s: version %s was selected instead of version %s, ignoring the checksum in the lock file",
+					name, pd.Entry.Version, info.Version)
+				proof = ""
+			}
+			if warning != "" {
+				warnings = append(warnings, warning)
 			}
 		}
 		if replaced != nil && (pd.Entry.Version != replaced.Version || pd.Entry.Source.URL != replaced.Source.URL) {
@@ -286,6 +314,9 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 		}
 		pd.LibrarySHA256 = proof
 		planned = append(planned, pd)
+	}
+	if err := p.update.checkApprovals(planned); err != nil {
+		return nil, nil, err
 	}
 	for _, pd := range planned {
 		if pd.registryNotice != "" && !slices.Contains(warnings, pd.registryNotice) {
@@ -404,7 +435,7 @@ func (p *syncPlanner) replayLock(name string, d lockedDriver, v *semver.Version)
 	if r.trustErr != nil {
 		return r, nil
 	}
-	r.signer, r.trustErr = p.trustedSigner(name, d.Signer, r.bound.Registry.Signing)
+	r.signer, r.trustErr = p.trustedSigner(name, d, d.Source, r.bound.Registry.Signing, true)
 	if r.host != nil {
 		r.pkg, r.artifactErr = p.lockedPackage(name, r.bound, *r.host, v)
 	}
@@ -544,7 +575,7 @@ func (p *syncPlanner) relock(name string, d lockedDriver, v *semver.Version) (pd
 			}
 		}
 	}
-	artifacts, unmeasured, err := p.declaredArtifacts(drv, current, d.Artifacts)
+	artifacts, unmeasured, err := p.declaredArtifacts(drv, current, d.Artifacts, artifactPins{})
 	if err != nil {
 		return plannedDriver{}, nil, fmt.Errorf("driver %s: %w", name, redactRegistryError(err, p.registries, bound.BaseURL))
 	}
@@ -606,47 +637,15 @@ func (p *syncPlanner) signingOperation() *dbc.SigningOperation {
 // trusted; the lock only says which one was chosen. A pin that the
 // configuration no longer selects is an error, also with --no-verify, and
 // never falls back to another key or registry.
-func (p *syncPlanner) trustedSigner(name string, sig lockedSigner, policy dbc.SigningPolicy) (packageSigner, error) {
+func (p *syncPlanner) trustedSigner(name string, old lockedDriver, source lockedSource, policy dbc.SigningPolicy, needsUpgrade bool) (packageSigner, error) {
 	signer, err := p.signerFor(name, policy)
 	if err != nil {
 		return packageSigner{}, err
 	}
-	if signer.locked() != sig {
-		return packageSigner{}, &signerMismatchError{name: name, locked: sig, selected: signer.locked()}
+	if signer.locked() != old.Signer {
+		return packageSigner{}, &signerMismatchError{name: name, old: old, candidate: lockedDriver{Source: source, Signer: signer.locked()}, replay: true, needsUpgrade: needsUpgrade}
 	}
 	return signer, nil
-}
-
-// signerMismatchError reports that the configuration of a source selects
-// another signer than the one a lock entry pins.
-type signerMismatchError struct {
-	name             string
-	locked, selected lockedSigner
-}
-
-// problem describes the mismatch without telling how to accept it.
-func (e *signerMismatchError) problem() string {
-	return fmt.Sprintf("driver %s: the lock file pins %s, but the configuration of its source selects %s",
-		e.name, e.locked, e.selected)
-}
-
-func (e *signerMismatchError) Error() string {
-	return e.problem() + "; " + signerChangeHint
-}
-
-// signerChangeHint tells how to accept a change of the pinned signing key
-// without editing the lock file by hand.
-//
-// TODO: suggest `dbc lock --upgrade-driver <name>` once it exists, so that
-// the other drivers keep their locked versions.
-const signerChangeHint = "if the change of key is intended, remove the lock file and run `dbc lock` to create it again, " +
-	"which may also select newer versions of the other drivers"
-
-// signerChangedError reports that resolving a driver again would replace the
-// signer that its lock entry pins.
-func signerChangedError(name string, locked, now lockedSigner) error {
-	return fmt.Errorf("driver %s: the lock file pins %s, but its packages would now be verified with %s; %s",
-		name, locked, now, signerChangeHint)
 }
 
 // registryConfigError is a failure to load the configured registries. It
@@ -768,7 +767,7 @@ func (p *syncPlanner) sourceIndex(name string, target sourceTarget) (dbc.Index, 
 // resolve picks the package for a driver, keeping pin (a version from a v1
 // lock file) when it is set. A driver with a source is resolved from that
 // registry only; any other driver from the merged registries.
-func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version, target *sourceTarget) (plannedDriver, error) {
+func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version, target *sourceTarget, old *lockedDriver) (plannedDriver, error) {
 	var (
 		index dbc.Index
 		err   error
@@ -854,24 +853,37 @@ func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version,
 	if err != nil {
 		return plannedDriver{}, err
 	}
+	source := lockedSource{Type: lockSourceRegistry, URL: identity}
+	pins := pinsFor(old, source, pkg.Version.String())
 	var (
 		artifacts  []lockedArtifact
 		unmeasured []dbc.PkgInfo
 	)
 	if p.platforms != nil {
-		artifacts, unmeasured, err = p.declaredArtifacts(drv, pkg, nil)
+		artifacts, unmeasured, err = p.declaredArtifacts(drv, pkg, nil, pins)
 	} else {
-		artifacts, err = p.lockArtifacts(drv, pkg)
+		artifacts, err = p.lockArtifacts(drv, pkg, pins)
 	}
 	if err != nil {
 		return plannedDriver{}, fmt.Errorf("driver %s: %w", name, redactRegistryError(err, p.registries, sourceURL))
 	}
-	return plannedDriver{Name: name, Package: pkg, Signer: signer, Unmeasured: unmeasured,
+	var size *int64
+	if pkg.Path != nil {
+		host, err := resolution.TargetFromPlatformTuple(pkg.PlatformTuple)
+		if err != nil {
+			return plannedDriver{}, err
+		}
+		if i := slices.IndexFunc(artifacts, func(a lockedArtifact) bool { return a.Target == host }); i >= 0 {
+			pkg.ArchiveSHA256 = strings.TrimPrefix(artifacts[i].Hash, lockHashPrefix)
+			size = artifacts[i].Size
+		}
+	}
+	return plannedDriver{Name: name, Package: pkg, ArchiveSize: size, Signer: signer, Unmeasured: unmeasured,
 		registryNotice: registryWarning(selected, p.registries), pinMiss: pinMiss, Entry: lockedDriver{
 			Name:      name,
 			Version:   pkg.Version.String(),
 			Signer:    signer.locked(),
-			Source:    lockedSource{Type: lockSourceRegistry, URL: identity},
+			Source:    source,
 			Artifacts: artifacts,
 		}}, nil
 }
@@ -917,19 +929,4 @@ func redactURLSecrets(err error, secrets []string) error {
 		return err
 	}
 	return redactedError{msg: msg, err: err}
-}
-
-// checkSourceContinuity checks that resolving a locked driver again, from
-// the same source or another one, keeps its signer. Every unsigned source is
-// a signer of its own, so a driver pinned to one cannot move to another,
-// whatever its type.
-func checkSourceContinuity(name string, old, now lockedDriver) error {
-	if now.Signer != old.Signer {
-		return signerChangedError(name, old.Signer, now.Signer)
-	}
-	if old.Signer.Type == lockSignerNone && !now.Source.sameSource(old.Source) {
-		return fmt.Errorf("driver %s: the lock file has it from the unsigned %s, but it would now come from the unsigned %s, which is another signer; if the change is intended, %s",
-			name, old.Source, now.Source, relockDriverHint(name))
-	}
-	return nil
 }

@@ -27,8 +27,11 @@ import (
 )
 
 type LockCmd struct {
-	Path string `arg:"-p" placeholder:"FILE" default:"./dbc.toml" help:"Driver list to lock"`
-	Json bool   `arg:"--json" help:"Print output as JSON instead of plaintext"`
+	Path              string          `arg:"-p" placeholder:"FILE" default:"./dbc.toml" help:"Driver list to lock"`
+	Json              bool            `arg:"--json" help:"Print output as JSON instead of plaintext"`
+	Upgrade           bool            `arg:"--upgrade" help:"Resolve all drivers without preferring their locked versions"`
+	UpgradeDriver     lockDriverNames `arg:"--upgrade-driver" placeholder:"NAME" help:"Resolve this driver without preferring its locked version (repeatable)"`
+	AllowSignerChange lockDriverNames `arg:"--allow-signer-change" placeholder:"NAME" help:"Accept a signer change for this driver (repeatable)"`
 }
 
 func (c LockCmd) newModel(base baseModel) lockModel {
@@ -44,6 +47,11 @@ func (c LockCmd) newModel(base baseModel) lockModel {
 		ctx:         ctx,
 		cancel:      cancel,
 		projectLock: projectLock,
+		update: lockUpdate{
+			all:          c.Upgrade,
+			drivers:      c.UpgradeDriver,
+			allowSigners: c.AllowSignerChange,
+		},
 	}
 }
 
@@ -64,6 +72,7 @@ type lockModel struct {
 	Path string
 
 	jsonOutput bool
+	update     lockUpdate
 
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -94,6 +103,7 @@ func (m lockModel) Init() tea.Cmd {
 			base:              m.baseModel,
 			allowSourceChange: true,
 			hostOptional:      true,
+			update:            m.update,
 		}.resolve(m.fetch)
 		for _, warning := range warnings {
 			fmt.Fprintln(os.Stderr, warning)

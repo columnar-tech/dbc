@@ -538,7 +538,11 @@ func (suite *SubcommandTestSuite) TestHTTPSourceLockChanges() {
 	suite.Run("no fallback to the registries when the HTTP source is gone", func() {
 		lock := suite.readLockBytes()
 		listPath := suite.writeList("[drivers.httpdrv]\n")
-		for _, cmd := range []commandModel{SyncCmd{Path: listPath, Level: suite.configLevel}, LockCmd{Path: listPath}} {
+		for _, cmd := range []commandModel{
+			SyncCmd{Path: listPath, Level: suite.configLevel},
+			LockCmd{Path: listPath},
+			LockCmd{Path: listPath, Upgrade: true, AllowSignerChange: lockDriverNames{"httpdrv"}},
+		} {
 			var counters syncCounters
 			out := suite.runCmdErr(cmd.GetModelCustom(counters.counted(httpBase())))
 			suite.Contains(out, "which the driver list no longer declares")
@@ -670,6 +674,11 @@ func (suite *SubcommandTestSuite) TestSourceSwitchBetweenHTTPAndRegistry() {
 		suite.Contains(out, "the lock file has it from the unsigned HTTP source, but it would now come from the unsigned registry "+secondRegistryURL+", which is another signer")
 		suite.Zero(counters.downloads)
 		suite.Equal(lock, suite.readLockBytes())
+
+		suite.runCmd(LockCmd{Path: listPath, AllowSignerChange: lockDriverNames{driver}}.GetModelCustom(base))
+		d := suite.lockedDriverEntry(driver)
+		suite.Equal(secondRegistryURL, d.Source.URL)
+		suite.Equal(lockSignerNone, d.Signer.Type)
 	})
 
 	suite.Run("from a signed registry to HTTP with another key", func() {
@@ -684,6 +693,12 @@ func (suite *SubcommandTestSuite) TestSourceSwitchBetweenHTTPAndRegistry() {
 		suite.Contains(out, "the lock file pins the signing key "+key.GetFingerprint()+", but its packages would now be verified with the signing key "+otherKey.GetFingerprint())
 		suite.Zero(f.total())
 		suite.Equal(lock, suite.readLockBytes())
+
+		suite.Contains(out, "dbc lock --allow-signer-change "+driver)
+		suite.runCmd(LockCmd{Path: listPath, AllowSignerChange: lockDriverNames{driver}}.GetModelCustom(base))
+		d := suite.lockedDriverEntry(driver)
+		suite.Equal(lockSourceHTTP, d.Source.Type)
+		suite.Equal(signedWith(otherKey), d.Signer)
 	})
 }
 
@@ -812,7 +827,7 @@ func (suite *SubcommandTestSuite) TestSyncLockedHTTPSource() {
 			want: []string{
 				"version 1.0.0 in the lock file is not 1.0.0+build.2",
 				"pins no signing key (an unsigned source), but the configuration of its source selects the signing key " + key.GetFingerprint(),
-				signerChangeHint,
+				"dbc lock --allow-signer-change httpdrv",
 			},
 		},
 	}

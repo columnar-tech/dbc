@@ -724,20 +724,17 @@ func TestCheckSourceContinuity(t *testing.T) {
 			t.Run(dir.name+"/"+tc.name, func(t *testing.T) {
 				old := lockedDriver{Name: "drv", Signer: tc.from, Source: dir.from}
 				now := lockedDriver{Name: "drv", Signer: tc.to, Source: dir.to}
-				err := checkSourceContinuity("drv", old, now)
+				planner := syncPlanner{}
+				pd := plannedDriver{Name: "drv", Entry: now}
+				err := planner.acceptSignerChange(&pd, old, true, false)
 				if tc.wantError == "" {
 					assert.NoError(t, err)
 					return
 				}
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantError)
-				if tc.from == none && tc.to == none {
-					// Only this driver's entry must go.
-					assert.Contains(t, err.Error(), relockDriverHint("drv"))
-					assert.NotContains(t, err.Error(), signerChangeHint)
-					return
-				}
-				assert.Contains(t, err.Error(), signerChangeHint)
+				assert.Contains(t, err.Error(), "dbc lock --allow-signer-change drv")
+				assert.Contains(t, err.Error(), "the lock file was not changed")
 			})
 		}
 	}
@@ -745,7 +742,8 @@ func TestCheckSourceContinuity(t *testing.T) {
 	t.Run("the same unsigned source", func(t *testing.T) {
 		for _, src := range []lockedSource{registry, http} {
 			d := lockedDriver{Name: "drv", Signer: none, Source: src}
-			assert.NoError(t, checkSourceContinuity("drv", d, d))
+			planner := syncPlanner{}
+			assert.NoError(t, planner.acceptSignerChange(&plannedDriver{Name: "drv", Entry: d}, d, true, false))
 		}
 	})
 }
@@ -796,7 +794,7 @@ func TestPlanRecordsAndPinsTheSigner(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), otherFingerprint)
 		assert.Contains(t, err.Error(), "the configuration of its source selects the signing key "+columnar.Fingerprint())
-		assert.Contains(t, err.Error(), "run `dbc lock`")
+		assert.Contains(t, err.Error(), "dbc lock --upgrade-driver alpha --allow-signer-change alpha")
 		assert.Zero(t, f.indexCalls)
 		assert.Empty(t, f.boundIndexed)
 	})
@@ -813,7 +811,7 @@ func TestPlanRecordsAndPinsTheSigner(t *testing.T) {
 		assert.Contains(t, err.Error(), otherFingerprint)
 		assert.Contains(t, err.Error(), "would now be verified with the signing key "+columnar.Fingerprint())
 		assert.NotContains(t, err.Error(), "configuration of its source selects")
-		assert.Contains(t, err.Error(), "run `dbc lock`")
+		assert.Contains(t, err.Error(), "dbc lock --allow-signer-change alpha")
 	})
 }
 
@@ -1093,7 +1091,8 @@ func TestPlanKeepsTheUnsignedRegistryOfALockEntry(t *testing.T) {
 	f := fixture(t, dbc.Unsigned(), true)
 	_, _, err := f.planner.plan(upgrade(nil), v2Lock(unsignedEntry))
 	require.ErrorContains(t, err, "would now come from the unsigned registry "+otherURL.String())
-	assert.Contains(t, err.Error(), relockDriverHint("alpha"))
+	assert.Contains(t, err.Error(), "declare the destination registry")
+	assert.Contains(t, err.Error(), "dbc lock --allow-signer-change alpha")
 
 	// Choosing the other registry as the source does not allow it either.
 	f = fixture(t, dbc.Unsigned(), false)

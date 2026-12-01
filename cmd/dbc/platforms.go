@@ -128,7 +128,7 @@ func targetTuples(targets []resolution.Target) []string {
 // version, fills missing declared targets, and adds recordable artifacts
 // with published hashes. It returns new non-host packages without hashes
 // for measureDeclared to verify and hash.
-func (p *syncPlanner) declaredArtifacts(drv dbc.Driver, current dbc.PkgInfo, existing []lockedArtifact) (artifacts []lockedArtifact, unmeasured []dbc.PkgInfo, err error) {
+func (p *syncPlanner) declaredArtifacts(drv dbc.Driver, current dbc.PkgInfo, existing []lockedArtifact, pins artifactPins) (artifacts []lockedArtifact, unmeasured []dbc.PkgInfo, err error) {
 	host, err := resolution.TargetFromPlatformTuple(p.target)
 	if err != nil {
 		return nil, nil, err
@@ -158,12 +158,15 @@ func (p *syncPlanner) declaredArtifacts(drv dbc.Driver, current dbc.PkgInfo, exi
 		if err != nil {
 			return nil, nil, err
 		}
+		if err := pins.reuse(&art); err != nil {
+			return nil, nil, err
+		}
 		if !isHost && art.Hash == "" {
 			unmeasured = append(unmeasured, pkg)
 		}
 		artifacts = append(artifacts, art)
 	}
-	published, err := publishedArtifacts(drv, current.Version, artifacts)
+	published, err := publishedArtifacts(drv, current.Version, artifacts, pins)
 	if err != nil {
 		return nil, nil, err
 	}

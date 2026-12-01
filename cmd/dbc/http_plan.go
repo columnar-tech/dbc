@@ -127,8 +127,9 @@ func (p *syncPlanner) setHostArtifact(pd *plannedDriver, a lockedArtifact) error
 // the targets it lacks are left pending (see fetchHTTPChecksums and
 // measureDeclared). Another version of the same source is planned anew; a
 // lock entry from another source only with allowSourceChange, keeping its
-// signer (see checkSourceContinuity).
-func (p *syncPlanner) planHTTP(name string, spec driverSpec, old *lockedDriver) (plannedDriver, error) {
+// signer unless dbc lock accepts a change. An upgrade reevaluates the
+// signer while still reusing the hashes of the same version and template.
+func (p *syncPlanner) planHTTP(name string, spec driverSpec, old *lockedDriver, upgrade bool) (plannedDriver, error) {
 	src, err := spec.Source.http()
 	if err != nil {
 		return plannedDriver{}, fmt.Errorf("driver %s: %w", name, err)
@@ -148,19 +149,16 @@ func (p *syncPlanner) planHTTP(name string, spec driverSpec, old *lockedDriver) 
 	}
 
 	var artifacts []lockedArtifact
-	replay := old != nil && old.Source.sameSource(source) && old.Version == v.String()
+	samePin := old != nil && old.Source.sameSource(source) && old.Version == v.String()
+	replay := samePin && !upgrade
 	var signer packageSigner
 	if replay {
 		// Check the pinned key and every recorded URL before anything is
 		// fetched; a recorded URL that the templates no longer produce is
 		// never used.
-		if signer, err = p.trustedSigner(name, old.Signer, policy); err != nil {
+		if signer, err = p.trustedSigner(name, *old, source, policy, true); err != nil {
 			return plannedDriver{}, err
 		}
-		if err := checkHTTPArtifacts(name, src, *old, v); err != nil {
-			return plannedDriver{}, err
-		}
-		artifacts = slices.Clone(old.Artifacts)
 	} else {
 		if old != nil && !old.Source.sameSource(source) && !p.allowSourceChange {
 			if old.Source.Type == lockSourceHTTP {
@@ -171,6 +169,12 @@ func (p *syncPlanner) planHTTP(name string, spec driverSpec, old *lockedDriver) 
 		if signer, err = p.signerFor(name, policy); err != nil {
 			return plannedDriver{}, err
 		}
+	}
+	if samePin {
+		if err := checkHTTPArtifacts(name, src, *old, v); err != nil {
+			return plannedDriver{}, err
+		}
+		artifacts = slices.Clone(old.Artifacts)
 	}
 
 	var plan httpPlan
@@ -207,13 +211,13 @@ func (p *syncPlanner) planHTTP(name string, spec driverSpec, old *lockedDriver) 
 	}
 
 	entry := lockedDriver{Name: name, Version: v.String(), Signer: signer.locked(), Source: source, Artifacts: artifacts}
+	pd := plannedDriver{Name: name, Entry: entry, Signer: signer, http: &plan,
+		Package: dbc.PkgInfo{Driver: dbc.Driver{Title: name, Path: name}, Version: v}}
 	if old != nil && !replay {
-		if err := checkSourceContinuity(name, *old, entry); err != nil {
+		if err := p.acceptSignerChange(&pd, *old, true, samePin); err != nil {
 			return plannedDriver{}, err
 		}
 	}
-	pd := plannedDriver{Name: name, Entry: entry, Signer: signer, http: &plan,
-		Package: dbc.PkgInfo{Driver: dbc.Driver{Title: name, Path: name}, Version: v}}
 	host, err := resolution.TargetFromPlatformTuple(p.target)
 	if err != nil {
 		return plannedDriver{}, err
