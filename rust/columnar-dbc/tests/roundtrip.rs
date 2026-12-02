@@ -98,6 +98,7 @@ fn search_resolve_install_list_uninstall() {
     assert_eq!(resolved.path, "test-driver-1");
     assert_eq!(resolved.versions.len(), 1, "{resolved:?}");
     assert!(resolved.latest.as_ref().is_some_and(|l| l.url.ends_with(".tar.gz")), "{resolved:?}");
+    assert_eq!(resolved.warning, None);
 
     let (_dir, location) = temp_location();
     let manifest = client.install_at("test-driver-1", &location).unwrap();
@@ -208,6 +209,22 @@ fn explicit_registry_list_searches_every_entry() {
     assert_eq!(result.drivers.len(), 2, "{result:?}");
     assert!(result.drivers.iter().all(|d| d.path == "test-driver-1"));
     assert_eq!(result.warning, None);
+}
+
+#[test]
+fn resolve_warns_about_a_skipped_registry_with_the_same_signer() {
+    let Some(_root) = isolated("resolve_warns_about_a_skipped_registry_with_the_same_signer") else { return };
+    let available = common::serve();
+    let unavailable = common::http_serve(|_| (503, b"unavailable".to_vec()));
+    let cfg = ClientConfig::default()
+        .registries(vec![Registry::new(available.clone()), Registry::new(unavailable.clone())])
+        .credential_store(CredentialStore::None);
+    let resolved = Client::with_config(&cfg).unwrap().resolve("test-driver-1", None).unwrap();
+    assert_eq!(resolved.latest.as_ref().map(|l| l.version.as_str()), Some("1.0.0"), "{resolved:?}");
+    // Both servers listen on 127.0.0.1, so the port tells them apart.
+    let warning = resolved.warning.as_deref().unwrap_or_default();
+    assert!(warning.contains(unavailable.trim_start_matches("http://")), "{resolved:?}");
+    assert!(!warning.contains(available.trim_start_matches("http://")), "{resolved:?}");
 }
 
 #[test]
