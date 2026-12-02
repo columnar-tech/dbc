@@ -80,15 +80,26 @@ func TestDownloadPackageLimit(t *testing.T) {
 	client, err := NewClient()
 	require.NoError(t, err)
 
-	downloads := map[string]func(PkgInfo, int64) (*os.File, error){
-		"PkgInfo.DownloadPackage": func(p PkgInfo, limit int64) (*os.File, error) {
-			return p.downloadPackage(nil, limit)
+	type downloadFunc func(PkgInfo, int64) (*os.File, error)
+	downloads := map[string]struct {
+		get downloadFunc
+		// tooBig is the error text; Client.Install adds the driver name.
+		tooBig string
+	}{
+		"PkgInfo.DownloadPackage": {
+			get: func(p PkgInfo, limit int64) (*os.File, error) {
+				return p.downloadPackage(nil, limit)
+			},
+			tooBig: "failed to download driver: package archive exceeds the download limit of 8 bytes",
 		},
-		"Client.downloadPackage": func(p PkgInfo, limit int64) (*os.File, error) {
-			return client.downloadPackage(context.Background(), p, limit)
+		"Client.downloadPackage": {
+			get: func(p PkgInfo, limit int64) (*os.File, error) {
+				return client.downloadPackage(context.Background(), p, limit)
+			},
+			tooBig: "package archive exceeds the download limit of 8 bytes",
 		},
 	}
-	for name, get := range downloads {
+	for name, dl := range downloads {
 		t.Run(name, func(t *testing.T) {
 			for _, tc := range []struct {
 				name, path string
@@ -104,9 +115,10 @@ func TestDownloadPackageLimit(t *testing.T) {
 					tmp := privateTempDir(t)
 					u, err := url.Parse(srv.URL + tc.path)
 					require.NoError(t, err)
-					f, err := get(PkgInfo{Driver: Driver{Title: "drv"}, Path: u}, 8)
+					f, err := dl.get(PkgInfo{Driver: Driver{Title: "drv"}, Path: u}, 8)
 					if tc.tooBig {
 						require.ErrorIs(t, err, download.ErrArchiveTooLarge)
+						assert.EqualError(t, err, dl.tooBig)
 						assert.Nil(t, f)
 						entries, err := os.ReadDir(tmp)
 						require.NoError(t, err)

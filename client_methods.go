@@ -259,8 +259,9 @@ func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo, limit int64) 
 		return nil, fmt.Errorf("failed to download driver %s: %s", location, rsp.Status)
 	}
 	defer rsp.Body.Close()
+	// The caller names the driver, so a too large archive is reported as is.
 	if err := download.CheckLength(rsp.ContentLength, limit); err != nil {
-		return nil, fmt.Errorf("failed to download driver: %w", err)
+		return nil, err
 	}
 
 	// Name the file after the escaped URL path only: a query (for example a
@@ -288,7 +289,7 @@ func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo, limit int64) 
 		output.Close()
 		output = nil
 		if errors.Is(err, download.ErrArchiveTooLarge) {
-			return nil, fmt.Errorf("failed to download driver: %w", err)
+			return nil, err
 		}
 		return nil, fmt.Errorf("failed to write driver file: %w", err)
 	}
@@ -340,6 +341,7 @@ func AllowUnsigned() InstallOption {
 // package, the downloaded archive must match it even with AllowUnsigned.
 // Verification runs on the staged package before it is
 // published, so a driver that fails it leaves any existing install in place.
+// An archive larger than 512 MiB is refused.
 func (c *Client) Install(ctx context.Context, cfg config.Config, driverName string, opts ...InstallOption) (*config.Manifest, error) {
 	var o installOptions
 	for _, opt := range opts {

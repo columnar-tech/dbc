@@ -76,6 +76,7 @@ func TestDownloadHTTPPkgLimit(t *testing.T) {
 			f, err := downloadHTTPPkgLimited(context.Background(), dbc.PkgInfo{Driver: dbc.Driver{Title: "drv"}, Path: u}, 8)
 			if tc.tooBig {
 				require.ErrorIs(t, err, download.ErrArchiveTooLarge)
+				assert.EqualError(t, err, "package archive exceeds the download limit of 8 bytes", "the caller names the driver")
 				assert.Nil(t, f)
 				entries, err := os.ReadDir(tmp)
 				require.NoError(t, err)

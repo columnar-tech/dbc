@@ -40,7 +40,16 @@ var ErrArchiveTooLarge = errors.New("package archive exceeds the download limit"
 // tooLarge wraps ErrArchiveTooLarge with the limit, so the message tells
 // how large an archive may be.
 func tooLarge(limit int64) error {
-	return fmt.Errorf("%w of %d bytes", ErrArchiveTooLarge, limit)
+	return fmt.Errorf("%w of %s", ErrArchiveTooLarge, formatSize(limit))
+}
+
+// formatSize spells a whole number of MiB as such, and other sizes in bytes.
+func formatSize(n int64) string {
+	const mib = 1 << 20
+	if n >= mib && n%mib == 0 {
+		return fmt.Sprintf("%d MiB", n/mib)
+	}
+	return fmt.Sprintf("%d bytes", n)
 }
 
 // CheckLength rejects a response whose declared length, such as an HTTP

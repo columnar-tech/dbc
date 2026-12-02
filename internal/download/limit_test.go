@@ -89,6 +89,8 @@ func TestCheckLength(t *testing.T) {
 	err := CheckLength(5, 4)
 	require.ErrorIs(t, err, ErrArchiveTooLarge)
 	assert.Equal(t, "package archive exceeds the download limit of 4 bytes", err.Error())
+	assert.EqualError(t, CheckLength(MaxArchiveBytes+1, MaxArchiveBytes),
+		"package archive exceeds the download limit of 512 MiB")
 }
 
 type failingWriter struct{ err error }

@@ -282,6 +282,9 @@ type PkgInfo struct {
 	ArchiveSHA256 string
 }
 
+// DownloadPackage saves the package archive to a file in a private temporary
+// directory. An archive larger than 512 MiB is refused.
+//
 // Deprecated: Use Client.Download instead.
 func (p PkgInfo) DownloadPackage(prog ProgressFunc) (*os.File, error) {
 	return p.downloadPackage(prog, download.MaxArchiveBytes)
@@ -333,9 +336,11 @@ func (p PkgInfo) downloadPackage(prog ProgressFunc, limit int64) (*os.File, erro
 	_, err = download.CopyLimited(pw, rsp.Body, limit)
 	if err != nil {
 		output.Close()
-		output = nil
 		os.RemoveAll(tmpdir)
-		return nil, fmt.Errorf("failed to download driver: %w", err)
+		if errors.Is(err, download.ErrArchiveTooLarge) {
+			return nil, fmt.Errorf("failed to download driver: %w", err)
+		}
+		return nil, err
 	}
 	return output, nil
 }

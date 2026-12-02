@@ -49,8 +49,9 @@ func downloadHTTPPkgLimited(ctx context.Context, p dbc.PkgInfo, limit int64) (*o
 		return nil, err
 	}
 	defer body.Close()
+	// The caller names the driver, so a too large archive is reported as is.
 	if err := download.CheckLength(length, limit); err != nil {
-		return nil, fmt.Errorf("failed to download driver: %w", err)
+		return nil, err
 	}
 	dir, err := os.MkdirTemp("", "adbc-drivers-*")
 	if err != nil {
@@ -70,7 +71,7 @@ func downloadHTTPPkgLimited(ctx context.Context, p dbc.PkgInfo, limit int64) (*o
 		}
 		os.RemoveAll(dir)
 		if errors.Is(err, download.ErrArchiveTooLarge) {
-			return nil, fmt.Errorf("failed to download driver: %w", err)
+			return nil, err
 		}
 		return nil, fmt.Errorf("failed to write driver file: %w", err)
 	}
