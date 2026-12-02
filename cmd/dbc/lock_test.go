@@ -344,3 +344,22 @@ func (suite *SubcommandTestSuite) TestLockRejectsUntrustedPinnedSigner() {
 	suite.Equal(lock, suite.readLockBytes(), "the lock file must stay untouched")
 	suite.driverIsNotInstalled("test-driver-1")
 }
+
+func (suite *SubcommandTestSuite) TestLockUpgradeDriverReplacesMissingV1Pin() {
+	const driver = "test-driver-1"
+	path := suite.writeDriverList(driver)
+	old := suite.writeV1Lock("1.0.0+unlisted", config.PlatformTuple(), suite.libraryChecksum("test-driver-1.tar.gz"))
+	base := testBaseModel()
+	cmd := LockCmd{Path: path}
+
+	sync := SyncCmd{Path: path, Level: suite.configLevel}
+	for _, model := range []tea.Model{cmd.GetModelCustom(base), sync.GetModelCustom(base)} {
+		suite.Contains(suite.runCmdErr(model), "run `dbc lock --upgrade-driver "+driver+"`")
+		suite.Equal(old, suite.readLockBytes())
+	}
+
+	cmd.UpgradeDriver = lockDriverNames{driver}
+	stderr := captureStderr(suite, func() { suite.runCmd(cmd.GetModelCustom(base)) })
+	suite.Contains(stderr, "ignoring the checksum in the lock file")
+	suite.assertLockedArchive(driver, "1.1.0", "test-driver-1.1.tar.gz")
+}

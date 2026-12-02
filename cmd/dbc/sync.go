@@ -44,6 +44,8 @@ type SyncCmd struct {
 	Level              config.ConfigLevel `arg:"-l" help:"Config level to install to (user, system)"`
 	NoVerify           bool               `arg:"--no-verify" help:"Allow installation of drivers without a signature file"`
 	Locked             bool               `arg:"--locked" help:"Install exactly what the lock file records, without updating it; fail if it does not match the driver list"`
+	Upgrade            bool               `arg:"--upgrade" help:"Resolve all drivers without preferring their locked versions"`
+	UpgradeDriver      lockDriverNames    `arg:"--upgrade-driver" placeholder:"NAME" help:"Resolve this driver without preferring its locked version (repeatable)"`
 	Json               bool               `arg:"--json" help:"Print output as JSON instead of plaintext"`
 	JsonStreamProgress bool               `arg:"--json-stream-progress" help:"Stream progress events as JSON lines (implies --json)"`
 }
@@ -60,6 +62,7 @@ func (c SyncCmd) newModel(base baseModel) syncModel {
 		cfg:                getConfig(c.Level),
 		NoVerify:           c.NoVerify,
 		Locked:             c.Locked,
+		update:             lockUpdate{all: c.Upgrade, drivers: c.UpgradeDriver},
 		jsonOutput:         c.Json || c.JsonStreamProgress,
 		jsonStreamProgress: c.JsonStreamProgress,
 		ctx:                ctx,
@@ -126,6 +129,7 @@ type syncModel struct {
 	// writing the lock file; see driverListResolution.locked.
 	Locked bool
 	cfg    config.Config
+	update lockUpdate
 
 	jsonOutput         bool
 	jsonStreamProgress bool
@@ -220,6 +224,8 @@ func (s syncModel) Init() tea.Cmd {
 	}
 }
 
+type syncInstallFailedMsg struct{ err error }
+
 type syncPreparedMsg struct {
 	items    []syncItem
 	warnings []string
@@ -308,11 +314,13 @@ func (s syncModel) prepare() ([]syncItem, error) {
 
 func (s syncModel) prepareWithWarnings() (items []syncItem, warnings []string, err error) {
 	return driverListResolution{
-		path:        s.Path,
-		ctx:         s.ctx,
-		projectLock: s.projectLock,
-		base:        s.baseModel,
-		locked:      s.Locked,
+		path:                      s.Path,
+		ctx:                       s.ctx,
+		projectLock:               s.projectLock,
+		base:                      s.baseModel,
+		locked:                    s.Locked,
+		update:                    s.update,
+		signerHintIncludesUpgrade: true,
 	}.resolve(s.fetch)
 }
 
@@ -346,11 +354,14 @@ type driverListResolution struct {
 	// hostOptional plans drivers whose locked version has no build for this
 	// platform; see syncPlanner.hostOptional.
 	hostOptional bool
+	update       lockUpdate
 	// locked plans every driver from its lock entry and never writes the
 	// lock file or fetches an index. The lock file must exist and match the
 	// driver list; otherwise resolve fails before fetch runs. dbc sync
 	// --locked sets it.
 	locked bool
+	// Sync directs users to a lock command that explicitly re-resolves the driver.
+	signerHintIncludesUpgrade bool
 }
 
 // resolve plans every driver, runs fetch for each planned driver and writes
@@ -362,6 +373,9 @@ func (r driverListResolution) resolve(fetch func(*plannedDriver) (syncItem, erro
 	// Preserve URL stripping for every diagnostic, including failures before
 	// the project lock is acquired. Secret values are handled at source boundaries.
 	defer func() { err = redactURLSecrets(err, nil) }()
+	if r.locked && (r.update.all || len(r.update.drivers) != 0) {
+		return nil, nil, errors.New("--locked cannot be used with --upgrade or --upgrade-driver")
+	}
 	if !r.projectLock.begin() {
 		return nil, warnings, context.Canceled
 	}
@@ -420,12 +434,14 @@ func (r driverListResolution) resolve(fetch func(*plannedDriver) (syncItem, erro
 	}
 
 	planner := syncPlanner{
-		target:            config.PlatformTuple(),
-		registries:        r.base.getRegistries,
-		index:             r.base.getDriverRegistry,
-		registryIndex:     r.base.getRegistryIndex,
-		allowSourceChange: r.allowSourceChange,
-		hostOptional:      r.hostOptional,
+		target:                    config.PlatformTuple(),
+		registries:                r.base.getRegistries,
+		index:                     r.base.getDriverRegistry,
+		registryIndex:             r.base.getRegistryIndex,
+		allowSourceChange:         r.allowSourceChange,
+		hostOptional:              r.hostOptional,
+		update:                    r.update,
+		signerHintIncludesUpgrade: r.signerHintIncludesUpgrade,
 
 		projectSigningPolicy: r.base.projectSigningPolicy,
 	}
@@ -476,6 +492,9 @@ func (r driverListResolution) resolve(fetch func(*plannedDriver) (syncItem, erro
 	}
 	if err := writeLockFileV2(lockPath, lockFileV2{Version: lockFileVersionV2, Platforms: planner.platforms, Drivers: entries}); err != nil {
 		return items, warnings, err
+	}
+	for _, pd := range planned {
+		warnings = append(warnings, pd.lockNotices...)
 	}
 	return items, warnings, nil
 }
@@ -726,10 +745,11 @@ func (s syncModel) installDriver(cfg config.Config, item syncItem) tea.Cmd {
 			if err != nil {
 				s.projectLock.release()
 				if sigErr := (*signatureVerificationError)(nil); errors.As(err, &sigErr) {
-					program.Send(fmt.Errorf("failed to verify signature: %w", err))
-					return
+					err = fmt.Errorf("failed to verify signature: %w", err)
+				} else {
+					err = fmt.Errorf("failed to install driver package: %w", err)
 				}
-				program.Send(fmt.Errorf("failed to install driver package: %w", err))
+				program.Send(syncInstallFailedMsg{err: err})
 				return
 			}
 
@@ -901,6 +921,11 @@ func (s syncModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			printCmd,
 			s.installDriver(s.cfg, s.installItems[s.index]),
 		)
+	case syncInstallFailedMsg:
+		if !s.Locked {
+			fmt.Fprintln(os.Stderr, "warning: the lock file was written, but installation did not complete. Fix the error and rerun dbc sync.")
+		}
+		return s.Update(msg.err)
 	case error:
 		msg = redactURLSecrets(msg, nil)
 		s.projectLock.release()

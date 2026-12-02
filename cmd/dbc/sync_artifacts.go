@@ -17,22 +17,21 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/internal/resolution"
-	"net/url"
 )
 
 // lockArtifacts records the current package and any secondary packages that
 // can be represented unambiguously in the lock file. Problems in secondary
 // packages only omit those packages; failure to record the current package
 // prevents the driver from being locked. A current package without Path (see
-// plannedDriver.hasHostPackage) is not recorded; at least one secondary
-// package with a published hash must then be, since no archive of another
-// target is downloaded to measure its hash.
-func (p *syncPlanner) lockArtifacts(drv dbc.Driver, current dbc.PkgInfo) ([]lockedArtifact, error) {
+// plannedDriver.hasHostPackage) is not recorded from the index. At least one
+// published or previously pinned artifact is then needed.
+func (p *syncPlanner) lockArtifacts(drv dbc.Driver, current dbc.PkgInfo, pins artifactPins) ([]lockedArtifact, error) {
 	var artifacts []lockedArtifact
 	if current.Path != nil {
 		for _, version := range drv.AllVersions() {
@@ -50,13 +49,16 @@ func (p *syncPlanner) lockArtifacts(drv dbc.Driver, current dbc.PkgInfo) ([]lock
 		if err != nil {
 			return nil, err
 		}
+		if err := pins.reuse(&currentArtifact); err != nil {
+			return nil, err
+		}
 		artifacts = append(artifacts, currentArtifact)
 	}
-	published, err := publishedArtifacts(drv, current.Version, artifacts)
+	additional, err := additionalRegistryArtifacts(drv, current.Version, artifacts, pins)
 	if err != nil {
 		return nil, err
 	}
-	artifacts = append(artifacts, published...)
+	artifacts = append(artifacts, additional...)
 	if len(artifacts) == 0 {
 		return nil, fmt.Errorf("version %s has no build for %s, and the registry publishes no archive hash for any other platform, which dbc lock records without downloading the archive; "+
 			"run `dbc lock` on a machine of a platform the version supports, or publish archive hashes in the registry", current.Version, p.target)
@@ -64,11 +66,10 @@ func (p *syncPlanner) lockArtifacts(drv dbc.Driver, current dbc.PkgInfo) ([]lock
 	return artifacts, nil
 }
 
-// publishedArtifacts returns the artifacts of version v for every target
-// that required does not cover and whose package has a published hash and
-// can be represented unambiguously in the lock file. Problematic packages are
-// omitted, not errors.
-func publishedArtifacts(drv dbc.Driver, v *semver.Version, required []lockedArtifact) ([]lockedArtifact, error) {
+// additionalRegistryArtifacts returns unambiguous artifacts with known hashes
+// for targets that required does not cover. Any previous pin for the same
+// version and source is kept unless another artifact replaces its target.
+func additionalRegistryArtifacts(drv dbc.Driver, v *semver.Version, required []lockedArtifact, pins artifactPins) ([]lockedArtifact, error) {
 	identity, err := canonicalRegistryIdentity(drv.Registry.BaseURL)
 	if err != nil {
 		return nil, err
@@ -112,11 +113,17 @@ func publishedArtifacts(drv dbc.Driver, v *semver.Version, required []lockedArti
 			continue
 		}
 		pkg, err := drv.GetPackage(v, packages[0].Platform, true)
-		if err != nil || publishedHash(pkg) == "" {
+		if err != nil {
 			continue
 		}
 		artifact, err := newLockedArtifact(drv.Registry.BaseURL, pkg.Path, packages[0].Platform, publishedHash(pkg))
 		if err != nil {
+			continue
+		}
+		if err := pins.reuse(&artifact); err != nil {
+			return nil, err
+		}
+		if artifact.Hash == "" {
 			continue
 		}
 		candidates = append(candidates, candidate{artifact: artifact, location: lockedLocation(source, artifact)})
@@ -142,6 +149,36 @@ func publishedArtifacts(drv dbc.Driver, v *semver.Version, required []lockedArti
 			continue
 		}
 		artifacts = append(artifacts, c.artifact)
+		requiredTargets[resolution.CanonicalTarget(c.artifact.Target)] = true
+	}
+	if len(pins.artifacts) == 0 {
+		return artifacts, nil
+	}
+
+	// An accepted candidate replaces an old pin for its target. A collision
+	// with a different target must not silently discard a previously pinned
+	// hash. The lock writer also checks locations after measuring any hashes
+	// that are still unknown here.
+	selected := slices.Concat(required, artifacts)
+	for _, old := range pins.artifacts {
+		if requiredTargets[resolution.CanonicalTarget(old.Target)] {
+			continue
+		}
+		location := lockedLocation(source, old)
+		for _, a := range selected {
+			if lockedLocation(source, a) != location {
+				continue
+			}
+			if a.Hash != "" && a.Hash != old.Hash {
+				return nil, fmt.Errorf("cannot retain the locked artifact for %s at %s: the selected artifact for %s has a different hash (locked %s, selected %s)",
+					targetTuple(old.Target), location, targetTuple(a.Target), old.Hash, a.Hash)
+			}
+			if a.Size != nil && old.Size != nil && *a.Size != *old.Size {
+				return nil, fmt.Errorf("cannot retain the locked artifact for %s at %s: the selected artifact for %s has a different size (locked %d, selected %d)",
+					targetTuple(old.Target), location, targetTuple(a.Target), *old.Size, *a.Size)
+			}
+		}
+		artifacts = append(artifacts, old)
 	}
 	return artifacts, nil
 }

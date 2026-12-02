@@ -163,10 +163,6 @@ func versionMismatch(name string, spec driverSpec, v *semver.Version) string {
 type lockedSyncError struct {
 	mismatches []string
 	trust      []string
-	// signerChanged is set when a trust problem is a signer that the
-	// configuration selects instead of the pinned one. How to accept such a
-	// change is told once, after all problems.
-	signerChanged bool
 }
 
 func (e *lockedSyncError) Error() string {
@@ -183,21 +179,12 @@ func (e *lockedSyncError) Error() string {
 		b.WriteString("the configuration does not accept the lock file:\n")
 		writeItems(&b, e.trust)
 		b.WriteString("check the registries and signing keys in the configuration; updating the lock file would change what it pins")
-		if e.signerChanged {
-			b.WriteString("\n" + signerChangeHint)
-		}
 	}
 	return b.String()
 }
 
-// addTrust records the trust problem err. A signer mismatch is listed
-// without how to accept it, which the error tells once.
+// addTrust records the trust problem, including any driver-specific remedy.
 func (e *lockedSyncError) addTrust(err error) {
-	if mismatch, ok := errors.AsType[*signerMismatchError](err); ok {
-		e.trust = append(e.trust, mismatch.problem())
-		e.signerChanged = true
-		return
-	}
 	e.trust = append(e.trust, err.Error())
 }
 
@@ -278,6 +265,15 @@ func (p *syncPlanner) checkLockedReplay(list DriversList, lock lockFileV2) ([]pl
 			return nil, problems, err
 		}
 		if r.trustErr != nil {
+			if mismatch, ok := errors.AsType[*signerMismatchError](r.trustErr); ok {
+				mismatch.needsUpgrade = lockSatisfies(spec.withPrerelease(), v)
+				if spec.Source != nil {
+					target, err := spec.Source.target(list.Registries)
+					if err == nil && target.identity != d.Source.URL {
+						mismatch.needsUpgrade = false
+					}
+				}
+			}
 			problems.addTrust(r.trustErr)
 		}
 		switch {
@@ -319,7 +315,8 @@ func (p *syncPlanner) checkLockedHTTP(spec driverSpec, d lockedDriver, v *semver
 	if policy, err := src.policy(p.projectSigningPolicy); err != nil {
 		problems.addTrust(fmt.Errorf("driver %s: %w", d.Name, err))
 		ok = false
-	} else if signer, err = p.trustedSigner(d.Name, d.Signer, policy); err != nil {
+	} else if signer, err = p.trustedSigner(d.Name, d, src.lockedSource(), policy,
+		sameSource && spec.exact != nil && spec.exact.String() == v.String()); err != nil {
 		problems.addTrust(err)
 		ok = false
 	}

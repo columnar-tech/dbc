@@ -194,7 +194,7 @@ func TestPlanLocked(t *testing.T) {
 		assert.NotContains(t, err.Error(), "run `dbc lock` to update the lock file")
 	})
 
-	t.Run("a signer mismatch tells how to accept it once", func(t *testing.T) {
+	t.Run("each signer mismatch tells how to accept it", func(t *testing.T) {
 		f := newPlanFixture(t)
 		beta := lockedNamed("beta", "1.0.0", linux)
 		beta.Signer.Fingerprint = "0000000000000000000000000000000000000000"
@@ -205,12 +205,11 @@ func TestPlanLocked(t *testing.T) {
 		var lockedErr *lockedSyncError
 		require.ErrorAs(t, err, &lockedErr)
 		require.Len(t, lockedErr.trust, 2)
-		for _, item := range lockedErr.trust {
-			assert.Contains(t, item, "the configuration of its source selects")
-			assert.NotContains(t, item, signerChangeHint)
+		for i, name := range []string{"beta", "gamma"} {
+			assert.Contains(t, lockedErr.trust[i], "the configuration of its source selects")
+			assert.Contains(t, lockedErr.trust[i], "dbc lock --upgrade-driver "+name+" --allow-signer-change "+name)
+			assert.Contains(t, lockedErr.trust[i], "the lock file was not changed")
 		}
-		assert.Equal(t, 1, strings.Count(err.Error(), signerChangeHint))
-		assert.True(t, strings.HasSuffix(err.Error(), signerChangeHint), "the hint follows the advice to check the configuration")
 	})
 
 	t.Run("an unconfigured registry does not tell how to change the key", func(t *testing.T) {
@@ -220,7 +219,7 @@ func TestPlanLocked(t *testing.T) {
 		_, err := planLocked(&f.planner, listOf(map[string]driverSpec{"beta": {}}), v2Lock(unbound).V2)
 		var lockedErr *lockedSyncError
 		require.ErrorAs(t, err, &lockedErr)
-		assert.NotContains(t, err.Error(), signerChangeHint)
+		assert.NotContains(t, err.Error(), "--allow-signer-change")
 	})
 
 	t.Run("a registry entry is not replayed for an HTTP source", func(t *testing.T) {

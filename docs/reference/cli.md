@@ -273,7 +273,7 @@ $ dbc remove <DRIVER>
 
 Install drivers from a [driver list](../concepts/driver_list.md).
 Also creates a `dbc.lock` file next to the [driver list](../concepts/driver_list.md).
-If `dbc.lock` exists, the versions, sources and archive hashes recorded in it are used as long as they still satisfy the driver list; see [Lockfile](../guides/driver_list.md#lockfile).
+By default, if `dbc.lock` exists, the versions, sources and archive hashes recorded in it are used as long as they still satisfy the driver list. See [Lockfile](../guides/driver_list.md#lockfile).
 Drivers are installed to the same location as [install](#install), replacing any other installed version of the same driver. See [Lockfile](../guides/driver_list.md#lockfile) for how to isolate drivers per project.
 
 <h3>Usage</h3>
@@ -301,6 +301,14 @@ dbc sync --file dbc.toml
 
 :   Install from the lockfile without updating it or fetching a registry index or checksum file. Fails before downloading any driver if the lockfile is missing or version 1, the current platform is excluded by the driver list, or a driver has no recorded artifact for the current platform. The lockfile must match the driver list's drivers and platforms, and each locked entry must satisfy the list's version constraint, pre-release setting, and any explicit source. A driver with an HTTP source must keep the same URL template and exact version, including build metadata. Run [`dbc lock`](#lock) to create or update the lockfile.
 
+`--upgrade` {{ since_version('v0.4.0') }}
+
+:   Resolve every driver again within the driver list's version constraints, prerelease policy, platforms, and sources. Save the lockfile before installing the drivers. Cannot be combined with `--locked` or `--upgrade-driver`.
+
+`--upgrade-driver NAME` {{ since_version('v0.4.0') }}
+
+:   Resolve the named driver again without preferring its locked version. Repeat for multiple drivers. The other drivers follow the usual sync rules. Cannot be combined with `--locked` or `--upgrade`. To approve a signer change, follow the [`dbc lock`](#lock) command shown in the error.
+
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
 
 :   Suppress all output
@@ -311,10 +319,10 @@ dbc sync --file dbc.toml
 
 Create or update `dbc.lock` next to the [driver list](../concepts/driver_list.md) without installing drivers or changing their configuration.
 
-- **Without `platforms`**, version selection ignores the current platform. If the selected version has a build for the current platform, its artifact is required. Otherwise, `dbc lock` can create an entry using published hashes for other platforms and fails if none can be recorded. [`dbc sync`](#sync) fails on a platform without a build for the selected version and keeps the selected version and registry.
-- **With [`platforms`](driver_list.md#platforms)**, version selection requires a build for every listed platform, regardless of the current platform. Every listed artifact is required. Missing builds do not trigger registry fallback.
+- **Without `platforms`**, version selection ignores the current platform. If the selected version has a build for the current platform, its artifact is required. Otherwise, `dbc lock` can create an entry using published hashes or reusable pins for other platforms and fails if none can be recorded. [`dbc sync`](#sync) fails on a platform without a build for the selected version and keeps the selected version and registry.
+- **With [`platforms`](driver_list.md#platforms)**, version selection requires a build for every listed platform, regardless of the current platform. Every listed artifact is required, and all of them come from the same source and version.
 
-For a new required artifact, `dbc lock` records the published hash when available. Otherwise, it computes the hash from the downloaded archive, without extracting it, and removes the download. This pins the archive's bytes: [`dbc sync`](#sync) checks the archive during extraction and verifies the driver library's signature with the pinned key when signature verification is enabled. A malformed archive or one with an invalid signature can therefore be locked and fail to install. `dbc lock` never verifies signatures, and fails before downloading any archives if the configuration of the driver's source no longer selects the pinned key.
+For a new required artifact, `dbc lock` records the published hash when available. Otherwise, it computes the hash from the downloaded archive, without extracting it, and removes the download. This pins the archive's bytes: [`dbc sync`](#sync) checks the archive during extraction and verifies the driver library's signature with the pinned key when signature verification is enabled. A malformed archive or one with an invalid signature can therefore be locked and fail to install. `dbc lock` never verifies signatures. A change to the pinned signer requires approval before any archives are downloaded.
 
 Existing entries are reused where they still satisfy the driver list. When the [platform list](driver_list.md#platforms) changes, dbc keeps existing archives when it can complete the entry from the locked version and registry. When upgrading a v1 lockfile, `dbc lock` downloads the current platform's archive to check any library checksum that still applies, even if an archive hash is published. It extracts that archive with the same safety checks as installation. The upgrade fails if that checksum cannot be checked.
 
@@ -331,6 +339,18 @@ $ dbc lock [OPTIONS]
 `--path FILE`, `-p FILE`
 
 :   Path to a [driver list](../concepts/driver_list.md) file to lock. Defaults to `dbc.toml` in the current working directory.
+
+`--upgrade` {{ since_version('v0.4.0') }}
+
+:   Resolve every driver again within the driver list's version constraints, prerelease policy, platforms, and sources. Cannot be combined with `--upgrade-driver`.
+
+`--upgrade-driver NAME` {{ since_version('v0.4.0') }}
+
+:   Resolve the named driver again without preferring its locked version. Repeat for multiple drivers. Other entries follow the usual lock rules. Both upgrade options reuse the recorded hash and size for the same version, source, target, and archive location. A conflicting published hash stops the update.
+
+`--allow-signer-change NAME` {{ since_version('v0.4.0') }}
+
+:   Accept a new signer for the named driver during this lock update. Repeat for multiple drivers. If the driver would normally reuse its lock entry, also pass `--upgrade-driver NAME`. The command fails if any approval is unused. Moving between unsigned sources requires an explicit destination source. Accepting a change to an unsigned source disables library signature verification for that driver.
 
 `--json`
 
