@@ -523,14 +523,20 @@ func (suite *SubcommandTestSuite) TestInstallWithoutResolvedKeyFails() {
 	// Should one not have, the install fails rather than use another key.
 	f, err := openTestdataCopy("test-driver-1.tar.gz")
 	suite.Require().NoError(err)
+	archive := downloadedArchive(f)
+	suite.T().Cleanup(archive.release)
 	released, ok := false, false
+	release := archive.release
+	archive.release = func() { released = true; release() }
 	m := InstallCmd{Driver: "drv.tar.gz", Level: suite.configLevel}.GetModelCustom(testBaseModel()).(progressiveInstallModel)
-	_, cmd := m.startInstalling(fetchedArchive{file: f, release: func() { released = true }})
+	_, cmd := m.startInstalling(archive)
 	msg := cmd()
 	err, ok = msg.(error)
 	suite.Require().True(ok, "got %T", msg)
 	suite.ErrorContains(err, "no signing key is available")
 	suite.True(released)
+	_, err = os.Stat(filepath.Dir(f.Name()))
+	suite.True(os.IsNotExist(err), "the download directory is removed")
 	suite.driverIsNotInstalled("drv")
 }
 
