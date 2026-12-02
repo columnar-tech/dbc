@@ -328,7 +328,8 @@ type InstallOption func(*installOptions)
 type installOptions struct{ allowUnsigned bool }
 
 // AllowUnsigned makes Client.Install skip signature verification, like the
-// CLI's --skip-package-signature-check. Use it only for drivers from a trusted private registry.
+// CLI's --skip-package-signature-check. Use it only for drivers from a
+// trusted private registry.
 func AllowUnsigned() InstallOption {
 	return func(o *installOptions) { o.allowUnsigned = true }
 }
