@@ -199,7 +199,11 @@ impl Client {
     pub fn install_with(&self, name: &str, location: &InstallLocation, options: &InstallOptions) -> Result<Manifest, Error> {
         let name = cstring(name)?;
         let target = Target::new(location)?;
-        let flags = if options.allow_unsigned { sys::DBC_INSTALL_ALLOW_UNSIGNED } else { 0 };
+        let flags = if options.skip_package_signature_check {
+            sys::DBC_INSTALL_SKIP_PACKAGE_SIGNATURE_CHECK
+        } else {
+            0
+        };
         // SAFETY: as in `search`.
         let list = List::from_call(|out, err| unsafe {
             sys::dbc_install(self.ptr, name.as_ptr().cast_mut(), target.kind, target.directory(), flags, out, err)

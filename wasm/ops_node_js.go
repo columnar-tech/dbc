@@ -55,7 +55,7 @@ func jsInstall(args []js.Value) func() (any, error) {
 	handle := uint64(args[0].Int())
 	name := args[1].String()
 	target, targetErr := locationTarget(args[2])
-	opts := api.InstallOptions{AllowUnsigned: len(args) > 3 && args[3].Truthy()}
+	opts := api.InstallOptions{SkipPackageSignatureCheck: len(args) > 3 && args[3].Truthy()}
 	return func() (any, error) {
 		if targetErr != nil {
 			return nil, targetErr

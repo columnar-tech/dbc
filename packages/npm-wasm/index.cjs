@@ -208,7 +208,7 @@ function buildClient({ call, handle, hasInstall, close }) {
     // Only dbcInstall needs the instance's registry config. The other Node
     // operations act on an explicit location or the user's shared store.
     api.install = (name, location, options = {}) =>
-      parse("dbcInstall", [handle, name, normalizeLocation(location), Boolean(options.allowUnsigned)]);
+      parse("dbcInstall", [handle, name, normalizeLocation(location), Boolean(options.skipPackageSignatureCheck)]);
     api.uninstall = async (name, location) => {
       await call("dbcUninstall", [name, normalizeLocation(location)]);
     };

@@ -50,7 +50,7 @@ func TestClientInstallKeyFileFailsBeforeDownload(t *testing.T) {
 	assert.ErrorContains(t, err, "could not load the signing key")
 	assert.Zero(t, downloads.Load())
 
-	// AllowUnsigned does not need the key.
-	_, err = c.Install(t.Context(), cfg, "signed-driver", dbc.AllowUnsigned())
+	// SkipPackageSignatureCheck does not need the key.
+	_, err = c.Install(t.Context(), cfg, "signed-driver", dbc.SkipPackageSignatureCheck())
 	require.NoError(t, err)
 }

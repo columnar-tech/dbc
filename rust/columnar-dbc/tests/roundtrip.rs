@@ -125,7 +125,7 @@ fn install_rejects_a_bad_signature_unless_allowed() {
     }
     assert!(list_installed(&location).unwrap().is_empty(), "a rejected driver must not stay installed");
 
-    let options = InstallOptions::default().allow_unsigned(true);
+    let options = InstallOptions::default().skip_package_signature_check(true);
     let manifest = client.install_with("test-driver-tampered", &location, &options).unwrap();
     assert!(Path::new(&manifest.driver_path).exists(), "{manifest:?}");
 }

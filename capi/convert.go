@@ -159,10 +159,10 @@ func signingKeyOption(value string) json.RawMessage {
 // installOptions maps dbc_install_flags onto api.InstallOptions, rejecting
 // bits this version doesn't define so callers can't silently get defaults.
 func installOptions(flags int32) (api.InstallOptions, error) {
-	if unknown := flags &^ installAllowUnsigned; unknown != 0 {
+	if unknown := flags &^ installSkipPackageSignatureCheck; unknown != 0 {
 		return api.InstallOptions{}, fmt.Errorf("dbc: unknown install flags %#x", unknown)
 	}
-	return api.InstallOptions{AllowUnsigned: flags&installAllowUnsigned != 0}, nil
+	return api.InstallOptions{SkipPackageSignatureCheck: flags&installSkipPackageSignatureCheck != 0}, nil
 }
 
 // licenseOptions maps dbc_license_flags to the force option.

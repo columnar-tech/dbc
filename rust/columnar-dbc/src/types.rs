@@ -179,15 +179,15 @@ pub enum InstallLocation {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct InstallOptions {
-    pub(crate) allow_unsigned: bool,
+    pub(crate) skip_package_signature_check: bool,
 }
 
 impl InstallOptions {
     /// Skip signature verification, like the CLI's
     /// `--skip-package-signature-check`. Only for drivers from a trusted
     /// private registry.
-    pub fn allow_unsigned(mut self, allow: bool) -> Self {
-        self.allow_unsigned = allow;
+    pub fn skip_package_signature_check(mut self, skip: bool) -> Self {
+        self.skip_package_signature_check = skip;
         self
     }
 }
