@@ -339,3 +339,40 @@ func (suite *SubcommandTestSuite) TestSyncStoppedBeforeSavingLockDoesNotWrite() 
 		})
 	}
 }
+
+func TestLockWriteStateFinishWaitsForWrite(t *testing.T) {
+	var state lockWriteState
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	wrote := make(chan error, 1)
+	go func() {
+		wrote <- state.write(func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+
+	finished := make(chan bool, 1)
+	go func() { finished <- state.finish() }()
+	select {
+	case <-finished:
+		t.Fatal("finish returned while the write was in progress")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	require.NoError(t, <-wrote)
+	assert.True(t, <-finished, "finish reports the write that it waited for")
+
+	called := false
+	err := state.write(func() error { called = true; return nil })
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.False(t, called, "no write starts after finish")
+}
+
+func TestLockWriteStateFailedWriteIsNotRecorded(t *testing.T) {
+	var state lockWriteState
+	require.Error(t, state.write(func() error { return errors.New("disk full") }))
+	assert.False(t, state.finish())
+}
