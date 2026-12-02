@@ -178,27 +178,37 @@ func checkSigningFlags(key signingKeyFlag, noKey, skip, direct bool) (directSign
 // checkInstallArgv checks the dbc install arguments that go-arg loses: an
 // empty --signing-key=, which go-arg would fill with the next argument, and
 // --no-signing-key given twice or with a value such as =false, which would
-// quietly drop it. argv is the whole command line after the program name.
+// quietly drop it. argv is the whole command line after the program name,
+// which go-arg has already parsed without error, so it reads options as
+// go-arg does: any number of leading dashes, an optional =value, and nothing
+// after "--". Options that take a value without "=" consume the next
+// argument, which go-arg has checked is not an option.
 func checkInstallArgv(argv []string) error {
-	i := 0
-	for i < len(argv) && (argv[i] == "-q" || argv[i] == "--quiet") {
-		i++
-	}
-	if i == len(argv) || argv[i] != "install" {
-		return nil
-	}
 	noKey := 0
-	for i++; i < len(argv); i++ {
-		switch a := argv[i]; {
-		case a == "--":
+	for i := 0; i < len(argv); i++ {
+		a := argv[i]
+		if a == "--" {
 			return nil
-		case a == "--level" || a == "-l" || a == "--registry" || a == "--signing-key":
-			i++ // skip the option's value
-		case a == "--signing-key=":
-			return errors.New("--signing-key needs the name of a [signing_keys] definition of the user config")
-		case strings.HasPrefix(a, "--no-signing-key="):
-			return errors.New("--no-signing-key takes no value")
-		case a == "--no-signing-key":
+		}
+		if !strings.HasPrefix(a, "-") || strings.TrimLeft(a, "-") == "" {
+			continue // a positional argument or the subcommand
+		}
+		name, value, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		switch name {
+		case "level", "l", "registry":
+			if !hasValue {
+				i++
+			}
+		case "signing-key":
+			if !hasValue {
+				i++
+			} else if value == "" {
+				return errors.New("--signing-key needs the name of a [signing_keys] definition of the user config")
+			}
+		case "no-signing-key":
+			if hasValue {
+				return errors.New("--no-signing-key takes no value")
+			}
 			if noKey++; noKey > 1 {
 				return errors.New("--no-signing-key can be given only once")
 			}

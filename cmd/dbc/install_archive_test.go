@@ -408,7 +408,17 @@ func TestInstallArgvSigningFlags(t *testing.T) {
 		{[]string{"-q", "install", "--no-signing-key", "--no-signing-key", "drv.tar.gz"}, "only once"},
 		{[]string{"install", "--signing-key=false", "drv.tar.gz"}, ""},
 		{[]string{"install", "--no-signing-key", "drv.tar.gz"}, ""},
+		// go-arg accepts any number of dashes, and a global flag with a value.
+		{[]string{"--quiet=true", "install", "--no-signing-key=", "drv.tar.gz"}, "takes no value"},
+		{[]string{"install", "-no-signing-key=false", "drv.tar.gz"}, "takes no value"},
+		{[]string{"install", "---no-signing-key=false", "drv.tar.gz"}, "takes no value"},
+		{[]string{"install", "-no-signing-key", "--no-signing-key", "drv.tar.gz"}, "only once"},
+		{[]string{"install", "-signing-key=", "key", "drv.tar.gz"}, "needs the name"},
+		{[]string{"-q=true", "install", "-signing-key=", "key", "drv.tar.gz"}, "needs the name"},
+		{[]string{"install", "--level=user", "--no-signing-key=1", "drv.tar.gz"}, "takes no value"},
 		// A value of another option, or anything after --, is not an option.
+		{[]string{"install", "-registry", "--no-signing-key=x", "drv.tar.gz"}, ""},
+		{[]string{"install", "-l", "user", "--no-signing-key", "drv.tar.gz"}, ""},
 		{[]string{"install", "--registry", "--no-signing-key=x", "drv.tar.gz"}, ""},
 		{[]string{"install", "--no-signing-key", "--", "--no-signing-key=x"}, ""},
 	} {
