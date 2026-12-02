@@ -137,7 +137,10 @@ typedef int32_t dbc_target_kind;
 #define DBC_TARGET_DIRECTORY 3
 
 // dbc_install flags (bitwise OR; 0 for none). By default dbc_install verifies
-// the driver's signature with Columnar's key and removes it on failure.
+// the driver's signature with the signing key of the selected package's
+// registry (Columnar's key unless the registry configures another) before
+// the driver is installed, so a driver that fails it leaves any existing
+// install in place.
 typedef int32_t dbc_install_flags;
 // Skip signature verification, like the CLI's
 // --skip-package-signature-check. Only for drivers from a trusted private
