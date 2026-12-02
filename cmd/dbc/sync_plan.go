@@ -634,10 +634,10 @@ func (p *syncPlanner) signingOperation() *dbc.SigningOperation {
 }
 
 // trustedSigner returns how the packages of a driver locked with sig must be
-// verified. The policy of its bound source decides which key is
-// trusted; the lock only says which one was chosen. A pin that the
-// configuration no longer selects is an error, also with --skip-package-signature-check, and
-// never falls back to another key or registry.
+// verified. The policy of its bound source decides which key is trusted; the
+// lock only says which one was chosen. A pin that the configuration no longer
+// selects is an error, also with --skip-package-signature-check, and never
+// falls back to another key or registry.
 func (p *syncPlanner) trustedSigner(name string, old lockedDriver, source lockedSource, policy dbc.SigningPolicy, needsUpgrade bool) (packageSigner, error) {
 	signer, err := p.signerFor(name, policy)
 	if err != nil {
