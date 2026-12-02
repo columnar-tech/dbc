@@ -549,7 +549,7 @@ func downloadArchive(ctx context.Context, base baseModel, pd *plannedDriver, tar
 	}
 	f, err := download(pd.Package)
 	if err != nil && pd.http != nil {
-		return nil, fmt.Errorf("failed to download driver %s %s for %s from its HTTP source: %w", pd.Name, pd.Package.Version, targetTuple(target), err)
+		return nil, fmt.Errorf("failed to download driver %s %s for %s from its HTTP source: %w", pd.Name, pd.Package.Version, target.PlatformTuple(), err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to download driver: %w", redactRegistryError(err, base.getRegistries, pd.Package.Path))

@@ -171,11 +171,11 @@ func additionalRegistryArtifacts(drv dbc.Driver, v *semver.Version, required []l
 			}
 			if a.Hash != "" && a.Hash != old.Hash {
 				return nil, fmt.Errorf("cannot retain the locked artifact for %s at %s: the selected artifact for %s has a different hash (locked %s, selected %s)",
-					targetTuple(old.Target), location, targetTuple(a.Target), old.Hash, a.Hash)
+					old.Target.PlatformTuple(), location, a.Target.PlatformTuple(), old.Hash, a.Hash)
 			}
 			if a.Size != nil && old.Size != nil && *a.Size != *old.Size {
 				return nil, fmt.Errorf("cannot retain the locked artifact for %s at %s: the selected artifact for %s has a different size (locked %d, selected %d)",
-					targetTuple(old.Target), location, targetTuple(a.Target), *old.Size, *a.Size)
+					old.Target.PlatformTuple(), location, a.Target.PlatformTuple(), *old.Size, *a.Size)
 			}
 		}
 		artifacts = append(artifacts, old)

@@ -75,7 +75,7 @@ func (p *syncPlanner) httpTargets() ([]resolution.Target, error) {
 // gnu target, and nothing at installation checks the platform of an archive.
 func checkHTTPTarget(t resolution.Target) error {
 	if t.LibC == "musl" || t.Variant != "" {
-		return fmt.Errorf("HTTP sources do not support the target %s, because url templates cannot distinguish musl or architecture variants", targetTuple(t))
+		return fmt.Errorf("HTTP sources do not support the target %s, because url templates cannot distinguish musl or architecture variants", t.PlatformTuple())
 	}
 	return nil
 }
@@ -87,7 +87,7 @@ func checkHTTPTarget(t resolution.Target) error {
 func checkHTTPArtifacts(name string, src httpSource, d lockedDriver, v *semver.Version) error {
 	for _, a := range d.Artifacts {
 		if err := checkHTTPTarget(a.Target); err != nil {
-			return fmt.Errorf("driver %s: the lock file has an artifact for %s, but %w; %s", name, targetTuple(a.Target), err, relockDriverHint(name))
+			return fmt.Errorf("driver %s: the lock file has an artifact for %s, but %w; %s", name, a.Target.PlatformTuple(), err, relockDriverHint(name))
 		}
 		u, err := src.url.expand(v, a.Target)
 		if err != nil {
@@ -95,7 +95,7 @@ func checkHTTPArtifacts(name string, src httpSource, d lockedDriver, v *semver.V
 		}
 		if a.Location.Kind != resolution.ArtifactLocationURL || a.Location.Value != u.String() {
 			return fmt.Errorf("driver %s: the lock file has %s for %s, but the url of the driver list gives %s; %s",
-				name, a.Location.Value, targetTuple(a.Target), u, relockDriverHint(name))
+				name, a.Location.Value, a.Target.PlatformTuple(), u, relockDriverHint(name))
 		}
 	}
 	return nil
@@ -316,7 +316,7 @@ func fetchHTTPChecksums(ctx context.Context, base baseModel, planned []plannedDr
 					pd.Unmeasured = append(pd.Unmeasured, dbc.PkgInfo{
 						Driver:        pd.Package.Driver,
 						Version:       pd.Package.Version,
-						PlatformTuple: targetTuple(pending.target),
+						PlatformTuple: pending.target.PlatformTuple(),
 						Path:          pending.archive,
 					})
 				}
