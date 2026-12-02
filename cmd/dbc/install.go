@@ -92,39 +92,23 @@ func (c InstallCmd) GetModelCustom(baseModel baseModel) tea.Model {
 	s := spinner.New()
 	s.Spinner = spinner.MiniDot
 	driver := c.Driver
-	var archive *archiveURL
-	var inputErr error
-	isLocal := false
-	localPackagePath := ""
-	switch {
-	case looksLikeURL(c.Driver):
-		a, err := parseArchiveURL(c.Driver)
-		switch {
-		case err != nil:
-			inputErr = err
-		case c.Registry != "":
-			inputErr = errors.New("--registry cannot be used to install an archive from a URL")
-		case c.Pre:
-			inputErr = errors.New("--pre cannot be used to install an archive from a URL")
-		default:
-			archive = &a
-			driver = a.id
-		}
-	case isArchiveName(c.Driver):
-		isLocal = true
-		localPackagePath = c.Driver
+	// The input and the signature check are chosen once, here; an invalid
+	// one leaves the zero input, which fetches nothing.
+	input, inputErr := classifyInstallInput(c)
+	var check signatureCheck
+	if inputErr == nil {
+		check, inputErr = selectSignatureCheck(c.SigningKey, c.NoSigningKey, c.SkipPackageSignatureCheck || c.NoVerify, input)
 	}
-	signing, err := checkSigningFlags(c.SigningKey, c.NoSigningKey, c.SkipPackageSignatureCheck || c.NoVerify, isLocal || archive != nil)
-	if inputErr == nil && err != nil {
-		inputErr = err
-		archive = nil
+	if inputErr != nil {
+		input = installInput{}
+	} else if input.source == sourceURL {
+		driver = input.url.id
 	}
 	return progressiveInstallModel{
 		Driver:             driver,
-		archiveURL:         archive,
+		input:              input,
 		inputErr:           inputErr,
-		directSigning:      signing,
-		skipSignature:      c.SkipPackageSignatureCheck || c.NoVerify,
+		check:              check,
 		jsonOutput:         c.Json || c.JsonStreamProgress,
 		jsonStreamProgress: c.JsonStreamProgress,
 		Pre:                c.Pre,
@@ -134,8 +118,6 @@ func (c InstallCmd) GetModelCustom(baseModel baseModel) tea.Model {
 		spinner:            s,
 		cfg:                getConfig(c.Level),
 		baseModel:          baseModel,
-		isLocal:            isLocal,
-		localPackagePath:   localPackagePath,
 		p: NewFileProgress(
 			progress.WithDefaultBlend(),
 			progress.WithWidth(20),
@@ -147,7 +129,7 @@ func (c InstallCmd) GetModelCustom(baseModel baseModel) tea.Model {
 func (c InstallCmd) GetModel() tea.Model {
 	warnNoVerifyDeprecated(os.Stderr, c.NoVerify)
 	m := c.GetModelCustom(defaultBaseModel())
-	if a := m.(progressiveInstallModel).archiveURL; a != nil && a.url.Scheme == "http" {
+	if a := m.(progressiveInstallModel).input.url; a != nil && a.url.Scheme == "http" {
 		fmt.Fprintf(os.Stderr, "warning: %s uses plain HTTP, which does not encrypt the download; prefer an https URL\n", a)
 	}
 	return m
@@ -245,7 +227,6 @@ type progressiveInstallModel struct {
 
 	Driver             string
 	VersionInput       *semver.Version
-	skipSignature      bool
 	jsonOutput         bool
 	jsonStreamProgress bool
 	Pre                bool
@@ -265,15 +246,13 @@ type progressiveInstallModel struct {
 	spinner spinner.Model
 	p       FileProgressModel
 
-	width, height    int
-	isLocal          bool
-	localPackagePath string
-	// archiveURL is the URL of an archive to install directly, and inputErr
-	// why the argument is not a valid one.
-	archiveURL *archiveURL
-	inputErr   error
-	// directSigning is how an archive file or URL is verified.
-	directSigning directSigning
+	width, height int
+	// input is what the DRIVER argument names, and inputErr why the
+	// arguments are not valid ones.
+	input    installInput
+	inputErr error
+	// check is how the package signature is checked.
+	check signatureCheck
 
 	alreadyInstalledChecksum string
 	jsonOut                  io.Writer
@@ -284,8 +263,8 @@ type progressiveInstallModel struct {
 	// the resolution and the verification use the same certificate. It is
 	// a pointer since the model is copied.
 	signing *dbc.SigningOperation
-	// signer is how a package from a registry is verified, selected from
-	// the registry's configuration before the download.
+	// signer is the key that check resolves to before the package is
+	// fetched.
 	signer packageSigner
 	// signatureVerified is whether the installed package's signature was
 	// verified.
@@ -296,16 +275,11 @@ func (m progressiveInstallModel) Init() tea.Cmd {
 	if m.inputErr != nil {
 		return errCmd("%s", m.inputErr)
 	}
-	if m.archiveURL != nil {
+	switch m.input.source {
+	case sourceURL:
 		return tea.Batch(m.spinner.Tick, func() tea.Msg { return archiveURLDownloadMsg{} })
-	}
-	if isArchiveName(m.Driver) {
-		if m.registrySource != nil {
-			return errCmd("--registry cannot be used to install a local archive")
-		}
-		return tea.Batch(m.spinner.Tick, func() tea.Msg {
-			return localInstallMsg{}
-		})
+	case sourceLocal:
+		return tea.Batch(m.spinner.Tick, func() tea.Msg { return localInstallMsg{} })
 	}
 
 	return tea.Batch(m.spinner.Tick, func() tea.Msg {
@@ -384,11 +358,11 @@ func (m progressiveInstallModel) Preamble() string {
 	if m.jsonOutput || m.inputErr != nil {
 		return ""
 	}
-	if m.archiveURL != nil {
-		return "Installing from URL: " + m.archiveURL.String() + "\n\n"
-	}
-	if m.isLocal {
-		return "Installing from local package: " + m.localPackagePath + "\n\n"
+	switch m.input.source {
+	case sourceURL:
+		return "Installing from URL: " + m.input.url.String() + "\n\n"
+	case sourceLocal:
+		return "Installing from local package: " + m.input.localPath + "\n\n"
 	}
 	return ""
 }
@@ -602,7 +576,7 @@ func (m progressiveInstallModel) searchForDriver(index dbc.Index) (tea.Model, te
 // skipsVerification reports whether the package signature is not checked:
 // with --skip-package-signature-check, or for a registry declared unsigned.
 func (m progressiveInstallModel) skipsVerification() bool {
-	return m.skipSignature || m.signer.unsigned
+	return m.check.kind == checkSkipped || m.signer.unsigned
 }
 
 // registrySigner returns how a package from registry is verified, as its
@@ -647,7 +621,7 @@ func (m progressiveInstallModel) startDownloading() (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 
-	if !m.skipSignature {
+	if m.check.kind == checkWithRegistryKey {
 		// A key that cannot be loaded fails before the package is fetched,
 		// and never falls back to another key or to no verification.
 		signer, err := registrySigner(m.signing, m.DriverPackage.Driver.Registry)
@@ -669,20 +643,24 @@ func (m progressiveInstallModel) startDownloading() (tea.Model, tea.Cmd) {
 	}
 }
 
-// resolveDirectSigner selects how an archive file or URL is verified, as
-// --signing-key or --no-signing-key say, before anything is fetched. A named
-// key is looked up in the user config only, never in a project's dbc.toml,
-// and its key file is read now. Without either option, the Columnar key
-// verifies the archive.
+// resolveDirectSigner resolves the key that checks an archive file or URL,
+// before anything is fetched. A named key is looked up in the user config
+// only, never in a project's dbc.toml, and its key file is read now.
 func (m progressiveInstallModel) resolveDirectSigner() (progressiveInstallModel, error) {
-	switch {
-	case m.directSigning.unsigned:
+	switch m.check.kind {
+	case checkUnsigned:
 		m.signer = packageSigner{unsigned: true}
-	case m.directSigning.named:
+	case checkWithColumnarKey:
+		signer, err := policySigner(m.signing, dbc.SigningPolicy{})
+		if err != nil {
+			return m, err
+		}
+		m.signer = signer
+	case checkWithNamedKey:
 		if startupRegistryConfigErr != nil {
 			return m, startupRegistryConfigErr
 		}
-		name := m.directSigning.keyName
+		name := m.check.keyName
 		policy, err := globalRegistryConfig.SigningPolicy(name)
 		if err != nil {
 			return m, fmt.Errorf("--signing-key: %w", err)
@@ -696,12 +674,12 @@ func (m progressiveInstallModel) resolveDirectSigner() (progressiveInstallModel,
 	return m, nil
 }
 
-// downloadArchiveURL downloads the archive of m.archiveURL without registry
+// downloadArchiveURL downloads the archive of the input URL without registry
 // credentials, within the download size limit.
 func (m progressiveInstallModel) downloadArchiveURL() tea.Msg {
 	f, err := m.downloadHTTP(context.Background(), dbc.PkgInfo{
 		Driver: dbc.Driver{Title: m.Driver, Path: m.Driver},
-		Path:   m.archiveURL.url,
+		Path:   m.input.url.url,
 	})
 	if err != nil {
 		return err
@@ -711,10 +689,10 @@ func (m progressiveInstallModel) downloadArchiveURL() tea.Msg {
 
 func (m progressiveInstallModel) startInstalling(archive fetchedArchive) (tea.Model, tea.Cmd) {
 	m.state = stInstalling
-	if m.isLocal {
+	if m.input.source == sourceLocal {
 		// drivername_platform_arch_version.tar.gz names drivername; another
 		// name is the ID as it is.
-		m.Driver, _ = archiveDriverID(filepath.Base(m.Driver))
+		m.Driver, _ = archiveDriverID(filepath.Base(m.input.localPath))
 	}
 
 	program := prog
@@ -726,8 +704,9 @@ func (m progressiveInstallModel) startInstalling(archive fetchedArchive) (tea.Mo
 	case m.signer.key != nil:
 		verifier = m.signer.key.VerifyPackage
 	default:
-		// An archive file or URL has no registry: without --signing-key,
-		// it is checked against the Columnar key.
+		// Every check that does not skip resolves a key before the package
+		// is fetched; should one not have, the Columnar key checks it rather
+		// than nothing.
 		verifier = dbc.VerifyPackageSignature
 	}
 	return m, func() tea.Msg {
@@ -799,12 +778,8 @@ func (m progressiveInstallModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if err != nil {
 			return m, func() tea.Msg { return err }
 		}
-		m.isLocal = true
-		if m.localPackagePath == "" {
-			m.localPackagePath = m.Driver
-		}
 		return m, func() tea.Msg {
-			localDrv, err := os.Open(m.Driver)
+			localDrv, err := os.Open(m.input.localPath)
 			if err != nil {
 				return err
 			}
@@ -884,10 +859,10 @@ func (m progressiveInstallModel) View() tea.View {
 
 	var b strings.Builder
 	for s := range stDone {
-		if (m.isLocal || m.archiveURL != nil) && s == stSearching {
+		if m.input.direct() && s == stSearching {
 			continue
 		}
-		if m.isLocal && s == stDownloading {
+		if m.input.source == sourceLocal && s == stDownloading {
 			continue
 		}
 

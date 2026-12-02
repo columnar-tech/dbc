@@ -366,9 +366,9 @@ func (suite *SubcommandTestSuite) TestInstallSigningFlagsRejectedBeforeFetching(
 	}{
 		{InstallCmd{Driver: "test-driver-1", NoSigningKey: true}, "apply only to an archive file or URL"},
 		{InstallCmd{Driver: "test-driver-1", SigningKey: signingKeyFlag{name: "acme", set: true}}, "apply only to an archive file or URL"},
-		{InstallCmd{Driver: "drv.tar.gz", NoSigningKey: true, SkipPackageSignatureCheck: true}, "use at most one of"},
-		{InstallCmd{Driver: "drv.tar.gz", NoSigningKey: true, NoVerify: true}, "use at most one of"},
-		{InstallCmd{Driver: "drv.tar.gz", NoSigningKey: true, SigningKey: signingKeyFlag{name: "acme", set: true}}, "use at most one of"},
+		{InstallCmd{Driver: "drv.tar.gz", NoSigningKey: true, SkipPackageSignatureCheck: true}, "only one of"},
+		{InstallCmd{Driver: "drv.tar.gz", NoSigningKey: true, NoVerify: true}, "only one of"},
+		{InstallCmd{Driver: "drv.tar.gz", NoSigningKey: true, SigningKey: signingKeyFlag{name: "acme", set: true}}, "only one of"},
 		{InstallCmd{Driver: "drv.tar.gz", SigningKey: signingKeyFlag{name: "a", set: true, repeated: true}}, "only once"},
 		{InstallCmd{Driver: "drv.tar.gz", SigningKey: signingKeyFlag{set: true}}, "needs the name"},
 	} {
@@ -397,43 +397,6 @@ func TestSigningKeyFlagParsing(t *testing.T) {
 	assert.False(t, c.SigningKey.set)
 }
 
-func TestInstallArgvSigningFlags(t *testing.T) {
-	for _, tc := range []struct {
-		argv []string
-		err  string
-	}{
-		{[]string{"install", "--signing-key=", "key", "drv.tar.gz"}, "needs the name"},
-		{[]string{"install", "--no-signing-key=false", "drv.tar.gz"}, "takes no value"},
-		{[]string{"install", "--no-signing-key=true", "drv.tar.gz"}, "takes no value"},
-		{[]string{"-q", "install", "--no-signing-key", "--no-signing-key", "drv.tar.gz"}, "only once"},
-		{[]string{"install", "--signing-key=false", "drv.tar.gz"}, ""},
-		{[]string{"install", "--no-signing-key", "drv.tar.gz"}, ""},
-		// go-arg accepts any number of dashes, and a global flag with a value.
-		{[]string{"--quiet=true", "install", "--no-signing-key=", "drv.tar.gz"}, "takes no value"},
-		{[]string{"install", "-no-signing-key=false", "drv.tar.gz"}, "takes no value"},
-		{[]string{"install", "---no-signing-key=false", "drv.tar.gz"}, "takes no value"},
-		{[]string{"install", "-no-signing-key", "--no-signing-key", "drv.tar.gz"}, "only once"},
-		{[]string{"install", "-signing-key=", "key", "drv.tar.gz"}, "needs the name"},
-		{[]string{"-q=true", "install", "-signing-key=", "key", "drv.tar.gz"}, "needs the name"},
-		{[]string{"install", "--level=user", "--no-signing-key=1", "drv.tar.gz"}, "takes no value"},
-		// A value of another option, or anything after --, is not an option.
-		{[]string{"install", "-registry", "--no-signing-key=x", "drv.tar.gz"}, ""},
-		{[]string{"install", "-l", "user", "--no-signing-key", "drv.tar.gz"}, ""},
-		{[]string{"install", "--registry", "--no-signing-key=x", "drv.tar.gz"}, ""},
-		{[]string{"install", "--no-signing-key", "--", "--no-signing-key=x"}, ""},
-	} {
-		res := runStartup("", tc.argv)
-		if tc.err == "" {
-			if res.kind == startupParseError {
-				assert.NotContains(t, res.parseErr.Error(), "signing-key", tc.argv)
-			}
-			continue
-		}
-		require.Equal(t, startupParseError, res.kind, tc.argv)
-		assert.ErrorContains(t, res.parseErr, tc.err, tc.argv)
-	}
-}
-
 func (suite *SubcommandTestSuite) TestInstallArchiveURLUnreadableKeyFileBeforeFetching() {
 	srv, requests := archiveFileServer(suite)
 	base := testBaseModel()
@@ -451,4 +414,88 @@ func (suite *SubcommandTestSuite) TestInstallArchiveURLUnreadableKeyFileBeforeFe
 	out := suite.runCmdErr(InstallCmd{Driver: u, Level: suite.configLevel, SigningKey: signingKeyFlag{name: "acme", set: true}}.GetModelCustom(base))
 	suite.Contains(out, `could not load signing key "acme"`)
 	suite.Zero(requests.Load())
+}
+
+func TestClassifyInstallInput(t *testing.T) {
+	file := "https://example.com/d_" + config.PlatformTuple() + "_v1.tar.gz"
+	for _, tc := range []struct {
+		cmd    InstallCmd
+		source installSource
+		err    string
+	}{
+		{cmd: InstallCmd{Driver: "mysql"}, source: sourceRegistry},
+		{cmd: InstallCmd{Driver: "mysql", Registry: "private", Pre: true}, source: sourceRegistry},
+		{cmd: InstallCmd{Driver: "drv.tar.gz"}, source: sourceLocal},
+		// --pre has always been ignored for a local archive.
+		{cmd: InstallCmd{Driver: "drv.tar.gz", Pre: true}, source: sourceLocal},
+		{cmd: InstallCmd{Driver: "drv.tar.gz", Registry: "private"}, err: "--registry cannot be used to install a local archive"},
+		{cmd: InstallCmd{Driver: file}, source: sourceURL},
+		{cmd: InstallCmd{Driver: file, Registry: "private"}, err: "--registry cannot be used to install an archive from a URL"},
+		{cmd: InstallCmd{Driver: file, Pre: true}, err: "--pre cannot be used to install an archive from a URL"},
+	} {
+		in, err := classifyInstallInput(tc.cmd)
+		if tc.err != "" {
+			assert.ErrorContains(t, err, tc.err, tc.cmd)
+			continue
+		}
+		require.NoError(t, err, tc.cmd)
+		assert.Equal(t, tc.source, in.source, tc.cmd)
+	}
+}
+
+func TestSelectSignatureCheck(t *testing.T) {
+	registry := installInput{source: sourceRegistry}
+	local := installInput{source: sourceLocal, localPath: "drv.tar.gz"}
+	key := signingKeyFlag{name: "acme", set: true}
+	for _, tc := range []struct {
+		name  string
+		key   signingKeyFlag
+		noKey bool
+		skip  bool
+		in    installInput
+		want  signatureCheck
+		err   string
+	}{
+		{name: "registry", in: registry, want: signatureCheck{kind: checkWithRegistryKey}},
+		{name: "registry_skip", skip: true, in: registry, want: signatureCheck{kind: checkSkipped}},
+		{name: "local_default", in: local, want: signatureCheck{kind: checkWithColumnarKey}},
+		{name: "local_named", key: key, in: local, want: signatureCheck{kind: checkWithNamedKey, keyName: "acme"}},
+		{name: "local_unsigned", noKey: true, in: local, want: signatureCheck{kind: checkUnsigned}},
+		{name: "local_skip", skip: true, in: local, want: signatureCheck{kind: checkSkipped}},
+		{name: "key_and_no_key", key: key, noKey: true, in: local, err: "only one of"},
+		{name: "key_and_skip", key: key, skip: true, in: local, err: "only one of"},
+		{name: "no_key_and_skip", noKey: true, skip: true, in: local, err: "only one of"},
+		{name: "registry_key", key: key, in: registry, err: "apply only to an archive file or URL"},
+		{name: "registry_no_key", noKey: true, in: registry, err: "apply only to an archive file or URL"},
+		{name: "repeated", key: signingKeyFlag{name: "b", set: true, repeated: true}, in: local, err: "only once"},
+		{name: "empty", key: signingKeyFlag{set: true}, in: local, err: "needs the name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := selectSignatureCheck(tc.key, tc.noKey, tc.skip, tc.in)
+			if tc.err != "" {
+				assert.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// TestSigningFlagsFollowGoArg records that the signing options mean what
+// go-arg makes of them, as every other option does: an empty value of a
+// flag is true, and an empty --signing-key= takes the next argument.
+func TestSigningFlagsFollowGoArg(t *testing.T) {
+	parse := func(argv ...string) *InstallCmd {
+		args := &cmds{}
+		p, err := newParser(args)
+		require.NoError(t, err)
+		require.NoError(t, p.Parse(argv))
+		return args.Install
+	}
+	assert.True(t, parse("install", "--no-signing-key=", "drv.tar.gz").NoSigningKey)
+	assert.False(t, parse("install", "--no-signing-key=false", "drv.tar.gz").NoSigningKey)
+	assert.False(t, parse("install", "--no-signing-key", "--no-signing-key=false", "drv.tar.gz").NoSigningKey, "the last one wins")
+	c := parse("install", "--signing-key=", "acme", "drv.tar.gz")
+	assert.Equal(t, signingKeyFlag{name: "acme", set: true}, c.SigningKey)
 }

@@ -125,7 +125,7 @@ $ dbc install [OPTIONS] <DRIVER>
 
 `--no-signing-key` {{ since_version('v0.4.0') }}
 
-:   Treat a local or URL archive as unsigned. Use at most one of `--signing-key`, `--no-signing-key`, and `--skip-package-signature-check`.
+:   Treat a local or URL archive as unsigned. Only one of `--signing-key`, `--no-signing-key`, and `--skip-package-signature-check` can be used.
 
 `--pre` {{ since_version('v0.2.0') }}
 

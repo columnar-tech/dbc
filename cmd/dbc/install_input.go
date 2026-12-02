@@ -130,9 +130,60 @@ func validArchiveFileName(name string) bool {
 	return true
 }
 
+// installSource is where dbc install takes a package from.
+type installSource int
+
+const (
+	// sourceRegistry searches the registries for the driver.
+	sourceRegistry installSource = iota
+	// sourceLocal installs an archive file.
+	sourceLocal
+	// sourceURL downloads an archive from an http or https URL.
+	sourceURL
+)
+
+// installInput is what the DRIVER argument of dbc install names.
+type installInput struct {
+	source installSource
+	// localPath is the archive file of sourceLocal.
+	localPath string
+	// url is the archive URL of sourceURL.
+	url *archiveURL
+}
+
+// direct reports whether the input is an archive rather than a driver to
+// search the registries for.
+func (in installInput) direct() bool { return in.source != sourceRegistry }
+
+// classifyInstallInput tells what the DRIVER argument of c names, and checks
+// the options that do not apply to it.
+func classifyInstallInput(c InstallCmd) (installInput, error) {
+	switch {
+	case looksLikeURL(c.Driver):
+		a, err := parseArchiveURL(c.Driver)
+		switch {
+		case err != nil:
+			return installInput{}, err
+		case c.Registry != "":
+			return installInput{}, errors.New("--registry cannot be used to install an archive from a URL")
+		case c.Pre:
+			return installInput{}, errors.New("--pre cannot be used to install an archive from a URL")
+		}
+		return installInput{source: sourceURL, url: &a}, nil
+	case isArchiveName(c.Driver):
+		// --pre has always been ignored for a local archive.
+		if c.Registry != "" {
+			return installInput{}, errors.New("--registry cannot be used to install a local archive")
+		}
+		return installInput{source: sourceLocal, localPath: c.Driver}, nil
+	}
+	return installInput{source: sourceRegistry}, nil
+}
+
 // signingKeyFlag is the value of --signing-key. It records whether the flag
-// was given at all, and whether more than once, which is an error rather
-// than the last value winning.
+// was given, and whether more than once, which is an error rather than the
+// last value winning. Like every option, it has the meaning go-arg gives it:
+// an empty --signing-key= takes the next argument as its value.
 type signingKeyFlag struct {
 	name     string
 	set      bool
@@ -147,72 +198,56 @@ func (f *signingKeyFlag) UnmarshalText(b []byte) error {
 	return nil
 }
 
-// directSigning is how dbc install verifies an archive that is given as a
-// file or URL: --signing-key, --no-signing-key or, without either, the
-// Columnar key.
-type directSigning struct {
-	keyName  string
-	named    bool
-	unsigned bool
+// signatureCheckKind is how dbc install checks the package signature.
+type signatureCheckKind int
+
+const (
+	// checkWithRegistryKey uses the key that the package's registry
+	// configures.
+	checkWithRegistryKey signatureCheckKind = iota
+	// checkWithColumnarKey uses the built-in Columnar key, the default for an
+	// archive file or URL.
+	checkWithColumnarKey
+	// checkWithNamedKey uses a [signing_keys] definition of the user config,
+	// given with --signing-key.
+	checkWithNamedKey
+	// checkUnsigned treats an archive file or URL as unsigned, with
+	// --no-signing-key.
+	checkUnsigned
+	// checkSkipped skips the check, with --skip-package-signature-check.
+	checkSkipped
+)
+
+// signatureCheck is how dbc install checks the package signature, chosen
+// once from the options.
+type signatureCheck struct {
+	kind signatureCheckKind
+	// keyName is the --signing-key name of checkWithNamedKey.
+	keyName string
 }
 
-// checkSigningFlags checks the signing options of an install whose argument
-// is an archive file or URL when direct is true, and returns how its archive
-// is verified. Every error comes before anything is fetched.
-func checkSigningFlags(key signingKeyFlag, noKey, skip, direct bool) (directSigning, error) {
+// selectSignatureCheck chooses how the package of in is checked from the
+// options, which go-arg has parsed: --signing-key, --no-signing-key or skip,
+// the effective --skip-package-signature-check or --no-verify. At most one
+// can be in effect, and the key options apply only to an archive file or URL.
+func selectSignatureCheck(key signingKeyFlag, noKey, skip bool, in installInput) (signatureCheck, error) {
 	switch {
 	case key.repeated:
-		return directSigning{}, errors.New("--signing-key can be given only once")
+		return signatureCheck{}, errors.New("--signing-key can be given only once")
 	case key.set && key.name == "":
-		return directSigning{}, errors.New("--signing-key needs the name of a [signing_keys] definition of the user config")
-	case key.set && noKey:
-		return directSigning{}, errors.New("use at most one of --signing-key, --no-signing-key and --skip-package-signature-check")
-	case (key.set || noKey) && skip:
-		return directSigning{}, errors.New("use at most one of --signing-key, --no-signing-key and --skip-package-signature-check")
-	case (key.set || noKey) && !direct:
-		return directSigning{}, errors.New("--signing-key and --no-signing-key apply only to an archive file or URL; a registry install uses the registry's signing key")
+		return signatureCheck{}, errors.New("--signing-key needs the name of a [signing_keys] definition of the user config")
+	case key.set && noKey, (key.set || noKey) && skip:
+		return signatureCheck{}, errors.New("only one of --signing-key, --no-signing-key and --skip-package-signature-check can be used")
+	case (key.set || noKey) && !in.direct():
+		return signatureCheck{}, errors.New("--signing-key and --no-signing-key apply only to an archive file or URL; a registry install uses the registry's signing key")
+	case skip:
+		return signatureCheck{kind: checkSkipped}, nil
+	case !in.direct():
+		return signatureCheck{kind: checkWithRegistryKey}, nil
+	case key.set:
+		return signatureCheck{kind: checkWithNamedKey, keyName: key.name}, nil
+	case noKey:
+		return signatureCheck{kind: checkUnsigned}, nil
 	}
-	return directSigning{keyName: key.name, named: key.set, unsigned: noKey}, nil
-}
-
-// checkInstallArgv checks the dbc install arguments that go-arg loses: an
-// empty --signing-key=, which go-arg would fill with the next argument, and
-// --no-signing-key given twice or with a value such as =false, which would
-// quietly drop it. argv is the whole command line after the program name,
-// which go-arg has already parsed without error, so it reads options as
-// go-arg does: any number of leading dashes, an optional =value, and nothing
-// after "--". Options that take a value without "=" consume the next
-// argument, which go-arg has checked is not an option.
-func checkInstallArgv(argv []string) error {
-	noKey := 0
-	for i := 0; i < len(argv); i++ {
-		a := argv[i]
-		if a == "--" {
-			return nil
-		}
-		if !strings.HasPrefix(a, "-") || strings.TrimLeft(a, "-") == "" {
-			continue // a positional argument or the subcommand
-		}
-		name, value, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
-		switch name {
-		case "level", "l", "registry":
-			if !hasValue {
-				i++
-			}
-		case "signing-key":
-			if !hasValue {
-				i++
-			} else if value == "" {
-				return errors.New("--signing-key needs the name of a [signing_keys] definition of the user config")
-			}
-		case "no-signing-key":
-			if hasValue {
-				return errors.New("--no-signing-key takes no value")
-			}
-			if noKey++; noKey > 1 {
-				return errors.New("--no-signing-key can be given only once")
-			}
-		}
-	}
-	return nil
+	return signatureCheck{kind: checkWithColumnarKey}, nil
 }

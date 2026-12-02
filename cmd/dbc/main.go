@@ -517,11 +517,6 @@ func runStartup(configDir string, argv []string) startupResult {
 	if p.Subcommand() == nil {
 		return startupResult{kind: startupNoSubcommand, parser: p, args: args}
 	}
-	if _, ok := p.Subcommand().(*InstallCmd); ok {
-		if err := checkInstallArgv(argv); err != nil {
-			return startupResult{kind: startupParseError, parser: p, args: args, parseErr: err}
-		}
-	}
 
 	switch sub := p.Subcommand().(type) {
 	case *AuthCmd, *LicenseCmd, *completions.Cmd:
