@@ -115,9 +115,9 @@ $ dbc install [OPTIONS] <DRIVER>
 
 :   The configuration level to install the driver to (`user`, or `system`). See [Config Level](config_level.md).
 
-`--no-verify`
+`--skip-package-signature-check` {{ since_version('v0.4.0') }}
 
-:   Allow installation of drivers without a signature file
+:   Skip package signature verification for this run. dbc still checks the archive against any hash published by the registry. The deprecated alias `--no-verify` still works.
 
 `--pre` {{ since_version('v0.2.0') }}
 
@@ -293,9 +293,9 @@ dbc sync --file dbc.toml
 
 :   The configuration level to install drivers to (`user`, or `system`). See [Config Level](config_level.md).
 
-`--no-verify`
+`--skip-package-signature-check` {{ since_version('v0.4.0') }}
 
-:   Allow installation of drivers without a signature file
+:   Skip package signature verification for this run. Archive hash and locked signer checks still apply. The deprecated alias `--no-verify` still works.
 
 `--locked` {{ since_version('v0.4.0') }}
 

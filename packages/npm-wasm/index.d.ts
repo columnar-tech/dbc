@@ -167,7 +167,7 @@ export interface Dbc {
    *
    * `install` verifies the driver's signature with Columnar's key; a driver
    * that fails verification is removed and the call rejects. `allowUnsigned`
-   * skips verification (like the CLI's `--no-verify`); use it only for
+   * skips verification (like the CLI's `--skip-package-signature-check`); use it only for
    * drivers from a trusted private registry.
    *
    * NOTE: `install`/`listInstalled` resolve the package via the **process-global**

@@ -116,7 +116,7 @@ func (suite *SubcommandTestSuite) TestSyncProjectLockWaitsForInstallWorkerAfterQ
 			suite.Require().NoError(os.MkdirAll(projectDir, 0o755))
 			listPath := filepath.Join(projectDir, "dbc.toml")
 			suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\n"), 0o644))
-			model := SyncCmd{Path: listPath, Level: suite.configLevel, NoVerify: true}.newModel(testBaseModel())
+			model := SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: true}.newModel(testBaseModel())
 			suite.T().Cleanup(model.cancel)
 			items, err := model.prepare()
 			suite.Require().NoError(err)

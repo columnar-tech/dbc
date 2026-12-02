@@ -183,7 +183,7 @@ pub struct InstallOptions {
 }
 
 impl InstallOptions {
-    /// Skip signature verification, like the CLI's `--no-verify`. Only for
+    /// Skip signature verification, like the CLI's `--skip-package-signature-check`. Only for
     /// drivers from a trusted private registry.
     pub fn allow_unsigned(mut self, allow: bool) -> Self {
         self.allow_unsigned = allow;

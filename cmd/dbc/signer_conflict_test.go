@@ -225,7 +225,7 @@ func (suite *SubcommandTestSuite) TestInstallNoVerifyStillChecksEveryListingSign
 	registries := newTwoRegistries()
 	registries.first.Signing = dbc.Unsigned()
 	out := suite.runCmdErr(InstallCmd{
-		Driver: "test-driver-1=1.1.0", Level: suite.configLevel, NoVerify: true,
+		Driver: "test-driver-1=1.1.0", Level: suite.configLevel, SkipPackageSignatureCheck: true,
 	}.GetModelCustom(registries.base()))
 	suite.Contains(out, "different signers")
 	suite.Contains(out, registryHint)

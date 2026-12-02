@@ -181,7 +181,7 @@ func Resolve(ctx context.Context, c *dbc.Client, name, platform string) (Resolve
 
 // InstallOptions adjusts Install. The zero value verifies signatures.
 type InstallOptions struct {
-	// AllowUnsigned skips signature verification, like the CLI's --no-verify.
+	// AllowUnsigned skips signature verification, like the CLI's --skip-package-signature-check.
 	AllowUnsigned bool `json:"allowUnsigned"`
 }
 

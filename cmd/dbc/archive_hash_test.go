@@ -100,14 +100,14 @@ func (suite *SubcommandTestSuite) TestInstallRegistryHashMismatchJSON() {
 }
 
 func (suite *SubcommandTestSuite) TestInstallRegistryHashMismatchWithNoVerify() {
-	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, NoVerify: true}.
+	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, SkipPackageSignatureCheck: true}.
 		GetModelCustom(hashedBaseModel(testArchiveSHA256(suite, "test-driver-1.1.tar.gz")))
 	suite.Contains(suite.runCmdErr(m), "archive SHA-256 mismatch")
 	suite.driverIsNotInstalled("test-driver-1")
 }
 
 func (suite *SubcommandTestSuite) TestInstallAlreadyInstalledSkipsHashCheck() {
-	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, NoVerify: true}.
+	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, SkipPackageSignatureCheck: true}.
 		GetModelCustom(hashedBaseModel(testArchiveSHA256(suite, "test-driver-1.tar.gz"))))
 	old := suite.getInstalledDriver("test-driver-1")
 
@@ -183,7 +183,7 @@ func (suite *SubcommandTestSuite) TestInstallReceiptEvidence() {
 }
 
 func (suite *SubcommandTestSuite) TestInstallNoVerifyReceiptEvidence() {
-	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, NoVerify: true}.
+	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, SkipPackageSignatureCheck: true}.
 		GetModelCustom(hashedBaseModel(testArchiveSHA256(suite, "test-driver-1.tar.gz"))))
 	suite.assertReceipt("test-driver-1", "test-driver-1.tar.gz", false)
 }
@@ -191,7 +191,7 @@ func (suite *SubcommandTestSuite) TestInstallNoVerifyReceiptEvidence() {
 func (suite *SubcommandTestSuite) syncReceiptEvidence(noVerify, verified bool) {
 	listPath := filepath.Join(suite.tempdir, "dbc.toml")
 	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\n"), 0o644))
-	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, NoVerify: noVerify}.
+	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: noVerify}.
 		GetModelCustom(hashedBaseModel(testArchiveSHA256(suite, "test-driver-1.tar.gz"))))
 	suite.assertReceipt("test-driver-1", "test-driver-1.tar.gz", verified)
 }

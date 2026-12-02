@@ -34,7 +34,7 @@ assert_eq!(list_installed(&dir)?.len(), 1);
 and cleans up a driver that fails verification. For drivers from a trusted
 private registry,
 `install_with(name, &location, &InstallOptions::default().allow_unsigned(true))`
-skips that, like the CLI's `--no-verify`. `InstallLocation::User` and
+skips that, like the CLI's `--skip-package-signature-check`. `InstallLocation::User` and
 `InstallLocation::System` match `dbc install -l user|system`; the system level
 usually needs elevated privileges. dbc reads `ADBC_DRIVER_PATH`,
 `VIRTUAL_ENV`, and `CONDA_PREFIX` at each call, so changes made with

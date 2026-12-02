@@ -151,8 +151,9 @@ folder of your user configuration directory, for example
 
 {{ since_version('v0.4.0') }}
 
-Unless you pass `--no-verify`, dbc checks the signature of the drivers it
-installs from a registry (except for registries declared unsigned, see below).
+Unless you pass `--skip-package-signature-check`, dbc checks the signature of
+the drivers it installs from a registry (except for registries declared
+unsigned, see below).
 Drivers from the default registries are signed by Columnar, whose public key is
 built into dbc. If you add a registry whose drivers are signed with another
 OpenPGP key, name that key with `signing_key`, in your user `config.toml` or in
@@ -225,8 +226,8 @@ public_key_file = "keys/example.asc"
 `dbc lock` records in `dbc.lock` which key each driver must be signed with, or
 that its registry is unsigned. If you later point a registry at a different key
 or make it unsigned, `dbc lock` and `dbc sync` fail before downloading any
-archives, even with `dbc sync --no-verify`. If the change is intended, follow
-the command in the error. Use `dbc lock --upgrade-driver NAME --allow-signer-change NAME`
+archives; `--skip-package-signature-check` does not bypass this check. If the
+change is intended, follow the command in the error. Use `dbc lock --upgrade-driver NAME --allow-signer-change NAME`
 for a driver whose lock entry would otherwise be reused. If the driver is
 already being resolved again, use `dbc lock --allow-signer-change NAME`. See
 [Lockfile](../guides/driver_list.md#lockfile) for details.

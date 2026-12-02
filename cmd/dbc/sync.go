@@ -42,12 +42,15 @@ import (
 type SyncCmd struct {
 	Path               string             `arg:"-p" placeholder:"FILE" default:"./dbc.toml" help:"Driver list to sync from"`
 	Level              config.ConfigLevel `arg:"-l" help:"Config level to install to (user, system)"`
-	NoVerify           bool               `arg:"--no-verify" help:"Allow installation of drivers without a signature file"`
 	Locked             bool               `arg:"--locked" help:"Install exactly what the lock file records, without updating it; fail if it does not match the driver list"`
 	Upgrade            bool               `arg:"--upgrade" help:"Resolve all drivers without preferring their locked versions"`
 	UpgradeDriver      lockDriverNames    `arg:"--upgrade-driver" placeholder:"NAME" help:"Resolve this driver without preferring its locked version (repeatable)"`
 	Json               bool               `arg:"--json" help:"Print output as JSON instead of plaintext"`
 	JsonStreamProgress bool               `arg:"--json-stream-progress" help:"Stream progress events as JSON lines (implies --json)"`
+
+	SkipPackageSignatureCheck bool `arg:"--skip-package-signature-check" help:"Skip package signature verification. Archive hash and locked signer checks still apply"`
+	// NoVerify is the deprecated former name of --skip-package-signature-check.
+	NoVerify bool `arg:"--no-verify,hidden"`
 }
 
 func (c SyncCmd) newModel(base baseModel) syncModel {
@@ -60,7 +63,7 @@ func (c SyncCmd) newModel(base baseModel) syncModel {
 		baseModel:          base,
 		Path:               c.Path,
 		cfg:                getConfig(c.Level),
-		NoVerify:           c.NoVerify,
+		skipSignature:      c.SkipPackageSignatureCheck || c.NoVerify,
 		Locked:             c.Locked,
 		update:             lockUpdate{all: c.Upgrade, drivers: c.UpgradeDriver},
 		jsonOutput:         c.Json || c.JsonStreamProgress,
@@ -77,6 +80,7 @@ func (c SyncCmd) GetModelCustom(baseModel baseModel) tea.Model {
 }
 
 func (c SyncCmd) GetModel() tea.Model {
+	warnNoVerifyDeprecated(os.Stderr, c.NoVerify)
 	return c.newModel(defaultBaseModel())
 }
 
@@ -123,8 +127,8 @@ type syncModel struct {
 	baseModel
 
 	// path to driver list
-	Path     string
-	NoVerify bool
+	Path          string
+	skipSignature bool
 	// Locked installs from the lock file without fetching an index or
 	// writing the lock file; see driverListResolution.locked.
 	Locked bool
@@ -515,7 +519,7 @@ func (s syncModel) fetch(pd *plannedDriver) (syncItem, error) {
 	// only when a download is needed.
 	if want := pd.Package.ArchiveSHA256; want != "" {
 		// A failed check only means the package is installed again.
-		verify := signatureVerifier(pd.Signer, s.NoVerify)
+		verify := signatureVerifier(pd.Signer, s.skipSignature)
 		info, ok, err := config.CheckInstalledPackage(s.ctx, s.cfg, pd.Name, config.InstalledPackageExpectation{
 			Version:           pd.Package.Version,
 			ArchiveSHA256:     want,
@@ -596,11 +600,18 @@ func measureDeclared(ctx context.Context, base baseModel, pd *plannedDriver) err
 	return nil
 }
 
+// warnNoVerifyDeprecated warns when the deprecated --no-verify was given.
+func warnNoVerifyDeprecated(w io.Writer, given bool) {
+	if given {
+		fmt.Fprintln(w, "warning: --no-verify is deprecated; use --skip-package-signature-check instead")
+	}
+}
+
 // signatureVerifier returns the verifier of the package signature with the
-// signer's key, or nil when noVerify is set or the registry is declared
+// signer's key, or nil when skip is set or the registry is declared
 // unsigned. Its failures are marked with signatureVerificationError.
-func signatureVerifier(signer packageSigner, noVerify bool) config.PackageVerifier {
-	if noVerify || signer.unsigned {
+func signatureVerifier(signer packageSigner, skip bool) config.PackageVerifier {
+	if skip || signer.unsigned {
 		return nil
 	}
 	key := signer.key
@@ -733,7 +744,7 @@ func (s syncModel) installDriver(cfg config.Config, item syncItem) tea.Cmd {
 					return nil
 				}
 			}
-			options.SignatureVerifier = signatureVerifier(item.Signer, s.NoVerify)
+			options.SignatureVerifier = signatureVerifier(item.Signer, s.skipSignature)
 			signatureVerified := options.SignatureVerifier != nil
 			manifest, err := s.installPackage(s.ctx, cfg, item.Name, item.File, options)
 			// Remove the archive before reporting: the program may exit as soon

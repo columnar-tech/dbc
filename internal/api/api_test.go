@@ -260,7 +260,7 @@ func TestInstallListUninstall(t *testing.T) {
 	assert.Empty(t, listed)
 }
 
-// The bindings expose AllowUnsigned as their --no-verify. Without it an
+// The bindings expose AllowUnsigned to skip package signature verification. Without it an
 // unsigned driver must be refused and leave nothing behind; with it, the
 // same driver installs.
 func TestInstallAllowUnsigned(t *testing.T) {
