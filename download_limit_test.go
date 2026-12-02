@@ -35,6 +35,13 @@ import (
 func archiveServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/short/9.tar.gz" {
+			// Declares more than the limit but sends less, so only a check
+			// of the declared length reports the archive as too large.
+			w.Header().Set("Content-Length", "9")
+			_, _ = io.WriteString(w, strings.Repeat("x", 8))
+			return
+		}
 		p, chunked := strings.CutPrefix(r.URL.Path, "/chunked")
 		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(p, "/"), ".tar.gz"))
 		if err != nil {
@@ -90,6 +97,7 @@ func TestDownloadPackageLimit(t *testing.T) {
 				{name: "at_limit", path: "/8.tar.gz"},
 				{name: "at_limit_chunked", path: "/chunked/8.tar.gz"},
 				{name: "declared_over_limit", path: "/9.tar.gz", tooBig: true},
+				{name: "declared_over_limit_before_reading", path: "/short/9.tar.gz", tooBig: true},
 				{name: "chunked_over_limit", path: "/chunked/9.tar.gz", tooBig: true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {

@@ -44,11 +44,14 @@ func downloadHTTPPkgLimited(ctx context.Context, p dbc.PkgInfo, limit int64) (*o
 	if p.Path == nil {
 		return nil, fmt.Errorf("cannot download package for %s: no url set", p.Driver.Title)
 	}
-	body, err := client.OpenAnonymous(ctx, p.Path)
+	body, length, err := client.OpenAnonymous(ctx, p.Path)
 	if err != nil {
 		return nil, err
 	}
 	defer body.Close()
+	if err := download.CheckLength(length, limit); err != nil {
+		return nil, fmt.Errorf("failed to download driver: %w", err)
+	}
 	dir, err := os.MkdirTemp("", "adbc-drivers-*")
 	if err != nil {
 		return nil, err
@@ -82,7 +85,8 @@ func fetchHTTPFile(ctx context.Context, u *url.URL) ([]byte, error) {
 		return nil, err
 	}
 	return readHTTPFile(func(u *url.URL) (io.ReadCloser, error) {
-		return client.OpenAnonymous(ctx, u)
+		body, _, err := client.OpenAnonymous(ctx, u)
+		return body, err
 	}, u)
 }
 

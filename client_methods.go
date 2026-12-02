@@ -418,37 +418,40 @@ func (c *Client) Uninstall(cfg config.Config, driverName string) error {
 // replaces. In Wasm, the browser's fetch follows redirects internally, so
 // these redirect checks cannot be applied there. A status other than 200 OK
 // is an error. Errors name u, never a URL that a replacement or redirect led
-// to, and unwrap to the cause. The caller closes the returned body.
-func (c *Client) OpenAnonymous(ctx context.Context, u *url.URL) (io.ReadCloser, error) {
+// to, and unwrap to the cause. The caller closes the returned body. The
+// returned length is the length that the response declares, such as its
+// Content-Length, or -1 when it is unknown; the body may still be longer or
+// shorter.
+func (c *Client) OpenAnonymous(ctx context.Context, u *url.URL) (io.ReadCloser, int64, error) {
 	if u == nil || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) ||
 		u.Host == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return nil, errors.New("open: an absolute http or https URL without user information, query or fragment is required")
+		return nil, -1, errors.New("open: an absolute http or https URL without user information, query or fragment is required")
 	}
 	where := u.Host + u.EscapedPath()
 	eff, replaced, err := c.router.route(u)
 	if err != nil {
-		return nil, &openError{where: where, err: err}
+		return nil, -1, &openError{where: where, err: err}
 	}
 	if !replaced {
 		eff = u
 	}
 	if strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(eff.Scheme, "https") {
 		// newURLRouter rejects such rules; keep the guarantee here as well.
-		return nil, &openError{where: where, err: errors.New("refusing to replace an https URL by an http one")}
+		return nil, -1, &openError{where: where, err: errors.New("refusing to replace an https URL by an http one")}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, eff.String(), nil)
 	if err != nil {
-		return nil, &openError{where: where, err: err}
+		return nil, -1, &openError{where: where, err: err}
 	}
 	resp, err := c.router.guardRedirects(noDowngrade(c.httpClient), replaced).Do(req)
 	if err != nil {
-		return nil, &openError{where: where, err: err}
+		return nil, -1, &openError{where: where, err: err}
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, &openError{where: where, status: resp.StatusCode}
+		return nil, -1, &openError{where: where, status: resp.StatusCode}
 	}
-	return resp.Body, nil
+	return resp.Body, resp.ContentLength, nil
 }
 
 // openError is a failure of OpenAnonymous. Its text names the requested
