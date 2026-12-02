@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -465,17 +466,22 @@ func TestGlobalConfigSigningPolicy(t *testing.T) {
 		Path: filepath.Join(t.TempDir(), "config.toml"),
 	}
 
-	for _, name := range []string{"acme", "false", "file"} {
+	for _, name := range []string{"acme", "false"} {
 		policy, err := cfg.SigningPolicy(name)
 		require.NoError(t, err, name)
 		assert.False(t, policy.IsUnsigned(), name)
 	}
-	// The relative key file is resolved against the config file and read
-	// only now, so a missing one fails here.
 	policy, err := cfg.SigningPolicy("file")
-	require.NoError(t, err)
-	_, err = policy.ResolveKey()
-	assert.Error(t, err)
+	if runtime.GOOS == "js" {
+		assert.ErrorContains(t, err, "not supported in the browser")
+	} else {
+		// The relative key file is resolved against the config file and
+		// read only when the key is resolved, so a missing one fails then.
+		require.NoError(t, err)
+		assert.False(t, policy.IsUnsigned())
+		_, err = policy.ResolveKey()
+		assert.Error(t, err)
+	}
 
 	for name, msg := range map[string]string{
 		"":         "must not be empty",

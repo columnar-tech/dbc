@@ -133,7 +133,7 @@ func (suite *SubcommandTestSuite) TestInstallArchiveURL() {
 
 	var events []string
 	var status jsonschema.InstallStatus
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
 		if line == "" {
 			continue
 		}
