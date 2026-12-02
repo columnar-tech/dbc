@@ -243,6 +243,7 @@ func (suite *SubcommandTestSuite) runCmdErr(m tea.Model) string {
 	var err error
 	m, err = prog.Run()
 	prog.Wait()
+	printExitWarning(m)
 	suite.Require().NoError(err)
 	suite.Equal(1, m.(HasStatus).Status(), "The subcommand did not exit with a status of 1 as expected.")
 
@@ -281,6 +282,7 @@ func (suite *SubcommandTestSuite) runCmd(m tea.Model) string {
 	var err error
 	m, err = prog.Run()
 	prog.Wait()
+	printExitWarning(m)
 	suite.Require().NoError(err)
 	suite.Equal(0, m.(HasStatus).Status(), "The command exited with a non-zero status.")
 

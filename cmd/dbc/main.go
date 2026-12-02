@@ -65,6 +65,21 @@ type HasPreamble interface {
 	Preamble() string
 }
 
+// HasExitWarning is implemented by models that may have to warn about the
+// state they leave behind. It is called once after the program stops, also
+// when the program was interrupted, and the warning goes to stderr.
+type HasExitWarning interface {
+	ExitWarning() string
+}
+
+func printExitWarning(m tea.Model) {
+	if w, ok := m.(HasExitWarning); ok {
+		if warning := w.ExitWarning(); warning != "" {
+			fmt.Fprintln(os.Stderr, warning)
+		}
+	}
+}
+
 type HasStatus interface {
 	Status() int
 	Err() error
@@ -594,7 +609,9 @@ func main() {
 	}
 
 	var runErr error
-	if m, runErr = prog.Run(); runErr != nil {
+	m, runErr = prog.Run()
+	printExitWarning(m)
+	if runErr != nil {
 		fmt.Fprintln(os.Stderr, "Error running program:", runErr)
 		os.Exit(1)
 	}

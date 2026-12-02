@@ -43,6 +43,7 @@ func (suite *SubcommandTestSuite) runCmdWithRenderer(m tea.Model, status int) st
 	defer func() { prog = nil }()
 	result, err := prog.Run()
 	prog.Wait()
+	printExitWarning(result)
 	suite.Require().NoError(err)
 	suite.Equal(status, result.(HasStatus).Status())
 	if result.(HasStatus).Status() != 0 {

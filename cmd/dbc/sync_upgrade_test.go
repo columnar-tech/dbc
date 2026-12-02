@@ -15,14 +15,22 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -159,7 +167,11 @@ func (suite *SubcommandTestSuite) TestSyncUpgradeRejectsSignerChangeBeforeDownlo
 	suite.driverIsNotInstalled(driver)
 }
 
-const lockWrittenWarning = "warning: the lock file was written, but installation did not complete. Fix the error and rerun dbc sync."
+const (
+	lockWrittenWarning     = "warning: the lock file has been saved, but installation did not complete. Fix the error and rerun dbc sync."
+	lockStoppedWarning     = "warning: the lock file has been saved, but installation may be incomplete. Rerun dbc sync to finish."
+	lockSavedWarningPrefix = "warning: the lock file has been saved"
+)
 
 func (suite *SubcommandTestSuite) TestSyncUpgradeInstallFailureKeepsNewLock() {
 	const driver = "test-driver-1"
@@ -218,4 +230,112 @@ func (suite *SubcommandTestSuite) TestSyncInstallFailureWarnsOnlyAfterWritingLoc
 		suite.Contains(out, "download failed")
 	})
 	suite.NotContains(stderr, lockWrittenWarning)
+}
+
+// stopSync stops a running sync the two ways a user can: a quit key in the
+// terminal UI, which cancels the workers, and SIGINT without a terminal, which
+// makes Run return ErrInterrupted while the workers go on.
+var stopSync = []struct {
+	name string
+	msg  tea.Msg
+	err  error
+}{
+	{"quit key", quitKey, nil},
+	{"interrupt", tea.InterruptMsg{}, tea.ErrInterrupted},
+}
+
+// runUntilStopped runs m like main does and returns what it printed to stderr.
+func (suite *SubcommandTestSuite) runUntilStopped(m tea.Model, wantErr error) string {
+	suite.T().Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	prog = tea.NewProgram(m, tea.WithInput(nil), tea.WithOutput(&out),
+		tea.WithoutRenderer(), tea.WithContext(ctx))
+	defer func() { prog = nil }()
+	return captureStderr(suite, func() {
+		m, err := prog.Run()
+		prog.Wait()
+		if wantErr == nil {
+			suite.Require().NoError(err)
+		} else {
+			suite.Require().ErrorIs(err, wantErr)
+		}
+		printExitWarning(m)
+	})
+}
+
+func (suite *SubcommandTestSuite) TestSyncStoppedAfterSavingLockWarns() {
+	for _, stop := range stopSync {
+		suite.Run(stop.name, func() {
+			projectDir := filepath.Join(suite.tempdir, strings.ReplaceAll(stop.name, " ", "-"))
+			suite.Require().NoError(os.MkdirAll(projectDir, 0o755))
+			listPath := filepath.Join(projectDir, "dbc.toml")
+			suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\n"), 0o644))
+			model := SyncCmd{Path: listPath, Level: suite.configLevel, NoVerify: true}.newModel(testBaseModel())
+			suite.T().Cleanup(model.cancel)
+
+			continueInstall := make(chan struct{})
+			var releaseInstall sync.Once
+			allowInstallReturn := func() { releaseInstall.Do(func() { close(continueInstall) }) }
+			suite.T().Cleanup(allowInstallReturn)
+			model.installPackage = func(context.Context, config.Config, string, *os.File, config.InstallPackageOptions) (config.Manifest, error) {
+				prog.Send(stop.msg)
+				<-continueInstall
+				return config.Manifest{}, errors.New("install stopped")
+			}
+
+			stderr := suite.runUntilStopped(model, stop.err)
+			suite.Equal(1, strings.Count(stderr, lockStoppedWarning), stderr)
+			suite.NotContains(stderr, lockWrittenWarning)
+			_, err := os.Stat(filepath.Join(projectDir, "dbc.lock"))
+			suite.NoError(err)
+
+			allowInstallReturn()
+			waitForProjectLockState(suite, model.projectLock, 0)
+		})
+	}
+}
+
+func (suite *SubcommandTestSuite) TestSyncStoppedBeforeSavingLockDoesNotWrite() {
+	for _, stop := range stopSync {
+		suite.Run(stop.name, func() {
+			projectDir := filepath.Join(suite.tempdir, strings.ReplaceAll(stop.name, " ", "-"))
+			suite.Require().NoError(os.MkdirAll(projectDir, 0o755))
+			listPath := filepath.Join(projectDir, "dbc.toml")
+			suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\n"), 0o644))
+
+			base := testBaseModel()
+			download := base.downloadPkg
+			continueDownload := make(chan struct{})
+			var releaseDownload sync.Once
+			allowDownloadReturn := func() { releaseDownload.Do(func() { close(continueDownload) }) }
+			suite.T().Cleanup(allowDownloadReturn)
+			// The download succeeds once released, so only the stop keeps
+			// the lock file from being written.
+			base.downloadPkg = func(p dbc.PkgInfo) (*os.File, error) {
+				prog.Send(stop.msg)
+				<-continueDownload
+				return download(p)
+			}
+			model := SyncCmd{Path: listPath, Level: suite.configLevel, NoVerify: true}.newModel(base)
+			suite.T().Cleanup(model.cancel)
+
+			stderr := suite.runUntilStopped(model, stop.err)
+			suite.NotContains(stderr, lockSavedWarningPrefix)
+
+			// The preparing worker goes on after an interrupt; once it has
+			// returned, it must not have written the lock file.
+			allowDownloadReturn()
+			suite.Eventually(func() bool {
+				model.projectLock.mu.Lock()
+				defer model.projectLock.mu.Unlock()
+				return model.projectLock.workers == 0
+			}, projectLockWait, 10*time.Millisecond, "the preparing worker returns")
+			_, err := os.Stat(filepath.Join(projectDir, "dbc.lock"))
+			suite.ErrorIs(err, fs.ErrNotExist)
+			model.cancel()
+			waitForProjectLockState(suite, model.projectLock, 0)
+		})
+	}
 }
