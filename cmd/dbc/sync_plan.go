@@ -297,10 +297,8 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 		warnings = append(warnings, fmt.Sprintf("warning: this platform (%s) is not in platforms of the driver list (%s), so dbc sync cannot install its drivers here",
 			p.target, platformList(p.platforms)))
 	default:
-		// Match the canonical host target as fromLock does. An alias can
-		// supply a replayable artifact even when the index lookup finds no
-		// package for the raw host tuple. With the host declared, every
-		// entry records it.
+		// Match the canonical host target used in the lock. With the host
+		// declared, every entry records it.
 		host, err := resolution.TargetFromPlatformTuple(p.target)
 		if err != nil {
 			return nil, nil, err
@@ -321,11 +319,12 @@ func (p *syncPlanner) v1Proof(name string, info lockInfo, pinned bool) (proof, w
 	if info.Checksum == "" {
 		return "", ""
 	}
+	host, err := resolution.TargetFromPlatformTuple(p.target)
 	var reason string
 	switch {
 	case !pinned:
 		reason = "the locked version no longer satisfies the version constraint"
-	case info.Platform != p.target:
+	case err != nil || !host.MatchesPlatformTuple(info.Platform):
 		reason = fmt.Sprintf("it was not recorded for this platform (%s)", p.target)
 	default:
 		return info.Checksum, ""
@@ -439,6 +438,9 @@ func (p *syncPlanner) fromLock(name string, d lockedDriver, v *semver.Version) (
 	if err != nil {
 		return plannedDriver{}, err
 	}
+	if err := checkUniqueVersionRecord(drv, v); err != nil {
+		return plannedDriver{}, err
+	}
 	if p.hostOptional && hostBuildMissing(drv, v, p.target) {
 		// Nothing to add: the entry is kept as it is.
 		return r.planned(), nil
@@ -513,6 +515,9 @@ func (p *syncPlanner) relock(name string, d lockedDriver, v *semver.Version) (pd
 	}
 	drv, err := findDriver(name, drivers)
 	if err != nil {
+		return plannedDriver{}, nil, err
+	}
+	if err := checkUniqueVersionRecord(drv, v); err != nil {
 		return plannedDriver{}, nil, err
 	}
 	if uncovered := uncoveredPlatforms(drv, v, missing); uncovered != nil {
@@ -683,6 +688,23 @@ func withExactVersion(d dbc.Driver, v *semver.Version) dbc.Driver {
 	return d
 }
 
+// checkUniqueVersionRecord rejects split records for the selected version
+// before the planner can use packages from multiple records.
+func checkUniqueVersionRecord(d dbc.Driver, v *semver.Version) error {
+	want := v.String()
+	found := false
+	for _, record := range d.PkgInfo {
+		if record.Version == nil || record.Version.String() != want {
+			continue
+		}
+		if found {
+			return fmt.Errorf("driver %s lists more than one record for version %s, so the version is ambiguous", d.Path, want)
+		}
+		found = true
+	}
+	return nil
+}
+
 // selectProjectPackage looks up the host artifact for the pinned or newest eligible version.
 func selectProjectPackage(driver *dbc.Driver, spec driverSpec, pin *semver.Version, platform string) (dbc.PkgInfo, error) {
 	version, err := selectProjectVersion(driver, spec, pin, nil)
@@ -698,13 +720,19 @@ func selectProjectPackage(driver *dbc.Driver, spec driverSpec, pin *semver.Versi
 // and an older eligible version may be selected.
 func selectProjectVersion(driver *dbc.Driver, spec driverSpec, pin *semver.Version, platforms []resolution.Target) (*semver.Version, error) {
 	if pin != nil && (platforms == nil || coversPlatforms(*driver, pin, platforms)) {
-		return pin, nil
+		return pin, checkUniqueVersionRecord(*driver, pin)
 	}
 	latest, err := driver.GetLatestVersionAnyPlatform(spec.Version, spec.Prerelease == "allow")
-	if err != nil || platforms == nil {
-		return latest, err
+	if err != nil {
+		return nil, err
 	}
-	return newestCoveringVersion(*driver, spec, latest, platforms)
+	if platforms != nil {
+		latest, err = newestCoveringVersion(*driver, spec, latest, platforms)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return latest, checkUniqueVersionRecord(*driver, latest)
 }
 
 // hostDeclared reports whether the current target is one of the declared
@@ -715,10 +743,14 @@ func (p *syncPlanner) hostDeclared() bool {
 }
 
 // hostBuildMissing reports whether d lists packages for exactly v, but none
-// with the requested platform tuple. This lets dbc lock proceed without a
+// matching the requested target. This lets dbc lock proceed without a
 // host package for a listed version. Missing versions, nil versions, and
 // matching entries without packages are left to the package lookup.
 func hostBuildMissing(d dbc.Driver, v *semver.Version, platform string) bool {
+	target, err := resolution.TargetFromPlatformTuple(platform)
+	if err != nil {
+		return false
+	}
 	listed := false
 	for _, info := range d.AllVersions() {
 		if info.Version == nil {
@@ -734,11 +766,7 @@ func hostBuildMissing(d dbc.Driver, v *semver.Version, platform string) bool {
 		}
 		listed = true
 		for _, pkg := range info.Packages {
-			// Match the raw tuple so this check agrees with GetPackage.
-			// Counting an alias as a host build would make GetPackage look
-			// for a tuple the index lacks. lockArtifacts can still record
-			// an unambiguous alias with a published hash for the host target.
-			if pkg.Platform == platform {
+			if target.MatchesPlatformTuple(pkg.Platform) {
 				return false
 			}
 		}

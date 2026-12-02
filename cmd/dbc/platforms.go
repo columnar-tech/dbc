@@ -67,17 +67,8 @@ func platformList(targets []resolution.Target) string {
 	return strings.Join(names, ", ")
 }
 
-// targetTuple spells t as a platform tuple. The libc of Linux is left out
-// when it is the default.
 func targetTuple(t resolution.Target) string {
-	parts := []string{t.OS, t.Arch}
-	if t.LibC != "" && !(t.OS == "linux" && t.LibC == "gnu") {
-		parts = append(parts, t.LibC)
-	}
-	if t.Variant != "" {
-		parts = append(parts, t.Variant)
-	}
-	return strings.Join(parts, "_")
+	return t.PlatformTuple()
 }
 
 // platformPackages returns the packages of exactly version v (build metadata
@@ -89,7 +80,7 @@ func platformPackages(d dbc.Driver, v *semver.Version, t resolution.Target) []db
 			continue
 		}
 		for _, pkg := range info.Packages {
-			if target, err := resolution.TargetFromPlatformTuple(pkg.Platform); err == nil && target == t {
+			if t.MatchesPlatformTuple(pkg.Platform) {
 				out = append(out, pkg)
 			}
 		}

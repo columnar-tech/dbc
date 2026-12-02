@@ -45,7 +45,7 @@ func TestPlanRetainsPlatformTupleForArchiveURLs(t *testing.T) {
             hash: sha256:%s
 `, tc.tuple, strings.Repeat("a", 64))
 			planner := syncPlanner{
-				target:     tc.tuple,
+				target:     tc.hostTuple,
 				registries: func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry}, nil },
 				index:      func() ([]dbc.Driver, error) { return decodeTestIndex(index) },
 			}
@@ -58,7 +58,6 @@ func TestPlanRetainsPlatformTupleForArchiveURLs(t *testing.T) {
 
 			// Matching a canonical target must use its recorded location, not
 			// guess the registry's original platform spelling from the target.
-			planner.target = tc.hostTuple
 			planner.index = func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }
 			replayed, err := planner.fromLock("alpha", planned.Entry, planned.Package.Version)
 			require.NoError(t, err)
@@ -68,7 +67,7 @@ func TestPlanRetainsPlatformTupleForArchiveURLs(t *testing.T) {
 	}
 }
 
-func TestPlanSkipsAliasesOfCurrentTargetInEitherOrder(t *testing.T) {
+func TestPlanRejectsAmbiguousCurrentTargetInEitherOrder(t *testing.T) {
 	for _, platforms := range [][2]string{{"linux_amd64", "linux_x86_64"}, {"linux_x86_64", "linux_amd64"}} {
 		t.Run(platforms[0]+" then "+platforms[1], func(t *testing.T) {
 			index := fmt.Sprintf(`drivers:
@@ -83,10 +82,9 @@ func TestPlanSkipsAliasesOfCurrentTargetInEitherOrder(t *testing.T) {
             hash: sha256:%s
 `, platforms[0], strings.Repeat("a", 64), platforms[1], strings.Repeat("a", 64))
 			planner := targetTestPlanner(platforms[1], index)
-			planned, err := planner.resolve("alpha", driverSpec{}, nil, nil)
-			require.NoError(t, err)
-			require.Len(t, planned.Entry.Artifacts, 1)
-			assert.Equal(t, resolution.Target{OS: "linux", Arch: "amd64", LibC: "gnu"}, planned.Entry.Artifacts[0].Target)
+			planner.hostOptional = true
+			_, err := planner.resolve("alpha", driverSpec{}, nil, nil)
+			require.ErrorContains(t, err, "its build for that platform is ambiguous")
 		})
 	}
 }

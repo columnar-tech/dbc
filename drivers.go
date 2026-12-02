@@ -371,49 +371,64 @@ type pkginfo struct {
 	Packages []pkgEntry      `yaml:"packages"`
 }
 
-func (p pkginfo) GetPackage(d Driver, platformTuple string) (PkgInfo, error) {
-	if len(p.Packages) == 0 {
-		return PkgInfo{}, fmt.Errorf("no packages available for version %s", p.Version)
-	}
+func (p pkginfo) hasBuildFor(target resolution.Target) bool {
+	return slices.ContainsFunc(p.Packages, func(entry pkgEntry) bool {
+		return target.MatchesPlatformTuple(entry.PlatformTuple)
+	})
+}
 
+// packageForVersion finds a unique build in the selected version record.
+// Keep the index tuple for constructing the archive URL.
+func (d Driver) packageForVersion(selected pkginfo, target resolution.Target, platformTuple string) (PkgInfo, error) {
+	var pkg pkgEntry
+	found := false
+	version := selected.Version.String()
+	for _, entry := range selected.Packages {
+		if !target.MatchesPlatformTuple(entry.PlatformTuple) {
+			continue
+		}
+		if found {
+			return PkgInfo{}, fmt.Errorf("version %s of driver %s lists more than one package for %s, so its build for that platform is ambiguous",
+				version, d.Path, target.PlatformTuple())
+		}
+		pkg, found = entry, true
+	}
+	if len(selected.Packages) == 0 {
+		return PkgInfo{}, fmt.Errorf("no packages available for version %s", version)
+	}
 	if d.Registry == nil {
 		return PkgInfo{}, fmt.Errorf("cannot resolve package URL for %s: driver has no registry", d.Title)
 	}
-	base := d.Registry.BaseURL
-	for _, pkg := range p.Packages {
-		if pkg.PlatformTuple == platformTuple {
-			if pkg.Hash.present && !pkg.Hash.valid {
-				return PkgInfo{}, fmt.Errorf("invalid archive hash in registry for driver %s version %s platform %s: expected %s followed by 64 lowercase hex characters",
-					d.Path, p.Version, platformTuple, registryHashPrefix)
-			}
-			var uri *url.URL
-
-			if pkg.URL != "" {
-				var err error
-				uri, err = url.Parse(pkg.URL)
-				if err != nil {
-					return PkgInfo{}, fmt.Errorf("invalid package URL %q: %w", pkg.URL, err)
-				}
-				if !uri.IsAbs() {
-					uri = base.JoinPath(pkg.URL)
-				}
-			} else {
-				uri = base.JoinPath(d.Path, p.Version.String(),
-					d.Path+"_"+platformTuple+"-"+p.Version.String()+".tar.gz")
-			}
-
-			return PkgInfo{
-				Driver:        d,
-				Version:       p.Version,
-				PlatformTuple: platformTuple,
-				Path:          uri,
-
-				ArchiveSHA256: pkg.Hash.digest,
-			}, nil
-		}
+	if !found {
+		return PkgInfo{}, fmt.Errorf("no package found for platform '%s'", platformTuple)
+	}
+	if pkg.Hash.present && !pkg.Hash.valid {
+		return PkgInfo{}, fmt.Errorf("invalid archive hash in registry for driver %s version %s platform %s: expected %s followed by 64 lowercase hex characters",
+			d.Path, version, pkg.PlatformTuple, registryHashPrefix)
 	}
 
-	return PkgInfo{}, fmt.Errorf("no package found for platform '%s'", platformTuple)
+	base := d.Registry.BaseURL
+	var uri *url.URL
+	if pkg.URL != "" {
+		var err error
+		uri, err = url.Parse(pkg.URL)
+		if err != nil {
+			return PkgInfo{}, fmt.Errorf("invalid package URL %q: %w", pkg.URL, err)
+		}
+		if !uri.IsAbs() {
+			uri = base.JoinPath(pkg.URL)
+		}
+	} else {
+		uri = base.JoinPath(d.Path, version, d.Path+"_"+pkg.PlatformTuple+"-"+version+".tar.gz")
+	}
+
+	return PkgInfo{
+		Driver:        d,
+		Version:       selected.Version,
+		PlatformTuple: pkg.PlatformTuple,
+		Path:          uri,
+		ArchiveSHA256: pkg.Hash.digest,
+	}, nil
 }
 
 func filter[T any](items iter.Seq[T], predicate func(T) bool) iter.Seq[T] {
@@ -504,6 +519,10 @@ func (d Driver) selectionMiss(constraint *semver.Constraints) error {
 }
 
 func (d Driver) latestPackage(constraint *semver.Constraints, platform string, allowPrerelease bool) (PkgInfo, error) {
+	target, err := resolution.TargetFromPlatformTuple(platform)
+	if err != nil {
+		return PkgInfo{}, err
+	}
 	if err := d.validatePackageVersions(); err != nil {
 		return PkgInfo{}, err
 	}
@@ -514,9 +533,7 @@ func (d Driver) latestPackage(constraint *semver.Constraints, platform string, a
 		if latest.Version != nil && !pkg.Version.GreaterThan(latest.Version) {
 			continue
 		}
-		if slices.ContainsFunc(pkg.Packages, func(entry pkgEntry) bool {
-			return entry.PlatformTuple == platform
-		}) {
+		if pkg.hasBuildFor(target) {
 			latest = pkg
 		}
 	}
@@ -526,19 +543,20 @@ func (d Driver) latestPackage(constraint *semver.Constraints, platform string, a
 	if latest.Version == nil {
 		return PkgInfo{}, fmt.Errorf("no package found for platform '%s'", platform)
 	}
-	return latest.GetPackage(d, platform)
+	return d.packageForVersion(latest, target, platform)
 }
 
+// Versions lists versions with a build for platformTuple. An invalid platform
+// tuple yields an empty collection.
 func (d Driver) Versions(platformTuple string) semver.Collection {
+	target, err := resolution.TargetFromPlatformTuple(platformTuple)
+	if err != nil {
+		return semver.Collection{}
+	}
 	versions := make(semver.Collection, 0, len(d.PkgInfo))
 	for _, pkg := range d.PkgInfo {
-		if pkg.Version == nil {
-			continue
-		}
-		for _, p := range pkg.Packages {
-			if p.PlatformTuple == platformTuple {
-				versions = append(versions, pkg.Version)
-			}
+		if pkg.Version != nil && pkg.hasBuildFor(target) {
+			versions = append(versions, pkg.Version)
 		}
 	}
 
@@ -547,6 +565,10 @@ func (d Driver) Versions(platformTuple string) semver.Collection {
 }
 
 func (d Driver) GetPackage(version *semver.Version, platformTuple string, allowPrerelease bool) (PkgInfo, error) {
+	target, err := resolution.TargetFromPlatformTuple(platformTuple)
+	if err != nil {
+		return PkgInfo{}, err
+	}
 	if err := d.validatePackageVersions(); err != nil {
 		return PkgInfo{}, err
 	}
@@ -591,7 +613,7 @@ func (d Driver) GetPackage(version *semver.Version, platformTuple string, allowP
 		pkg = pkglist[idx]
 	}
 
-	return pkg.GetPackage(d, platformTuple)
+	return d.packageForVersion(pkg, target, platformTuple)
 }
 
 func (d Driver) MaxVersion() (VersionInfo, bool) {

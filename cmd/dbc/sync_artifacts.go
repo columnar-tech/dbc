@@ -83,9 +83,7 @@ func publishedArtifacts(drv dbc.Driver, v *semver.Version, required []lockedArti
 		requiredHashes[lockedLocation(source, a)] = a.Hash
 	}
 
-	// Group raw tuples before resolving packages. GetPackage selects the first
-	// matching raw tuple, so resolving before grouping would make aliases
-	// dependent on registry source order.
+	// Group raw tuples by target before resolving the unambiguous packages.
 	groups := map[resolution.Target][]dbc.PackageInfo{}
 	for _, version := range drv.AllVersions() {
 		// Compare the spelling: Equal ignores build metadata, and installs

@@ -27,6 +27,7 @@ import (
 	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/registryurl"
+	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
 // Target selects where Install, Uninstall and ListInstalled operate: a driver
@@ -145,6 +146,9 @@ func allRegistriesFailed(c *dbc.Client, err error) bool {
 func Resolve(ctx context.Context, c *dbc.Client, name, platform string) (ResolveResult, error) {
 	if platform == "" {
 		platform = config.PlatformTuple()
+	}
+	if _, err := resolution.TargetFromPlatformTuple(platform); err != nil {
+		return ResolveResult{}, err
 	}
 	drivers, searchErr := c.Search(ctx, name)
 	if searchErr != nil && allRegistriesFailed(c, searchErr) {

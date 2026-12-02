@@ -239,6 +239,92 @@ func TestDriverMaxVersion(t *testing.T) {
 	})
 }
 
+func TestDriverPackageLookupMatchesPlatformAliases(t *testing.T) {
+	driver := dbc.Driver{Path: "alpha", Registry: &dbc.Registry{BaseURL: mustParseURL("https://registry.example.com")}}
+	require.NoError(t, yaml.Unmarshal([]byte(`pkginfo:
+  - version: 1.0.0
+    packages: [{platform: linux_amd64_musl}]
+  - version: 2.0.0
+    packages: [{platform: linux_x86_64}]
+`), &driver))
+	version := semver.MustParse("2.0.0")
+	constraint, err := semver.NewConstraint(">=1.0.0")
+	require.NoError(t, err)
+	for name, lookup := range map[string]func() (dbc.PkgInfo, error){
+		"exact":      func() (dbc.PkgInfo, error) { return driver.GetPackage(version, "linux_amd64_gnu", false) },
+		"latest":     func() (dbc.PkgInfo, error) { return driver.GetLatestPackage("linux_amd64_gnu", false) },
+		"constraint": func() (dbc.PkgInfo, error) { return driver.GetWithConstraint(constraint, "linux_amd64_gnu") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			pkg, err := lookup()
+			require.NoError(t, err)
+			assert.Equal(t, "2.0.0", pkg.Version.String())
+			assert.Equal(t, "linux_x86_64", pkg.PlatformTuple)
+			assert.Equal(t, "https://registry.example.com/alpha/2.0.0/alpha_linux_x86_64-2.0.0.tar.gz", pkg.Path.String())
+		})
+	}
+	versions := driver.Versions("linux_amd64_gnu")
+	require.Len(t, versions, 1)
+	assert.Equal(t, "2.0.0", versions[0].String())
+}
+
+func TestDriverPackageLookupRejectsAmbiguousBuild(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		records string
+	}{
+		{"aliases", "  - version: 2.0.0\n    packages: [{platform: linux_amd64}, {platform: linux_x86_64}]\n"},
+		{"duplicates", "  - version: 2.0.0\n    packages: [{platform: linux_amd64}, {platform: linux_amd64}]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			driver := dbc.Driver{Path: "alpha", Registry: &dbc.Registry{BaseURL: mustParseURL("https://registry.example.com")}}
+			index := "pkginfo:\n  - version: 1.0.0\n    packages: [{platform: linux_amd64}]\n" + tc.records
+			require.NoError(t, yaml.Unmarshal([]byte(index), &driver))
+			_, err := driver.GetLatestPackage("linux_amd64_gnu", false)
+			require.ErrorContains(t, err, "version 2.0.0 of driver alpha lists more than one package for linux_amd64,")
+			assert.NotErrorIs(t, err, dbc.ErrPackageMiss)
+
+			_, err = driver.GetPackage(semver.MustParse("2.0.0"), "linux_amd64_gnu", false)
+			require.ErrorContains(t, err, "its build for that platform is ambiguous")
+		})
+	}
+}
+
+func TestDriverPackageLookupUsesOnlySelectedRecord(t *testing.T) {
+	driver := dbc.Driver{Path: "alpha", Registry: &dbc.Registry{BaseURL: mustParseURL("https://registry.example.com")}}
+	require.NoError(t, yaml.Unmarshal([]byte(`pkginfo:
+  - version: 2.0.0
+    packages: [{platform: macos_arm64}]
+  - version: 2.0.0
+    packages: [{platform: darwin_aarch64}, {platform: linux_x86_64}]
+`), &driver))
+
+	constraint, err := semver.NewConstraint(">=2.0.0")
+	require.NoError(t, err)
+	pkg, err := driver.GetWithConstraint(constraint, "darwin_arm64")
+	require.NoError(t, err)
+	assert.Equal(t, "macos_arm64", pkg.PlatformTuple)
+
+	pkg, err = driver.GetLatestPackage("linux_amd64", false)
+	require.NoError(t, err)
+	assert.Equal(t, "linux_x86_64", pkg.PlatformTuple)
+
+	_, err = driver.GetPackage(semver.MustParse("2.0.0"), "linux_amd64", false)
+	require.ErrorContains(t, err, "no package found for platform 'linux_amd64'")
+}
+
+func TestDriverPackageLookupRejectsInvalidPlatform(t *testing.T) {
+	var driver dbc.Driver
+	const platform = "linux-amd64"
+	_, err := driver.GetLatestPackage(platform, false)
+	require.ErrorContains(t, err, "invalid platform tuple")
+	_, err = driver.GetWithConstraint(nil, platform)
+	require.ErrorContains(t, err, "invalid platform tuple")
+	_, err = driver.GetPackage(nil, platform, false)
+	require.ErrorContains(t, err, "invalid platform tuple")
+	assert.Equal(t, semver.Collection{}, driver.Versions(platform))
+}
+
 func TestDriverGetPackage(t *testing.T) {
 	registry := &dbc.Registry{BaseURL: mustParseURL("https://registry.example.com")}
 	drivers := loadTestDrivers(t, registry)
