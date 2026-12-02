@@ -154,6 +154,7 @@ func (suite *SubcommandTestSuite) TestInstallArchiveURL() {
 	suite.Equal("1.0.0", status.Version, "the version comes from the manifest")
 	suite.Require().NotNil(status.SignatureVerified)
 	suite.True(*status.SignatureVerified, "the Columnar key verifies the package by default")
+	suite.Require().GreaterOrEqual(len(events), 3, "events: %v", events)
 	suite.Equal([]string{"download.start", "download.complete", "extract.start"}, events[:3])
 	suite.driverIsInstalled("test-driver-1", true)
 
@@ -498,4 +499,68 @@ func TestSigningFlagsFollowGoArg(t *testing.T) {
 	assert.False(t, parse("install", "--no-signing-key", "--no-signing-key=false", "drv.tar.gz").NoSigningKey, "the last one wins")
 	c := parse("install", "--signing-key=", "acme", "drv.tar.gz")
 	assert.Equal(t, signingKeyFlag{name: "acme", set: true}, c.SigningKey)
+}
+
+// TestSigningFlagsFromCommandLine follows the go-arg meaning of the signing
+// options from the command line to the signature check of the model.
+func TestSigningFlagsFromCommandLine(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		want signatureCheck
+	}{
+		{[]string{"install", "--no-signing-key=", "drv.tar.gz"}, signatureCheck{kind: checkUnsigned}},
+		{[]string{"install", "--no-signing-key", "--no-signing-key=false", "drv.tar.gz"}, signatureCheck{kind: checkWithColumnarKey}},
+		{[]string{"install", "--signing-key=", "acme", "drv.tar.gz"}, signatureCheck{kind: checkWithNamedKey, keyName: "acme"}},
+	} {
+		res := runStartup("", tc.argv)
+		require.Equal(t, startupModel, res.kind, tc.argv)
+		assert.Equal(t, tc.want, res.model.(progressiveInstallModel).check, tc.argv)
+	}
+}
+
+func (suite *SubcommandTestSuite) TestInstallWithoutResolvedKeyFails() {
+	// Every check but unsigned and skipped resolves a key before the fetch.
+	// Should one not have, the install fails rather than use another key.
+	f, err := openTestdataCopy("test-driver-1.tar.gz")
+	suite.Require().NoError(err)
+	released, ok := false, false
+	m := InstallCmd{Driver: "drv.tar.gz", Level: suite.configLevel}.GetModelCustom(testBaseModel()).(progressiveInstallModel)
+	_, cmd := m.startInstalling(fetchedArchive{file: f, release: func() { released = true }})
+	msg := cmd()
+	err, ok = msg.(error)
+	suite.Require().True(ok, "got %T", msg)
+	suite.ErrorContains(err, "no signing key is available")
+	suite.True(released)
+	suite.driverIsNotInstalled("drv")
+}
+
+func (suite *SubcommandTestSuite) TestInstallArchiveURLWithNoSigningKey() {
+	srv, _ := archiveFileServer(suite)
+	base := testBaseModel()
+	base.downloadHTTP = downloadHTTPPkg
+	u := srv.URL + "/test-driver-no-sig_" + config.PlatformTuple() + "_v1.tar.gz"
+
+	out := suite.runCmd(InstallCmd{Driver: u, Level: suite.configLevel, NoSigningKey: true, JsonStreamProgress: true}.GetModelCustom(base))
+	var events []string
+	var status jsonschema.InstallStatus
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		if line == "" {
+			continue
+		}
+		var env jsonschema.Envelope
+		suite.Require().NoError(json.Unmarshal([]byte(line), &env))
+		switch env.Kind {
+		case "install.progress":
+			var e jsonschema.InstallProgressEvent
+			suite.Require().NoError(json.Unmarshal(env.Payload, &e))
+			events = append(events, e.Event)
+		case "install.status":
+			suite.Require().NoError(json.Unmarshal(env.Payload, &status))
+		}
+	}
+	suite.Equal("installed", status.Status)
+	suite.Require().NotNil(status.SignatureVerified)
+	suite.False(*status.SignatureVerified)
+	suite.NotContains(events, "verify.start")
+	suite.NotContains(events, "verify.complete")
 }

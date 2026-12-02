@@ -92,8 +92,8 @@ func (c InstallCmd) GetModelCustom(baseModel baseModel) tea.Model {
 	s := spinner.New()
 	s.Spinner = spinner.MiniDot
 	driver := c.Driver
-	// The input and the signature check are chosen once, here; an invalid
-	// one leaves the zero input, which fetches nothing.
+	// The input and the signature check are chosen once, here. Init stops
+	// at inputErr before anything is fetched.
 	input, inputErr := classifyInstallInput(c)
 	var check signatureCheck
 	if inputErr == nil {
@@ -574,7 +574,9 @@ func (m progressiveInstallModel) searchForDriver(index dbc.Index) (tea.Model, te
 }
 
 // skipsVerification reports whether the package signature is not checked:
-// with --skip-package-signature-check, or for a registry declared unsigned.
+// with --skip-package-signature-check, --no-signing-key for an archive file
+// or URL, or for a registry declared unsigned. It matches the nil verifier
+// of signatureVerifier.
 func (m progressiveInstallModel) skipsVerification() bool {
 	return m.check.kind == checkSkipped || m.signer.unsigned
 }
@@ -696,18 +698,11 @@ func (m progressiveInstallModel) startInstalling(archive fetchedArchive) (tea.Mo
 	}
 
 	program := prog
-	var verifier config.PackageVerifier
-	switch {
-	case m.skipsVerification():
-	case m.verifyStagedPackage != nil:
+	// As in sync, a signer without a key fails the verification rather than
+	// falling back to another key or to none.
+	verifier := signatureVerifier(m.signer, m.check.kind == checkSkipped)
+	if verifier != nil && m.verifyStagedPackage != nil {
 		verifier = m.verifyStagedPackage
-	case m.signer.key != nil:
-		verifier = m.signer.key.VerifyPackage
-	default:
-		// Every check that does not skip resolves a key before the package
-		// is fetched; should one not have, the Columnar key checks it rather
-		// than nothing.
-		verifier = dbc.VerifyPackageSignature
 	}
 	return m, func() tea.Msg {
 		// InstallPackage closes the file on every return; the directory
@@ -868,7 +863,8 @@ func (m progressiveInstallModel) View() tea.View {
 
 		if s == m.state {
 			fmt.Fprintf(&b, "[%s] %s...", m.spinner.View(), s.String())
-			if s == stDownloading {
+			// An archive URL is downloaded without progress reports.
+			if s == stDownloading && m.input.source != sourceURL {
 				b.WriteString(" " + m.p.View())
 			}
 		} else {

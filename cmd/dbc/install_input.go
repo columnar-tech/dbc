@@ -237,7 +237,7 @@ func selectSignatureCheck(key signingKeyFlag, noKey, skip bool, in installInput)
 	case key.set && key.name == "":
 		return signatureCheck{}, errors.New("--signing-key needs the name of a [signing_keys] definition of the user config")
 	case key.set && noKey, (key.set || noKey) && skip:
-		return signatureCheck{}, errors.New("only one of --signing-key, --no-signing-key and --skip-package-signature-check can be used")
+		return signatureCheck{}, errors.New("only one of --signing-key, --no-signing-key and --skip-package-signature-check can be active")
 	case (key.set || noKey) && !in.direct():
 		return signatureCheck{}, errors.New("--signing-key and --no-signing-key apply only to an archive file or URL; a registry install uses the registry's signing key")
 	case skip:
