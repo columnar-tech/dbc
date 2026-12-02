@@ -29,6 +29,7 @@ import (
 
 	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/config"
+	"github.com/columnar-tech/dbc/internal/download"
 	"github.com/columnar-tech/dbc/internal/registryindex"
 	"github.com/go-faster/yaml"
 )
@@ -239,7 +240,10 @@ func (c *Client) Search(ctx context.Context, pattern string) ([]Driver, error) {
 	return filtered, totalErr
 }
 
-func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo) (*os.File, error) {
+// downloadPackage saves the archive of pkg to a file in a private temporary
+// directory. It fails without keeping a file when the archive is larger than
+// limit bytes.
+func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo, limit int64) (*os.File, error) {
 	if pkg.Path == nil {
 		return nil, fmt.Errorf("cannot download package for %s: no url set", pkg.Driver.Title)
 	}
@@ -255,6 +259,9 @@ func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo) (*os.File, er
 		return nil, fmt.Errorf("failed to download driver %s: %s", location, rsp.Status)
 	}
 	defer rsp.Body.Close()
+	if err := download.CheckLength(rsp.ContentLength, limit); err != nil {
+		return nil, fmt.Errorf("failed to download driver: %w", err)
+	}
 
 	// Name the file after the escaped URL path only: a query (for example a
 	// registry token) must not end up in the file name, and decoding could
@@ -277,9 +284,12 @@ func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo) (*os.File, er
 		return nil, fmt.Errorf("failed to create temp file to download to: %w", err)
 	}
 
-	if _, err = io.Copy(output, rsp.Body); err != nil {
+	if _, err = download.CopyLimited(output, rsp.Body, limit); err != nil {
 		output.Close()
 		output = nil
+		if errors.Is(err, download.ErrArchiveTooLarge) {
+			return nil, fmt.Errorf("failed to download driver: %w", err)
+		}
 		return nil, fmt.Errorf("failed to write driver file: %w", err)
 	}
 
@@ -289,7 +299,9 @@ func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo) (*os.File, er
 // Download fetches the tarball for pkg and returns its contents as an
 // io.ReadCloser. The caller is responsible for closing the returned body.
 // Auth credentials are resolved and injected automatically, including token
-// refresh on 401.
+// refresh on 401. Unlike Install, which refuses to save an archive over its
+// download limit, Download does not bound the stream; a caller that saves it
+// should limit how much it reads.
 func (c *Client) Download(ctx context.Context, pkg PkgInfo) (io.ReadCloser, error) {
 	if pkg.Path == nil {
 		return nil, fmt.Errorf("cannot download package for %s: no url set", pkg.Driver.Title)
@@ -366,7 +378,7 @@ func (c *Client) Install(ctx context.Context, cfg config.Config, driverName stri
 		}
 	}
 
-	f, err := c.downloadPackage(ctx, pkg)
+	f, err := c.downloadPackage(ctx, pkg, download.MaxArchiveBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download driver %s: %w", driverName, err)
 	}
