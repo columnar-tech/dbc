@@ -294,7 +294,7 @@ Installed some_driver 1.0.0 to /Users/user/Library/Application Support/ADBC/Driv
 
     Make note of the name "some_driver" printed above as this will be the name to use when loading the driver with a [Driver Manager](../concepts/driver_manager.md). i.e., `dbapi.connect(driver="some_driver")`.
 
-In v0.4.0, `--no-verify` is renamed to `--skip-package-signature-check`. The old name still works but prints a deprecation warning.
+In v0.4.0, `--no-verify` is renamed to `--skip-package-signature-check`. The old flag still works and prints a deprecation warning.
 
 ## GitHub Actions
 
