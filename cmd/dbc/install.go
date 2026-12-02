@@ -67,7 +67,7 @@ func parseDriverConstraint(driver string) (string, *semver.Constraints, error) {
 
 type InstallCmd struct {
 	// URI    url.URL `arg:"-u" placeholder:"URL" help:"Base URL for fetching drivers"`
-	Driver             string             `arg:"positional,required" help:"Driver to install, optionally with a version constraint (for example: mysql, mysql=0.1.0, mysql>=1,<2)"`
+	Driver             string             `arg:"positional,required" help:"Driver to install, optionally with a version constraint (for example: mysql, mysql=0.1.0, mysql>=1,<2), or a local path or HTTP(S) URL to a driver archive"`
 	Level              config.ConfigLevel `arg:"-l" help:"Config level to install to (user, system)"`
 	Json               bool               `arg:"--json" help:"Print output as JSON instead of plaintext"`
 	JsonStreamProgress bool               `arg:"--json-stream-progress" help:"Stream progress events as JSON lines (implies --json)"`
@@ -89,13 +89,33 @@ func (InstallCmd) Description() string {
 func (c InstallCmd) GetModelCustom(baseModel baseModel) tea.Model {
 	s := spinner.New()
 	s.Spinner = spinner.MiniDot
-	isLocal := strings.HasSuffix(c.Driver, ".tar.gz") || strings.HasSuffix(c.Driver, ".tgz")
+	driver := c.Driver
+	var archive *archiveURL
+	var inputErr error
+	isLocal := false
 	localPackagePath := ""
-	if isLocal {
+	switch {
+	case looksLikeURL(c.Driver):
+		a, err := parseArchiveURL(c.Driver)
+		switch {
+		case err != nil:
+			inputErr = err
+		case c.Registry != "":
+			inputErr = errors.New("--registry cannot be used to install an archive from a URL")
+		case c.Pre:
+			inputErr = errors.New("--pre cannot be used to install an archive from a URL")
+		default:
+			archive = &a
+			driver = a.id
+		}
+	case isArchiveName(c.Driver):
+		isLocal = true
 		localPackagePath = c.Driver
 	}
 	return progressiveInstallModel{
-		Driver:             c.Driver,
+		Driver:             driver,
+		archiveURL:         archive,
+		inputErr:           inputErr,
 		skipSignature:      c.SkipPackageSignatureCheck || c.NoVerify,
 		jsonOutput:         c.Json || c.JsonStreamProgress,
 		jsonStreamProgress: c.JsonStreamProgress,
@@ -118,7 +138,11 @@ func (c InstallCmd) GetModelCustom(baseModel baseModel) tea.Model {
 
 func (c InstallCmd) GetModel() tea.Model {
 	warnNoVerifyDeprecated(os.Stderr, c.NoVerify)
-	return c.GetModelCustom(defaultBaseModel())
+	m := c.GetModelCustom(defaultBaseModel())
+	if a := m.(progressiveInstallModel).archiveURL; a != nil && a.url.Scheme == "http" {
+		fmt.Fprintf(os.Stderr, "warning: %s uses plain HTTP, which does not encrypt the download; prefer an https URL\n", a)
+	}
+	return m
 }
 
 type packageInstallResultMsg struct {
@@ -130,6 +154,9 @@ type packageInstallResultMsg struct {
 type installVerificationStartedMsg struct{}
 
 type localInstallMsg struct{}
+
+// archiveURLDownloadMsg starts the download of an archive from its URL.
+type archiveURLDownloadMsg struct{}
 
 // fetchedArchive is a package archive ready to install. release, when not
 // nil, removes what fetching the archive left behind, such as the private
@@ -233,6 +260,10 @@ type progressiveInstallModel struct {
 	width, height    int
 	isLocal          bool
 	localPackagePath string
+	// archiveURL is the URL of an archive to install directly, and inputErr
+	// why the argument is not a valid one.
+	archiveURL *archiveURL
+	inputErr   error
 
 	alreadyInstalledChecksum string
 	jsonOut                  io.Writer
@@ -252,7 +283,13 @@ type progressiveInstallModel struct {
 }
 
 func (m progressiveInstallModel) Init() tea.Cmd {
-	if strings.HasSuffix(m.Driver, ".tar.gz") || strings.HasSuffix(m.Driver, ".tgz") {
+	if m.inputErr != nil {
+		return errCmd("%s", m.inputErr)
+	}
+	if m.archiveURL != nil {
+		return tea.Batch(m.spinner.Tick, func() tea.Msg { return archiveURLDownloadMsg{} })
+	}
+	if isArchiveName(m.Driver) {
 		if m.registrySource != nil {
 			return errCmd("--registry cannot be used to install a local archive")
 		}
@@ -332,6 +369,14 @@ func (m progressiveInstallModel) registrySourceIndex() (dbc.Index, error) {
 }
 
 func (m progressiveInstallModel) Preamble() string {
+	// Anything printed before a JSON document would break it, and an
+	// invalid argument installs nothing.
+	if m.jsonOutput || m.inputErr != nil {
+		return ""
+	}
+	if m.archiveURL != nil {
+		return "Installing from URL: " + m.archiveURL.String() + "\n\n"
+	}
 	if m.isLocal {
 		return "Installing from local package: " + m.localPackagePath + "\n\n"
 	}
@@ -614,17 +659,25 @@ func (m progressiveInstallModel) startDownloading() (tea.Model, tea.Cmd) {
 	}
 }
 
+// downloadArchiveURL downloads the archive of m.archiveURL without registry
+// credentials, within the download size limit.
+func (m progressiveInstallModel) downloadArchiveURL() tea.Msg {
+	f, err := m.downloadHTTP(context.Background(), dbc.PkgInfo{
+		Driver: dbc.Driver{Title: m.Driver, Path: m.Driver},
+		Path:   m.archiveURL.url,
+	})
+	if err != nil {
+		return err
+	}
+	return downloadedArchive(f)
+}
+
 func (m progressiveInstallModel) startInstalling(archive fetchedArchive) (tea.Model, tea.Cmd) {
 	m.state = stInstalling
 	if m.isLocal {
-		driverName := strings.TrimSuffix(
-			strings.TrimSuffix(filepath.Base(m.Driver), ".tar.gz"), ".tgz")
-		parts := strings.Split(driverName, "_"+config.PlatformTuple()+"_")
-		if len(parts) < 2 {
-			m.Driver = driverName
-		} else {
-			m.Driver = parts[0] // drivername_platform_arch_version grab drivername
-		}
+		// drivername_platform_arch_version.tar.gz names drivername; another
+		// name is the ID as it is.
+		m.Driver, _ = archiveDriverID(filepath.Base(m.Driver))
 	}
 
 	program := prog
@@ -696,6 +749,10 @@ func (m progressiveInstallModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case dbc.Index:
 		return m.searchForDriver(msg)
+	case archiveURLDownloadMsg:
+		m.state = stDownloading
+		m = m.addEvent("download.start")
+		return m, m.downloadArchiveURL
 	case localInstallMsg:
 		m.isLocal = true
 		if m.localPackagePath == "" {
@@ -782,7 +839,10 @@ func (m progressiveInstallModel) View() tea.View {
 
 	var b strings.Builder
 	for s := range stDone {
-		if m.isLocal && (s == stSearching || s == stDownloading) {
+		if (m.isLocal || m.archiveURL != nil) && s == stSearching {
+			continue
+		}
+		if m.isLocal && s == stDownloading {
 			continue
 		}
 
