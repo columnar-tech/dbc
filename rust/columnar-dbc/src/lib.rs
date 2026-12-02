@@ -183,11 +183,12 @@ impl Client {
     }
 
     /// Installs `name` where `dbc install` would without `-l` (see
-    /// [`InstallLocation::Default`]), verifying its signature with the signing
-    /// key of the selected package's registry (Columnar's key unless the
-    /// registry configures another). Verification runs before the driver is
-    /// installed, so a driver that fails it leaves any existing install in
-    /// place and an error is returned.
+    /// [`InstallLocation::Default`]), verifying its signature as the selected
+    /// package's registry configures: with its signing key (Columnar's key
+    /// unless it names another), or not at all for a registry declared
+    /// unsigned. Verification runs before the driver is installed, so a
+    /// driver that fails it leaves any existing install in place and an error
+    /// is returned.
     pub fn install(&self, name: &str) -> Result<Manifest, Error> {
         self.install_at(name, &InstallLocation::Default)
     }
