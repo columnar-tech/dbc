@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -472,7 +471,7 @@ func TestGlobalConfigSigningPolicy(t *testing.T) {
 		assert.False(t, policy.IsUnsigned(), name)
 	}
 	policy, err := cfg.SigningPolicy("file")
-	if runtime.GOOS == "js" {
+	if !keyFilesSupported {
 		assert.ErrorContains(t, err, "not supported in the browser")
 	} else {
 		// The relative key file is resolved against the config file and
