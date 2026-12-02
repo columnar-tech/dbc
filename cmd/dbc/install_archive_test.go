@@ -86,7 +86,7 @@ func (suite *SubcommandTestSuite) TestInstallLocalArchiveKeepsOriginal() {
 			sibling := filepath.Join(dir, "other-file")
 			suite.Require().NoError(os.WriteFile(sibling, []byte("keep"), 0o600))
 
-			m := InstallCmd{Driver: src.Name(), Level: suite.configLevel}.GetModelCustom(testBaseModel())
+			m := InstallCmd{Driver: src.Name(), Level: suite.configLevel}.GetModelCustom(directArchiveBaseModel(suite))
 			if tc.ok {
 				suite.runCmd(m)
 			} else {
@@ -96,6 +96,25 @@ func (suite *SubcommandTestSuite) TestInstallLocalArchiveKeepsOriginal() {
 			suite.FileExists(sibling)
 		})
 	}
+}
+
+// directArchiveBaseModel fails the test if installing a URL or local archive
+// fetches a registry index or downloads a registry package.
+func directArchiveBaseModel(suite *SubcommandTestSuite) baseModel {
+	base := testBaseModel()
+	base.getDriverRegistry = func() (dbc.Index, error) {
+		suite.Fail("a direct archive install fetched the registry indexes")
+		return nil, errors.New("unexpected registry index fetch")
+	}
+	base.getRegistryIndex = func(dbc.Registry) (dbc.Index, error) {
+		suite.Fail("a direct archive install fetched a registry index")
+		return nil, errors.New("unexpected registry index fetch")
+	}
+	base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) {
+		suite.Fail("a direct archive install downloaded a registry package")
+		return nil, errors.New("unexpected registry download")
+	}
+	return base
 }
 
 // archiveFileServer serves testdata archives under any directory, by their
@@ -124,7 +143,7 @@ func (suite *SubcommandTestSuite) TestInstallArchiveURL() {
 	for _, v := range []string{"TMPDIR", "TMP", "TEMP"} {
 		suite.T().Setenv(v, tmp)
 	}
-	base := testBaseModel()
+	base := directArchiveBaseModel(suite)
 	base.downloadHTTP = downloadHTTPPkg
 	// The file name says 9.9.9, but the version comes from the manifest.
 	u := srv.URL + "/releases/test-driver-1_" + config.PlatformTuple() + "_v9.9.9.tar.gz"
