@@ -69,7 +69,7 @@ func hashedRegistry(hash string) func() ([]dbc.Driver, error) {
 
 func hashedBaseModel(hash string) baseModel {
 	base := testBaseModel()
-	base.getDriverRegistry = hashedRegistry(hash)
+	base.getDriverRegistry = testIndexFetcher(hashedRegistry(hash))
 	return base
 }
 
@@ -270,7 +270,7 @@ func (suite *SubcommandTestSuite) TestFailedHashUpgradeKeepsExistingInstall() {
 	out := suite.assertFailedUpgradeKeepsInstall(
 		InstallCmd{Driver: "test-driver-1=1.1.0"},
 		baseModel{
-			getDriverRegistry: upgradeRegistry(testArchiveSHA256(suite, "test-driver-1.tar.gz"), strings.Repeat("0", 64)),
+			getDriverRegistry: testIndexFetcher(upgradeRegistry(testArchiveSHA256(suite, "test-driver-1.tar.gz"), strings.Repeat("0", 64))),
 			downloadPkg:       downloadTestPkg,
 		})
 	suite.Contains(out, "archive SHA-256 mismatch")
@@ -282,7 +282,7 @@ func (suite *SubcommandTestSuite) TestVersionMismatchUpgradeKeepsExistingInstall
 	out := suite.assertFailedUpgradeKeepsInstall(
 		InstallCmd{Driver: "test-driver-1=1.1.0"},
 		baseModel{
-			getDriverRegistry: upgradeRegistry(v1, v1),
+			getDriverRegistry: testIndexFetcher(upgradeRegistry(v1, v1)),
 			downloadPkg: func(dbc.PkgInfo) (*os.File, error) {
 				return os.Open(filepath.Join("testdata", "test-driver-1.tar.gz"))
 			},
@@ -360,7 +360,7 @@ func (suite *SubcommandTestSuite) TestInstallReplacesOtherBuildMetadata() {
 			return decoded.Drivers, nil
 		}
 		suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(baseModel{
-			getDriverRegistry: registry,
+			getDriverRegistry: testIndexFetcher(registry),
 			downloadPkg:       func(dbc.PkgInfo) (*os.File, error) { return os.Open(archive) },
 		}))
 		suite.driverIsInstalledWithVersion("test-driver-1", version, true)
@@ -374,7 +374,7 @@ func (suite *SubcommandTestSuite) TestFailedSignatureUpgradeKeepsExistingInstall
 	out := suite.assertFailedUpgradeKeepsInstall(
 		InstallCmd{Driver: "test-driver-1=1.1.0"},
 		baseModel{
-			getDriverRegistry: upgradeRegistry(testArchiveSHA256(suite, "test-driver-1.tar.gz"), tampered),
+			getDriverRegistry: testIndexFetcher(upgradeRegistry(testArchiveSHA256(suite, "test-driver-1.tar.gz"), tampered)),
 			downloadPkg: func(pkg dbc.PkgInfo) (*os.File, error) {
 				if pkg.Version.Minor() == 1 {
 					return os.Open(filepath.Join("testdata", "test-driver-1.1-tampered.tar.gz"))

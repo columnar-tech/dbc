@@ -34,6 +34,8 @@ import (
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/hostpath"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
+	"github.com/columnar-tech/dbc/internal/registryindex"
+	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
 func manifestToPackageInfo(m config.Manifest) dbc.PkgInfo {
@@ -55,7 +57,7 @@ func parseDriverConstraint(driver string) (string, *semver.Constraints, error) {
 	}
 
 	driverName := driver[:splitIdx]
-	constraints, err := semver.NewConstraint(strings.TrimSpace(driver[splitIdx:]))
+	constraints, err := resolution.ParseRegistryConstraint(strings.TrimSpace(driver[splitIdx:]))
 	if err != nil {
 		return "", nil, fmt.Errorf("invalid version constraint: %w", err)
 	}
@@ -214,7 +216,6 @@ type progressiveInstallModel struct {
 	isLocal          bool
 	localPackagePath string
 
-	registryErrors           error
 	alreadyInstalledChecksum string
 	jsonOut                  io.Writer
 	jsonErrorOutput          string // JSON error envelope to emit via FinalOutput
@@ -230,11 +231,6 @@ type progressiveInstallModel struct {
 	// signatureVerified is whether the installed package's signature was
 	// verified.
 	signatureVerified bool
-}
-
-type driversWithRegistryError struct {
-	drivers []dbc.Driver
-	err     error
 }
 
 func (m progressiveInstallModel) Init() tea.Cmd {
@@ -279,18 +275,18 @@ func (m progressiveInstallModel) Init() tea.Cmd {
 			return drivers
 		}
 
-		drivers, err := m.getDriverRegistry()
-		return driversWithRegistryError{
-			drivers: drivers,
-			err:     err,
+		index, err := m.getDriverRegistry()
+		if err != nil {
+			return fmt.Errorf("could not find driver: %w", redactRegistryError(err, m.getRegistries))
 		}
+		return index
 	})
 }
 
 // registrySourceIndex fetches the index of the registry that --registry
 // selects. A name refers to the user config, since dbc install does not
 // read a driver list. Any failure is an error; no other registry is used.
-func (m progressiveInstallModel) registrySourceIndex() ([]dbc.Driver, error) {
+func (m progressiveInstallModel) registrySourceIndex() (dbc.Index, error) {
 	var entries []dbc.RegistryEntry
 	if globalRegistryConfig != nil {
 		entries = globalRegistryConfig.Registries
@@ -480,7 +476,7 @@ func sameInstallRoot(a, b string) bool {
 	return hostpath.Equal(canonicalize(a), canonicalize(b))
 }
 
-func (m progressiveInstallModel) searchForDriver(list []dbc.Driver) (tea.Model, tea.Cmd) {
+func (m progressiveInstallModel) searchForDriver(index dbc.Index) (tea.Model, tea.Cmd) {
 	driverName, vers, err := parseDriverConstraint(m.Driver)
 	if err != nil {
 		return m, errCmd("%w", err)
@@ -495,35 +491,37 @@ func (m progressiveInstallModel) searchForDriver(list []dbc.Driver) (tea.Model, 
 	}
 	signing := m.signing
 	return m, func() tea.Msg {
-		// With --registry, list is that registry's complete index; otherwise
-		// the failed registries are passed on, since one with another signer
-		// might list the driver.
-		pkg, err := signing.ResolvePackage(list, m.registryErrors, driverName, func(candidate *dbc.Driver) (dbc.PkgInfo, error) {
-			if vers != nil {
-				return candidate.GetWithConstraint(vers, config.PlatformTuple())
-			}
-			return candidate.GetLatestPackage(config.PlatformTuple(), m.Pre)
-		})
+		platform := config.PlatformTuple()
+		selected, err := dbc.SelectRegistry(signing, index, registryRequest(driverName, vers, m.Pre, []string{platform}))
 		if err != nil {
 			if isSelectionError(err) {
 				return fmt.Errorf("%w\n%s", redactRegistryError(err, m.getRegistries), registryHint)
 			}
-			if pkg.Driver.Path == "" && m.registrySource != nil {
+			if errors.Is(err, dbc.ErrPackageMiss) && !selected.Found() && m.registrySource != nil {
 				return fmt.Errorf("could not find driver: driver `%s` is not in %s", driverName, m.registrySource)
 			}
-			if pkg.Driver.Path == "" {
-				return wrapWithRegistryContext(fmt.Errorf("could not find driver: %w", err), m.registryErrors)
+			if errors.Is(err, dbc.ErrPackageMiss) && !selected.Found() {
+				return wrapWithRegistryContext(fmt.Errorf("could not find driver: %w", err), redactRegistryError(registryindex.Failures(index), m.getRegistries))
 			}
-			if vers == nil && errors.Is(err, dbc.ErrPackageMiss) && !m.Pre && !pkg.Driver.HasNonPrerelease() {
+			if vers == nil && errors.Is(err, resolution.ErrPrereleaseFiltered) {
 				for _, cfg := range config.Get() {
 					if di, ok := cfg.Drivers[driverName]; ok && di.Version != nil && di.Version.Prerelease() != "" {
 						return fmt.Errorf("driver `%s` is already installed (version %s); only pre-release versions are available for this driver; to update, use: dbc install --pre %s", driverName, di.Version, driverName)
 					}
 				}
 			}
-			return err
+			if errors.Is(err, resolution.ErrPrereleaseFiltered) {
+				return fmt.Errorf("%w; try: dbc install --pre %s", err, driverName)
+			}
+			return redactRegistryError(err, m.getRegistries)
 		}
-
+		pkg, err := selected.Package(platform)
+		if err != nil {
+			return redactRegistryError(err, m.getRegistries)
+		}
+		if warning := registryWarning(selected, m.getRegistries); warning != "" {
+			fmt.Fprintln(os.Stderr, warning)
+		}
 		return pkg
 	}
 }
@@ -673,11 +671,7 @@ func (m progressiveInstallModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.p, cmd = m.p.Update(msg)
 		return m, cmd
-	case driversWithRegistryError:
-		m.registryErrors = msg.err
-		return m.searchForDriver(msg.drivers)
-	case []dbc.Driver:
-		// For backwards compatibility, still handle plain driver list
+	case dbc.Index:
 		return m.searchForDriver(msg)
 	case localInstallMsg:
 		m.isLocal = true

@@ -69,7 +69,7 @@ func (r *twoRegistries) index(reg *dbc.Registry, onlyFirstVersion bool) ([]dbc.D
 func (r *twoRegistries) base() baseModel {
 	return baseModel{
 		downloadPkg: downloadTestPkg,
-		getDriverRegistry: func() ([]dbc.Driver, error) {
+		getDriverRegistry: testIndexFetcher(func() ([]dbc.Driver, error) {
 			r.merged++
 			first, err := r.index(&r.first, true)
 			if err != nil {
@@ -80,9 +80,9 @@ func (r *twoRegistries) base() baseModel {
 				return nil, err
 			}
 			return append(first, second...), nil
-		},
+		}),
 		getRegistries: func() ([]dbc.Registry, error) { return []dbc.Registry{r.first, r.second}, nil },
-		getRegistryIndex: func(reg dbc.Registry) ([]dbc.Driver, error) {
+		getRegistryIndex: testSingleIndexFetcher(func(reg dbc.Registry) ([]dbc.Driver, error) {
 			switch reg.BaseURL.String() {
 			case firstRegistryURL:
 				return r.index(&r.first, true)
@@ -93,7 +93,7 @@ func (r *twoRegistries) base() baseModel {
 				return r.index(&r.second, false)
 			}
 			return nil, errors.New("unexpected registry " + reg.BaseURL.String())
-		},
+		}),
 	}
 }
 
@@ -394,12 +394,12 @@ func (suite *SubcommandTestSuite) TestAddDetectsAConcurrentChangeOfTheSourceRegi
 	listPath := suite.writeList(both("first", "second"))
 	base := regs.base()
 	fetch := base.getRegistryIndex
-	base.getRegistryIndex = func(reg dbc.Registry) ([]dbc.Driver, error) {
+	base.getRegistryIndex = testSingleIndexFetcher(func(reg dbc.Registry) ([]dbc.Driver, error) {
 		// Another process swaps the names meanwhile; the registry URLs and
 		// their order stay the same.
 		suite.writeList(both("second", "first"))
-		return fetch(reg)
-	}
+		return registryDrivers(fetch(reg))
+	})
 	out := suite.runCmdErr(AddCmd{Path: listPath, Driver: []string{"test-driver-1"}, Registry: "second"}.GetModelCustom(base))
 	suite.Contains(out, "the registry that driver test-driver-1 is taken from changed")
 	data, err := os.ReadFile(listPath)

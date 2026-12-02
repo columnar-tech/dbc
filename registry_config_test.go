@@ -711,43 +711,41 @@ func TestSearchPriorityAcrossRegistryTiers(t *testing.T) {
 		"resolved package URL must be rooted at the project tier; got %q", pkg.Path.String())
 }
 
-func TestResolvePackageFirstSuitable(t *testing.T) {
-	decode := func(version string) Driver {
-		d := Driver{
-			Path:     "shared",
-			Registry: &Registry{BaseURL: mustParseURL("http://registry.test")},
+func TestSelectRegistryVersionPriority(t *testing.T) {
+	registry := func(name string, versions ...string) Driver {
+		d := Driver{Path: "shared", Registry: &Registry{Name: name, BaseURL: mustParseURL("https://" + name + ".test")}}
+		for _, version := range versions {
+			d.PkgInfo = append(d.PkgInfo, pkginfo{Version: semver.MustParse(version), Packages: []pkgEntry{{PlatformTuple: "linux_amd64"}}})
 		}
-		require.NoError(t, yaml.Unmarshal([]byte("pkginfo:\n - version: "+version+"\n   packages:\n    - platform: linux_amd64\n"), &d))
 		return d
 	}
-	stable := func(d *Driver) (PkgInfo, error) {
-		return d.GetLatestPackage("linux_amd64", false)
+	drivers := []Driver{registry("user", "1.5.0", "2.0.0"), registry("public", "2.0.0", "3.0.0"),
+		registry("private", "0.9.0", "1.0.0", "4.0.0-beta.1")}
+	for _, tc := range []struct {
+		name, constraint, version, registry string
+		pre                                 bool
+	}{
+		{"latest", "", "3.0.0", "public", false},
+		{"prerelease", "", "4.0.0-beta.1", "private", true},
+		{"range", ">=1.0.0", "3.0.0", "public", false},
+		{"tied", "=2.0.0", "2.0.0", "user", false},
+		{"older", "=0.9.0", "0.9.0", "private", false},
+		{"user", "=1.5.0", "1.5.0", "user", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg, err := selectTestPackage(&SigningOperation{}, drivers, nil, Request{
+				Name: "shared", Constraint: tc.constraint, Targets: []string{"linux_amd64"}, AllowPrerelease: tc.pre,
+			}, "linux_amd64")
+			require.NoError(t, err)
+			assert.Equal(t, tc.version, pkg.Version.String())
+			assert.Equal(t, tc.registry, pkg.Driver.Registry.Name)
+		})
 	}
-	pkg, err := (&SigningOperation{}).ResolvePackage([]Driver{
-		decode("2.0.0-beta.1"),
-		decode("0.7.0"),
-	}, nil, "shared", stable)
-	require.NoError(t, err)
-	assert.Equal(t, "0.7.0", pkg.Version.String())
-	prerelease := decode("2.0.0-beta.1")
-	_, err = prerelease.GetLatestPackage("linux_amd64", false)
+	_, err := registry("private", "4.0.0-beta.1").GetLatestPackage("linux_amd64", false)
 	require.ErrorIs(t, err, ErrPackageMiss)
-	pkg, err = (&SigningOperation{}).ResolvePackage([]Driver{prerelease, decode("0.7.0")}, nil, "shared", func(d *Driver) (PkgInfo, error) {
-		return d.GetLatestPackage("linux_amd64", true)
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "2.0.0-beta.1", pkg.Version.String())
-	pkg, err = (&SigningOperation{}).ResolvePackage([]Driver{decode("0.7.0"), decode("1.0.0")}, nil, "shared", stable)
-	require.NoError(t, err)
-	assert.Equal(t, "0.7.0", pkg.Version.String())
-	constraint, err := semver.NewConstraint("=0.7.0")
-	require.NoError(t, err)
-	pkg, err = (&SigningOperation{}).ResolvePackage([]Driver{decode("1.0.0"), decode("0.7.0")}, nil, "shared", func(d *Driver) (PkgInfo, error) { return d.GetWithConstraint(constraint, "linux_amd64") })
-	require.NoError(t, err)
-	assert.Equal(t, "0.7.0", pkg.Version.String())
 }
 
-func TestResolvePackageEmptyPackageInfo(t *testing.T) {
+func TestSelectRegistryEmptyPackageInfo(t *testing.T) {
 	for _, packageInfo := range []string{"", "pkginfo: []\n"} {
 		for _, allowPrerelease := range []bool{false, true} {
 			for _, fallback := range []bool{false, true} {
@@ -768,13 +766,13 @@ func TestResolvePackageEmptyPackageInfo(t *testing.T) {
 					var pkg PkgInfo
 					var err error
 					require.NotPanics(t, func() {
-						pkg, err = (&SigningOperation{}).ResolvePackage(drivers, nil, "shared", func(d *Driver) (PkgInfo, error) {
-							return d.GetLatestPackage("linux_amd64", allowPrerelease)
-						})
+						pkg, err = selectTestPackage(&SigningOperation{}, drivers, nil, Request{
+							Name: "shared", Targets: []string{"linux_amd64"}, AllowPrerelease: allowPrerelease,
+						}, "linux_amd64")
 					})
 					if fallback {
 						require.NoError(t, err)
-						assert.Same(t, registry, pkg.Driver.Registry)
+						assert.Equal(t, registry.BaseURL, pkg.Driver.Registry.BaseURL)
 						assert.Equal(t, "1.0.0", pkg.Version.String())
 					} else {
 						require.EqualError(t, err, "driver `shared` not found")
@@ -787,7 +785,7 @@ func TestResolvePackageEmptyPackageInfo(t *testing.T) {
 	}
 }
 
-func TestResolvePackageHostCompatibility(t *testing.T) {
+func TestSelectRegistryHostCompatibility(t *testing.T) {
 	for _, packages := range []string{"[]", "[{platform: macos_arm64}]"} {
 		t.Run(packages, func(t *testing.T) {
 			first := Driver{Path: "shared", Registry: &Registry{BaseURL: mustParseURL("https://first.test")}}
@@ -798,56 +796,42 @@ func TestResolvePackageHostCompatibility(t *testing.T) {
 			c, err := semver.NewConstraint(">=1.0.0")
 			require.NoError(t, err)
 
-			for _, selectPackage := range []func(*Driver) (PkgInfo, error){
-				func(d *Driver) (PkgInfo, error) { return d.GetLatestPackage("linux_amd64", false) },
-				func(d *Driver) (PkgInfo, error) { return d.GetWithConstraint(c, "linux_amd64") },
-			} {
-				pkg, err := (&SigningOperation{}).ResolvePackage(drivers, nil, "shared", selectPackage)
+			for _, constraint := range []string{"", c.String(), "=2.0.0"} {
+				pkg, err := selectTestPackage(&SigningOperation{}, drivers, nil,
+					Request{Name: "shared", Constraint: constraint, Targets: []string{"linux_amd64"}}, "linux_amd64")
 				require.NoError(t, err)
-				assert.Equal(t, "1.0.0", pkg.Version.String())
-				assert.Same(t, first.Registry, pkg.Driver.Registry)
+				assert.Equal(t, "2.0.0", pkg.Version.String())
+				assert.Equal(t, fallback.Registry.BaseURL, pkg.Driver.Registry.BaseURL)
 			}
 
 			latest, err := first.GetLatestVersionAnyPlatform(c, false)
 			require.NoError(t, err)
 			assert.Equal(t, "2.0.0", latest.String())
-			exact, err := semver.NewConstraint("=2.0.0")
-			require.NoError(t, err)
-			pkg, err := (&SigningOperation{}).ResolvePackage(drivers, nil, "shared", func(d *Driver) (PkgInfo, error) {
-				return d.GetWithConstraint(exact, "linux_amd64")
-			})
+			_, err = selectTestPackage(&SigningOperation{}, []Driver{first}, nil,
+				Request{Name: "shared", Exact: semver.MustParse("2.0.0"), Targets: []string{"linux_amd64"}}, "linux_amd64")
 			require.EqualError(t, err, "no package found for platform 'linux_amd64'")
-			assert.NotErrorIs(t, err, ErrPackageMiss)
-			assert.Same(t, first.Registry, pkg.Driver.Registry)
+			assert.ErrorIs(t, err, ErrPackageMiss)
 		})
 	}
 }
 
-func TestResolvePackageMissingVersion(t *testing.T) {
+func TestSelectRegistryMissingVersion(t *testing.T) {
 	first := Driver{Path: "shared", Registry: &Registry{BaseURL: mustParseURL("https://first.test")}}
 	require.NoError(t, yaml.Unmarshal([]byte("pkginfo: [{}]"), &first))
 	fallback := Driver{Path: "shared", Registry: &Registry{BaseURL: mustParseURL("https://fallback.test")}}
 	require.NoError(t, yaml.Unmarshal([]byte("pkginfo: [{version: 1.0.0, packages: [{platform: linux_amd64}]}]"), &fallback))
-	const platform = "linux_amd64"
-	c, err := semver.NewConstraint(">=1.0.0")
-	require.NoError(t, err)
-	for name, selectPackage := range map[string]func(*Driver) (PkgInfo, error){
-		"stable":      func(d *Driver) (PkgInfo, error) { return d.GetLatestPackage(platform, false) },
-		"prerelease":  func(d *Driver) (PkgInfo, error) { return d.GetLatestPackage(platform, true) },
-		"constrained": func(d *Driver) (PkgInfo, error) { return d.GetWithConstraint(c, platform) },
-		"exact": func(d *Driver) (PkgInfo, error) {
-			return d.GetPackage(semver.MustParse("1.0.0"), platform, true)
-		},
-		"project": func(d *Driver) (PkgInfo, error) {
-			version, err := d.GetLatestVersionAnyPlatform(nil, true)
-			return PkgInfo{Version: version}, err
-		},
+	targets := []string{"linux_amd64"}
+	for name, req := range map[string]Request{
+		"stable":      {Name: "shared", Targets: targets},
+		"prerelease":  {Name: "shared", Targets: targets, AllowPrerelease: true},
+		"constrained": {Name: "shared", Targets: targets, Constraint: ">=1.0.0"},
+		"exact":       {Name: "shared", Targets: targets, Exact: semver.MustParse("1.0.0")},
+		"project":     {Name: "shared", AllowPrerelease: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			pkg, err := (&SigningOperation{}).ResolvePackage([]Driver{first, fallback}, nil, "shared", selectPackage)
+			_, err := selectTestPackage(&SigningOperation{}, []Driver{first, fallback}, nil, req, targets[0])
 			require.EqualError(t, err, "invalid package metadata for driver shared: missing version")
 			assert.NotErrorIs(t, err, ErrPackageMiss)
-			assert.Same(t, first.Registry, pkg.Driver.Registry)
 		})
 	}
 }
@@ -886,7 +870,7 @@ func identities(f func(*Registry) (string, error)) func(*Registry) (signerIdenti
 	}
 }
 
-func TestResolvePackageRequiresTheSameSigner(t *testing.T) {
+func TestSelectRegistryRequiresTheSameSigner(t *testing.T) {
 	first := &Registry{Name: "first", BaseURL: mustParseURL("https://user:secret@first.test/r?token=t")}
 	second := &Registry{BaseURL: mustParseURL("https://second.test")}
 	third := &Registry{BaseURL: mustParseURL("https://third.test")}
@@ -899,24 +883,15 @@ func TestResolvePackageRequiresTheSameSigner(t *testing.T) {
 	}
 	signers := map[*Registry]string{first: "key A", second: "key A", third: "key B"}
 	signerOf := identities(func(r *Registry) (string, error) { return signers[r], nil })
-	latest := func(d *Driver) (PkgInfo, error) { return d.GetLatestPackage("linux_amd64", false) }
-
-	// The same signer: the #584 fallback from a registry without a matching
-	// version to the next one still works.
-	pkg, err := resolvePackage([]Driver{driver(first), driver(second, "1.0.0"), {Path: "other", Registry: third}}, nil, "shared", latest, signerOf)
+	req := Request{Name: "shared", Targets: []string{"linux_amd64"}}
+	pkg, err := selectTestPackage(&SigningOperation{}, []Driver{driver(first), driver(second, "1.0.0"), {Path: "other", Registry: third}}, nil, req, "linux_amd64")
 	require.NoError(t, err)
-	assert.Same(t, second, pkg.Driver.Registry)
+	assert.Equal(t, second.BaseURL, pkg.Driver.Registry.BaseURL)
 
-	// Different signers conflict even when only one registry has a version,
-	// and before any package is selected.
-	selected := false
-	_, err = resolvePackage([]Driver{driver(first, "1.0.0"), driver(third)}, nil, "shared", func(d *Driver) (PkgInfo, error) {
-		selected = true
-		return latest(d)
-	}, signerOf)
+	// Different signers conflict even when only one registry has a version.
+	err = checkRegistrySigners([]Driver{driver(first, "1.0.0"), driver(third)}, nil, "shared", signerOf)
 	var conflict *SignerConflictError
 	require.ErrorAs(t, err, &conflict)
-	assert.False(t, selected)
 	assert.Equal(t, []*Registry{first, third}, conflict.Registries)
 	assert.Equal(t, []string{"key A", "key B"}, conflict.Signers)
 	assert.Contains(t, err.Error(), "https://first.test/r [first] (key A), https://third.test (key B)")
@@ -926,21 +901,20 @@ func TestResolvePackageRequiresTheSameSigner(t *testing.T) {
 	// A failure to identify a signer is an error, but a single registry
 	// without failed ones is not compared, so its key is not read.
 	unreadable := identities(func(*Registry) (string, error) { return "", errors.New("cannot read the key") })
-	_, err = resolvePackage([]Driver{driver(first, "1.0.0"), driver(second)}, nil, "shared", latest, unreadable)
+	err = checkRegistrySigners([]Driver{driver(first, "1.0.0"), driver(second)}, nil, "shared", unreadable)
 	assert.ErrorContains(t, err, "cannot read the key")
-	pkg, err = resolvePackage([]Driver{driver(first, "1.0.0")}, nil, "shared", latest, unreadable)
+	err = checkRegistrySigners([]Driver{driver(first, "1.0.0")}, nil, "shared", unreadable)
 	require.NoError(t, err)
-	assert.Same(t, first, pkg.Driver.Registry)
 
 	// The built-in identity is the same for every registry.
-	pkg, err = (&SigningOperation{}).ResolvePackage([]Driver{driver(first), driver(third, "1.0.0")}, nil, "shared", latest)
+	pkg, err = selectTestPackage(&SigningOperation{}, []Driver{driver(first), driver(third, "1.0.0")}, nil, req, "linux_amd64")
 	require.NoError(t, err)
-	assert.Same(t, third, pkg.Driver.Registry)
+	assert.Equal(t, third.BaseURL, pkg.Driver.Registry.BaseURL)
 }
 
-// TestResolvePackageMissingIndex pins that a missing index stops resolution
+// TestSelectRegistryMissingIndex pins that a missing index stops resolution
 // only when its registry might list the driver with another signer.
-func TestResolvePackageMissingIndex(t *testing.T) {
+func TestSelectRegistryMissingIndex(t *testing.T) {
 	public := &Registry{BaseURL: mustParseURL("https://public.test")}
 	private := &Registry{BaseURL: mustParseURL("https://user:secret@private.test/r?token=t")}
 	sameKey := &Registry{BaseURL: mustParseURL("https://same.test")}
@@ -949,30 +923,25 @@ func TestResolvePackageMissingIndex(t *testing.T) {
 	signerOf := identities(func(r *Registry) (string, error) { return signers[r], nil })
 	listed := Driver{Path: "shared", Registry: public,
 		PkgInfo: []pkginfo{{Version: semver.MustParse("1.0.0"), Packages: []pkgEntry{{PlatformTuple: "linux_amd64"}}}}}
-	latest := func(d *Driver) (PkgInfo, error) { return d.GetLatestPackage("linux_amd64", false) }
+	req := Request{Name: "shared", Targets: []string{"linux_amd64"}}
 	failed := func(r *Registry) error { return &RegistryIndexError{Registry: r, Err: ErrUnauthorized} }
 
 	// The built-in registries share a signer: a failed private registry,
 	// even ranked above the public one, does not block a public driver.
-	pkg, err := (&SigningOperation{}).ResolvePackage([]Driver{listed}, errors.Join(failed(private)), "shared", latest)
+	pkg, err := selectTestPackage(&SigningOperation{}, []Driver{listed}, errors.Join(failed(private)), req, "linux_amd64")
 	require.NoError(t, err)
-	assert.Same(t, public, pkg.Driver.Registry)
+	assert.Equal(t, public.BaseURL, pkg.Driver.Registry.BaseURL)
 
 	// The failure may come wrapped, as the CLI redacts it.
-	pkg, err = resolvePackage([]Driver{listed}, fmt.Errorf("redacted: %w", errors.Join(failed(private), failed(sameKey))), "shared", latest, signerOf)
+	err = checkRegistrySigners([]Driver{listed}, fmt.Errorf("redacted: %w", errors.Join(failed(private), failed(sameKey))), "shared", signerOf)
 	require.NoError(t, err)
-	assert.Same(t, public, pkg.Driver.Registry)
 
 	// Without a listing registry, failed registries with one signer leave
 	// the driver not found.
-	_, err = resolvePackage(nil, errors.Join(failed(private), failed(sameKey)), "shared", latest, signerOf)
+	_, err = selectTestPackage(&SigningOperation{}, nil, errors.Join(failed(private), failed(sameKey)), req, "linux_amd64")
 	require.ErrorContains(t, err, "not found")
 	assert.NotErrorIs(t, err, ErrIncompleteIndex)
 
-	noSelection := func(d *Driver) (PkgInfo, error) {
-		t.Fatal("no package may be selected while a registry with another signer is missing")
-		return PkgInfo{}, nil
-	}
 	for _, tc := range []struct {
 		name     string
 		drivers  []Driver
@@ -997,7 +966,7 @@ func TestResolvePackageMissingIndex(t *testing.T) {
 			if tc.signerOf == nil {
 				tc.signerOf = signerOf
 			}
-			_, err := resolvePackage(tc.drivers, tc.indexErr, "shared", noSelection, tc.signerOf)
+			err := checkRegistrySigners(tc.drivers, tc.indexErr, "shared", tc.signerOf)
 			require.ErrorIs(t, err, ErrIncompleteIndex)
 			assert.ErrorContains(t, err, tc.want)
 			assert.NotContains(t, err.Error(), "secret")
@@ -1006,7 +975,7 @@ func TestResolvePackageMissingIndex(t *testing.T) {
 	}
 
 	// The failure of each registry stays available.
-	_, err = resolvePackage([]Driver{listed}, errors.Join(failed(otherKey)), "shared", noSelection, signerOf)
+	err = checkRegistrySigners([]Driver{listed}, errors.Join(failed(otherKey)), "shared", signerOf)
 	require.ErrorIs(t, err, ErrUnauthorized)
 	var indexError *RegistryIndexError
 	require.ErrorAs(t, err, &indexError)

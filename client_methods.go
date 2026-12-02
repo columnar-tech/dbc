@@ -29,6 +29,7 @@ import (
 
 	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/config"
+	"github.com/columnar-tech/dbc/internal/registryindex"
 	"github.com/go-faster/yaml"
 )
 
@@ -159,25 +160,69 @@ func (c *Client) getDriverListFromIndex(ctx context.Context, index *Registry) ([
 	return result, nil
 }
 
-// Search searches for drivers matching the given pattern across all registries.
-func (c *Client) Search(ctx context.Context, pattern string) ([]Driver, error) {
-	var (
-		allDrivers []Driver
-		errs       []error
-	)
-
+// FetchIndex fetches the complete indexes in configured registry order.
+// A partial fetch returns a snapshot for SelectRegistry to check. A failure
+// of every configured registry returns an error.
+func (c *Client) FetchIndex(ctx context.Context) (Index, error) {
+	registries := make([]Registry, len(c.registries))
 	for i := range c.registries {
-		drivers, err := c.getDriverListFromIndex(ctx, &c.registries[i])
+		registries[i] = copyRegistryMetadata(&c.registries[i])
+	}
+	index := c.fetchIndexes(ctx, registries)
+	if registryindex.Succeeded(index) == 0 && registryindex.Failures(index) != nil {
+		return nil, registryindex.Failures(index)
+	}
+	return index, nil
+}
+
+// FetchRegistryIndex fetches only the configured registry at endpoint. It
+// fails when no configured registry or more than one has that endpoint, for
+// example when WithRegistries lists it twice with different signing policies.
+func (c *Client) FetchRegistryIndex(ctx context.Context, endpoint *url.URL) (Index, error) {
+	var matches []Registry
+	if endpoint != nil {
+		for i := range c.registries {
+			if registryURLKey(c.registries[i].BaseURL) == registryURLKey(endpoint) {
+				matches = append(matches, copyRegistryMetadata(&c.registries[i]))
+			}
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return nil, errors.New("registry is not configured")
+	case 1:
+	default:
+		return nil, fmt.Errorf("registry is ambiguous: it matches %d configured registries", len(matches))
+	}
+	index := c.fetchIndexes(ctx, matches)
+	if err := registryindex.Failures(index); err != nil {
+		return nil, err
+	}
+	return index, nil
+}
+
+func (c *Client) fetchIndexes(ctx context.Context, registries []Registry) Index {
+	var allDrivers []Driver
+	var errs []error
+	succeeded := 0
+	for i := range registries {
+		registry := &registries[i]
+		drivers, err := c.getDriverListFromIndex(ctx, registry)
 		if err != nil {
-			errs = append(errs, &RegistryIndexError{Registry: &c.registries[i], Err: err})
+			errs = append(errs, &RegistryIndexError{Registry: registry, Err: err})
 			continue
 		}
-		c.registries[i].Drivers = drivers
+		succeeded++
+		registry.Drivers = drivers
 		allDrivers = append(allDrivers, drivers...)
 	}
-	// One joined error per failed registry.
-	totalErr := errors.Join(errs...)
+	return registryindex.New(allDrivers, succeeded, errors.Join(errs...))
+}
 
+// Search searches for drivers matching the given pattern across all registries.
+func (c *Client) Search(ctx context.Context, pattern string) ([]Driver, error) {
+	index := c.fetchIndexes(ctx, c.registries)
+	allDrivers, totalErr := registryindex.Entries(index), registryindex.Failures(index)
 	if pattern == "" {
 		return allDrivers, totalErr
 	}
@@ -289,16 +334,21 @@ func (c *Client) Install(ctx context.Context, cfg config.Config, driverName stri
 		opt(&o)
 	}
 
-	drivers, searchErr := c.Search(ctx, driverName)
-	// Without any listed driver, the registry errors are the explanation.
-	if searchErr != nil && len(drivers) == 0 {
-		return nil, fmt.Errorf("failed to search for driver %s: %w", driverName, searchErr)
+	index, err := c.FetchIndex(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to search for driver %s: %w", driverName, err)
 	}
-	// The signer check and the verification below use the same keys. A
-	// failed registry is an error only if it might list the driver with
-	// another signer; see SigningOperation.ResolvePackage.
+	// Keep signer selection and package verification in the same operation.
 	var signing SigningOperation
-	pkg, err := signing.ResolvePackage(drivers, searchErr, driverName, func(d *Driver) (PkgInfo, error) { return d.GetLatestPackage(config.PlatformTuple(), false) })
+	platform := config.PlatformTuple()
+	selected, err := SelectRegistry(&signing, index, Request{Name: driverName, Targets: []string{platform}})
+	if err != nil {
+		if !selected.Found() && errors.Is(err, ErrPackageMiss) {
+			err = errors.Join(err, copyIndexFailures(registryindex.Failures(index)))
+		}
+		return nil, fmt.Errorf("failed to get package for driver %s: %w", driverName, err)
+	}
+	pkg, err := selected.Package(platform)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get package for driver %s: %w", driverName, err)
 	}

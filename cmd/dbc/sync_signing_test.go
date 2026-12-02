@@ -102,9 +102,9 @@ func signedBase(policy dbc.SigningPolicy, archive string) baseModel {
 		return os.Open(p)
 	}
 	return baseModel{
-		getDriverRegistry: index,
+		getDriverRegistry: testIndexFetcher(index),
 		getRegistries:     func() ([]dbc.Registry, error) { return []dbc.Registry{registry}, nil },
-		getRegistryIndex:  func(dbc.Registry) ([]dbc.Driver, error) { return index() },
+		getRegistryIndex:  testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return index() }),
 		downloadPkg:       download,
 	}
 }

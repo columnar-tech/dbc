@@ -22,7 +22,7 @@ import (
 )
 
 // SigningOperation resolves the signing keys of one operation, such as one
-// install, lock or sync. Within it, the signer check of ResolvePackage, the
+// install, lock or sync. Within it, the signer check of SelectRegistry, the
 // verification of packages and the key that a lock file pins all use the
 // same certificate of a signing key definition, even when the key is read
 // from a public_key_file that changes meanwhile. A key file is read only
@@ -66,39 +66,6 @@ func (o *SigningOperation) registryKey(r *Registry) (*SigningKey, error) {
 		return o.ResolveKey(SigningPolicy{})
 	}
 	return o.ResolveKey(r.Signing)
-}
-
-// ResolvePackage chooses the package of a driver that is not pinned yet.
-// drivers is the merged index of the registries in priority order, and
-// indexErr the error Client.Search returned with it.
-//
-// All registries that list the driver, whatever their versions and
-// platforms, must verify their packages with the same signer; otherwise it
-// returns a SignerConflictError. Two keys are the same signer when their
-// certificates are identical, and every unsigned registry is a signer of its
-// own. A registry whose index is missing (a RegistryIndexError in indexErr)
-// might list the driver too, so its signer, which is known from its
-// configuration, must be the same as well: the same as that of the
-// registries that list the driver, or, when none does, the same as that of
-// the other failed registries. Otherwise, or when a failure cannot be
-// attributed to a registry or its signer cannot be determined, it returns
-// ErrIncompleteIndex. A failed registry with the same signer is skipped, as
-// the registries that list the driver could replace it anyway. Signers are
-// only compared, and keys only read for it, when several registries list the
-// driver or an index is missing.
-//
-// Among the registries that list the driver, matching entries are tried in
-// order, advancing only on ErrPackageMiss. The returned package identifies
-// the selected driver on success or a terminal error. If all matching
-// entries miss, it identifies the first matching driver and returns that
-// entry's error. If no entry matches, it returns a zero package and a
-// driver-not-found error.
-//
-// To resolve from one registry only, pass that registry's index alone.
-// It is for registry indexes only; callers resolve packages from other
-// sources separately.
-func (o *SigningOperation) ResolvePackage(drivers []Driver, indexErr error, name string, selectPackage func(*Driver) (PkgInfo, error)) (PkgInfo, error) {
-	return resolvePackage(drivers, indexErr, name, selectPackage, o.signerIdentity)
 }
 
 // signerIdentity tells which signer verifies the packages of a registry.

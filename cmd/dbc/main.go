@@ -203,14 +203,14 @@ var getDriverRegistry = defaultGetDriverRegistry
 
 // defaultGetDriverRegistry searches every registry of the process-wide
 // client.
-func defaultGetDriverRegistry() ([]dbc.Driver, error) {
+func defaultGetDriverRegistry() (dbc.Index, error) {
 	if err := initDBCClient(); err != nil {
 		return nil, fmt.Errorf("failed to initialize client: %w", err)
 	}
 	if len(dbcClient.Registries()) == 0 {
 		return nil, errNoRegistries
 	}
-	return dbcClient.Search(context.Background(), "")
+	return dbcClient.FetchIndex(context.Background())
 }
 
 // errNoRegistries is returned where a command needs the drivers of the
@@ -227,13 +227,10 @@ func configuredRegistries() ([]dbc.Registry, error) {
 
 // fetchRegistryIndex fetches the index of one registry only. Unlike a search
 // over all registries, any failure is an error.
-func fetchRegistryIndex(r dbc.Registry) ([]dbc.Driver, error) {
+func fetchRegistryIndex(r dbc.Registry) (dbc.Index, error) {
 	if startupRegistryConfigErr != nil {
 		return nil, startupRegistryConfigErr
 	}
-	// Keep everything the configuration says about the registry, such as how
-	// its packages are verified once a registry can name its signing key,
-	// only not the drivers of an earlier fetch.
 	r.Drivers = nil
 	opts := []dbc.Option{dbc.WithRegistries([]dbc.Registry{r})}
 	if globalRegistryConfig != nil {
@@ -242,11 +239,11 @@ func fetchRegistryIndex(r dbc.Registry) ([]dbc.Driver, error) {
 	if userAgentSuffix != "" {
 		opts = append(opts, dbc.WithUserAgentSuffix(userAgentSuffix))
 	}
-	c, err := dbc.NewClient(opts...)
+	client, err := dbc.NewClient(opts...)
 	if err != nil {
 		return nil, err
 	}
-	return c.Search(context.Background(), "")
+	return client.FetchRegistryIndex(context.Background(), r.BaseURL)
 }
 
 func findDriver(name string, drivers []dbc.Driver) (dbc.Driver, error) {
@@ -285,12 +282,12 @@ func getConfig(c config.ConfigLevel) config.Config {
 }
 
 type baseModel struct {
-	getDriverRegistry func() ([]dbc.Driver, error)
+	getDriverRegistry func() (dbc.Index, error)
 	downloadPkg       func(p dbc.PkgInfo) (*os.File, error)
 	// getRegistries lists the configured registries without fetching an index.
 	getRegistries func() ([]dbc.Registry, error)
 	// getRegistryIndex fetches the index of a single registry.
-	getRegistryIndex func(dbc.Registry) ([]dbc.Driver, error)
+	getRegistryIndex func(dbc.Registry) (dbc.Index, error)
 	// downloadHTTP downloads the archive of a driver with an HTTP source and
 	// fetchHTTP reads a small file of one, such as a checksum file, both
 	// without registry credentials.

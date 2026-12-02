@@ -280,7 +280,7 @@ func (suite *SubcommandTestSuite) TestSearchCmdPartialRegistryFailure() {
 
 	// The search should succeed and display a warning about the failed registry
 	m := SearchCmd{}.GetModelCustom(
-		baseModel{getDriverRegistry: partialFailingRegistry, downloadPkg: downloadTestPkg})
+		baseModel{getDriverRegistry: testIndexFetcher(partialFailingRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 
 	// Should show warning about registry failure
@@ -301,7 +301,7 @@ func (suite *SubcommandTestSuite) TestSearchCmdCompleteRegistryFailure() {
 	}
 
 	m := SearchCmd{}.GetModelCustom(
-		baseModel{getDriverRegistry: completeFailingRegistry, downloadPkg: downloadTestPkg})
+		baseModel{getDriverRegistry: testIndexFetcher(completeFailingRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmdErr(m)
 
 	// Should show the error
@@ -319,7 +319,7 @@ func (suite *SubcommandTestSuite) TestSearchCmdPartialRegistryFailureJSON() {
 	}
 
 	m := SearchCmd{Json: true}.GetModelCustom(
-		baseModel{getDriverRegistry: partialFailingRegistry, downloadPkg: downloadTestPkg})
+		baseModel{getDriverRegistry: testIndexFetcher(partialFailingRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 
 	// JSON output should include the warning field
@@ -350,7 +350,7 @@ func (suite *SubcommandTestSuite) TestSearchCmdRegistryTagAlignment() {
 	}
 
 	m := SearchCmd{}.GetModelCustom(
-		baseModel{getDriverRegistry: registryWithTags, downloadPkg: downloadTestPkg})
+		baseModel{getDriverRegistry: testIndexFetcher(registryWithTags), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 
 	suite.Contains(out, "[private]")
@@ -387,7 +387,7 @@ func (suite *SubcommandTestSuite) TestSearchCmdRegistryNameTruncation() {
 	}
 
 	m := SearchCmd{}.GetModelCustom(
-		baseModel{getDriverRegistry: registryWithLongName, downloadPkg: downloadTestPkg})
+		baseModel{getDriverRegistry: testIndexFetcher(registryWithLongName), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 
 	suite.Contains(out, "[my-very...]")
@@ -396,7 +396,7 @@ func (suite *SubcommandTestSuite) TestSearchCmdRegistryNameTruncation() {
 
 func (suite *SubcommandTestSuite) TestSearch_JSON() {
 	m := SearchCmd{Json: true}.GetModelCustom(
-		baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 
 	var env jsonschema.Envelope
@@ -415,7 +415,7 @@ func (suite *SubcommandTestSuite) TestSearch_JSON() {
 
 func (suite *SubcommandTestSuite) TestSearch_JSON_Verbose() {
 	m := SearchCmd{Json: true, Verbose: true}.GetModelCustom(
-		baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 
 	var env jsonschema.Envelope
@@ -438,7 +438,7 @@ func (suite *SubcommandTestSuite) TestSearch_JSON_CompleteRegistryFailure() {
 		return nil, fmt.Errorf("registry unreachable")
 	}
 	m := SearchCmd{Json: true}.GetModelCustom(
-		baseModel{getDriverRegistry: completeFailingRegistry, downloadPkg: downloadTestPkg})
+		baseModel{getDriverRegistry: testIndexFetcher(completeFailingRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmdErr(m)
 	suite.assertJSONErrorEnvelope(out, "search_failed")
 }
@@ -446,7 +446,7 @@ func (suite *SubcommandTestSuite) TestSearch_JSON_CompleteRegistryFailure() {
 func (suite *SubcommandTestSuite) TestSearchNoDriversEmptyRegistry() {
 	emptyRegistry := func() ([]dbc.Driver, error) { return nil, nil }
 	m := SearchCmd{}.GetModelCustom(
-		baseModel{getDriverRegistry: emptyRegistry, downloadPkg: downloadTestPkg})
+		baseModel{getDriverRegistry: testIndexFetcher(emptyRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 	suite.Equal("No drivers found.", out)
 }

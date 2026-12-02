@@ -116,14 +116,14 @@ func TestPlanRecordsPublishedPlatformsToo(t *testing.T) {
 	}, artifactTargets(planned[0].Entry))
 }
 
-// TestPlanWithoutCommonVersionIsNotAMiss pins that a version without a build
-// for a declared platform never makes another registry serve the driver.
-func TestPlanWithoutCommonVersionIsNotAMiss(t *testing.T) {
+// TestPlanRequiresOneVersionForAllDeclaredPlatforms pins that builds cannot
+// be combined across version records.
+func TestPlanRequiresOneVersionForAllDeclaredPlatforms(t *testing.T) {
 	planner := targetTestPlanner("linux_amd64", droppedPlatformIndex)
 	list := listWithPlatforms([]string{"linux_amd64", "windows_amd64"}, map[string]driverSpec{"gamma": {}})
 	_, _, err := planner.plan(list, parsedLockFile{})
 	require.ErrorContains(t, err, "no version of driver gamma that the driver list allows has a build for every platform in platforms (linux_amd64, windows_amd64)")
-	assert.NotErrorIs(t, err, dbc.ErrPackageMiss)
+	assert.ErrorIs(t, err, dbc.ErrPackageMiss)
 }
 
 // TestPlanMeasuresDeclaredPlatformWithoutHash pins that a declared platform
@@ -167,7 +167,7 @@ func TestPlanUndeclaredHost(t *testing.T) {
 	lock.V2.Platforms = planner.platforms
 	planner = targetTestPlanner("macos_amd64", droppedPlatformIndex)
 	planner.hostOptional = true
-	planner.index = func() ([]dbc.Driver, error) { t.Fatal("no index may be fetched"); return nil, nil }
+	planner.index = testIndexFetcher(func() ([]dbc.Driver, error) { t.Fatal("no index may be fetched"); return nil, nil })
 	replayed, _, err := planner.plan(list, lock)
 	require.NoError(t, err)
 	assert.Equal(t, planned[0].Entry, replayed[0].Entry)
@@ -305,7 +305,7 @@ func TestPlanChangedPlatformsDoesNotResolveElsewhere(t *testing.T) {
 	})
 	t.Run("driver gone from the locked registry", func(t *testing.T) {
 		f := newPlanFixture(t)
-		f.planner.registryIndex = func(dbc.Registry) ([]dbc.Driver, error) { return nil, nil }
+		f.planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, nil })
 		_, _, err := f.planner.plan(list, v2Lock(entry))
 		require.ErrorContains(t, err, "driver `alpha` not found in driver registry index")
 		assert.Zero(t, f.indexCalls)
@@ -372,26 +372,34 @@ func TestPlanRejectsSplitRecordsForSelectedVersion(t *testing.T) {
 	entry := lockedAlpha("2.0.0", pathArtifact(t, "linux_amd64", "alpha/linux.tar.gz", planHashA))
 	entry.Source.URL = testRegistry.BaseURL.String()
 	pin := v1Lock(lockInfo{Name: "alpha", Version: semver.MustParse("2.0.0"), Platform: planTarget, Checksum: planHashA})
+	t.Run("fresh with declared targets selects the complete record", func(t *testing.T) {
+		planner := targetTestPlanner(planTarget, index)
+		planned, _, err := planner.plan(listWithPlatforms([]string{planTarget, "macos_arm64"}, drivers), parsedLockFile{})
+		require.NoError(t, err)
+		require.Len(t, planned, 1)
+		assert.Equal(t, "1.0.0", planned[0].Entry.Version)
+	})
+
 	for _, tc := range []struct {
-		name      string
-		host      string
-		platforms []string
-		lock      parsedLockFile
+		name       string
+		host       string
+		platforms  []string
+		lock       parsedLockFile
+		diagnostic string
 	}{
-		{"fresh with declared targets", planTarget, []string{planTarget, "macos_arm64"}, parsedLockFile{}},
-		{"fresh without a host build", "windows_amd64", nil, parsedLockFile{}},
-		{"v1 with proof", planTarget, []string{planTarget, "macos_arm64"}, pin},
-		{"v2 completion with optional host", "windows_amd64", nil, v2Lock(entry)},
-		{"v2 relock with an uncovered target", planTarget, []string{planTarget, "windows_amd64"}, v2Lock(entry)},
+		{"fresh without a host build", "windows_amd64", nil, parsedLockFile{}, "in registry https://registry.columnar.tech lists more than one record for version 2.0.0"},
+		{"v1 with proof", planTarget, []string{planTarget, "macos_arm64"}, pin, "in registry https://registry.columnar.tech lists more than one record for version 2.0.0"},
+		{"v2 completion with optional host", "windows_amd64", nil, v2Lock(entry), "driver alpha lists more than one record for locked version 2.0.0"},
+		{"v2 relock with an uncovered target", planTarget, []string{planTarget, "windows_amd64"}, v2Lock(entry), "driver alpha lists more than one record for locked version 2.0.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			planner := targetTestPlanner(tc.host, index)
 			planner.hostOptional = true
-			planner.registryIndex = func(dbc.Registry) ([]dbc.Driver, error) {
+			planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) {
 				return decodeTestIndex(index)
-			}
+			})
 			_, _, err := planner.plan(listWithPlatforms(tc.platforms, drivers), tc.lock)
-			require.ErrorContains(t, err, "driver alpha lists more than one record for version 2.0.0")
+			require.ErrorContains(t, err, tc.diagnostic)
 			assert.NotErrorIs(t, err, dbc.ErrPackageMiss)
 		})
 	}
@@ -402,8 +410,8 @@ func TestPlanRejectsSplitRecordsForSelectedVersion(t *testing.T) {
 			t.Fatal("replay must not fetch an index")
 			return nil, nil
 		}
-		planner.index = noIndex
-		planner.registryIndex = func(dbc.Registry) ([]dbc.Driver, error) { return noIndex() }
+		planner.index = testIndexFetcher(noIndex)
+		planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return noIndex() })
 		for _, platforms := range [][]string{nil, {planTarget}} {
 			planned, _, err := planner.plan(listWithPlatforms(platforms, drivers), v2Lock(entry))
 			require.NoError(t, err)
@@ -435,7 +443,7 @@ func TestLockFilePlatformsRoundTrip(t *testing.T) {
 func (suite *SubcommandTestSuite) TestAddChecksDeclaredPlatforms() {
 	listPath := filepath.Join(suite.tempdir, "dbc.toml")
 	base := testBaseModel()
-	base.getDriverRegistry = func() ([]dbc.Driver, error) { return decodeTestIndex(droppedPlatformIndex) }
+	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) { return decodeTestIndex(droppedPlatformIndex) })
 
 	// No build for this platform is needed, and the declaration is kept.
 	suite.Require().NoError(os.WriteFile(listPath, []byte("platforms = ['linux_amd64', 'macos_arm64', 'macos_amd64']\n[drivers]\n"), 0o644))
@@ -489,8 +497,8 @@ func declaredOtherBase(suite *SubcommandTestSuite, other string) baseModel {
             url: test-driver-1/1.0.0/test-driver-1-other.tar.gz
 `, config.PlatformTuple(), testArchiveSHA256(suite, "test-driver-1.tar.gz"), otherTarget))
 	}
-	base.getDriverRegistry = index
-	base.getRegistryIndex = func(dbc.Registry) ([]dbc.Driver, error) { return index() }
+	base.getDriverRegistry = testIndexFetcher(index)
+	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return index() })
 	base.downloadPkg = func(pkg dbc.PkgInfo) (*os.File, error) {
 		if pkg.PlatformTuple == otherTarget {
 			return openTestdataCopy(other)
@@ -550,7 +558,7 @@ func TestPlanChangedPlatformsCoveredByLock(t *testing.T) {
 		pathArtifact(t, "linux_amd64", "alpha/1.0.0/alpha-linux.tar.gz", planHashA),
 		pathArtifact(t, "macos_arm64", "alpha/1.0.0/alpha-macos.tar.gz", planHashB))
 	f := newPlanFixture(t)
-	f.planner.registryIndex = func(dbc.Registry) ([]dbc.Driver, error) { t.Fatal("no index may be fetched"); return nil, nil }
+	f.planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { t.Fatal("no index may be fetched"); return nil, nil })
 	planned, _, err := f.planner.plan(listWithPlatforms([]string{"linux_amd64", "macos_arm64"}, map[string]driverSpec{"alpha": {}}), v2Lock(entry))
 	require.NoError(t, err)
 	assert.Zero(t, f.indexCalls)

@@ -35,6 +35,7 @@ import (
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
+	"github.com/columnar-tech/dbc/internal/registryindex"
 	"github.com/go-faster/yaml"
 	"github.com/stretchr/testify/suite"
 )
@@ -64,14 +65,37 @@ func getTestDriverRegistry() ([]dbc.Driver, error) {
 	return drivers.Drivers, nil
 }
 
+func testIndex(drivers []dbc.Driver) dbc.Index { return registryindex.New(drivers, 1, nil) }
+
+// testIndexFetcher adapts synthetic registry responses to index snapshots.
+func testIndexFetcher(fetch func() ([]dbc.Driver, error)) func() (dbc.Index, error) {
+	return func() (dbc.Index, error) {
+		drivers, err := fetch()
+		if err != nil && len(drivers) == 0 {
+			return nil, err
+		}
+		return registryindex.New(drivers, 1, err), nil
+	}
+}
+
+func testSingleIndexFetcher(fetch func(dbc.Registry) ([]dbc.Driver, error)) func(dbc.Registry) (dbc.Index, error) {
+	return func(registry dbc.Registry) (dbc.Index, error) {
+		drivers, err := fetch(registry)
+		if err != nil {
+			return nil, err
+		}
+		return registryindex.New(drivers, 1, nil), nil
+	}
+}
+
 func testBaseModel() baseModel {
-	return withRegistries(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+	return withRegistries(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 }
 
 // withRegistries adds the test registry to a base model that lacks one.
 func withRegistries(base baseModel) baseModel {
 	base.getRegistries = func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry}, nil }
-	base.getRegistryIndex = func(dbc.Registry) ([]dbc.Driver, error) { return getTestDriverRegistry() }
+	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return getTestDriverRegistry() })
 	return base
 }
 
@@ -118,7 +142,7 @@ func downloadTestPkg(pkg dbc.PkgInfo) (*os.File, error) {
 type SubcommandTestSuite struct {
 	suite.Suite
 
-	getDriverRegistryFn func() ([]dbc.Driver, error)
+	getDriverRegistryFn func() (dbc.Index, error)
 	openBrowserFn       func(string) error
 	tempdir             string
 
@@ -127,7 +151,7 @@ type SubcommandTestSuite struct {
 
 func (suite *SubcommandTestSuite) SetupSuite() {
 	suite.getDriverRegistryFn = getDriverRegistry
-	getDriverRegistry = getTestDriverRegistry
+	getDriverRegistry = testIndexFetcher(getTestDriverRegistry)
 	suite.openBrowserFn = openBrowserFunc
 
 	if suite.configLevel == config.ConfigUnknown {

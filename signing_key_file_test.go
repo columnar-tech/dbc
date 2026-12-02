@@ -287,10 +287,10 @@ func TestSigningOperationReadsAKeyFileOnce(t *testing.T) {
 
 	drivers := []Driver{{Path: "shared", Registry: &fromFile}, {Path: "shared", Registry: other,
 		PkgInfo: []pkginfo{{Version: semver.MustParse("1.0.0"), Packages: []pkgEntry{{PlatformTuple: "linux_amd64"}}}}}}
-	latest := func(d *Driver) (PkgInfo, error) { return d.GetLatestPackage("linux_amd64", false) }
+	req := Request{Name: "shared", Targets: []string{"linux_amd64"}}
 
 	var op SigningOperation
-	_, err = op.ResolvePackage(drivers, nil, "shared", latest)
+	_, err = selectTestPackage(&op, drivers, nil, req, "linux_amd64")
 	require.NoError(t, err, "the file holds the same certificate as the inline key")
 
 	replaced := generateTestKey(t, "replaced")
@@ -302,7 +302,7 @@ func TestSigningOperationReadsAKeyFileOnce(t *testing.T) {
 	got, err := op.ResolveKey(registryCopy.Signing)
 	require.NoError(t, err)
 	assert.Equal(t, key.GetFingerprint(), got.Fingerprint())
-	_, err = op.ResolvePackage(drivers, nil, "shared", latest)
+	_, err = selectTestPackage(&op, drivers, nil, req, "linux_amd64")
 	require.NoError(t, err)
 
 	// The next operation reads the file again and sees the new key.
@@ -310,7 +310,7 @@ func TestSigningOperationReadsAKeyFileOnce(t *testing.T) {
 	got, err = next.ResolveKey(fromFile.Signing)
 	require.NoError(t, err)
 	assert.Equal(t, replaced.GetFingerprint(), got.Fingerprint())
-	_, err = next.ResolvePackage(drivers, nil, "shared", latest)
+	_, err = selectTestPackage(&next, drivers, nil, req, "linux_amd64")
 	var conflict *SignerConflictError
 	require.ErrorAs(t, err, &conflict)
 }

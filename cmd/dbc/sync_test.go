@@ -76,7 +76,7 @@ func (suite *SubcommandTestSuite) TestSyncReplacementSignatureFailurePreservesIn
 	// The unsigned archive declares 1.1.0, the version this sync selects.
 	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\nversion = '=1.1.0'\n"), 0o644))
 	model := SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg: func(dbc.PkgInfo) (*os.File, error) {
 			return openTestdataCopy("test-driver-no-sig.tar.gz")
 		},
@@ -405,10 +405,10 @@ func (suite *SubcommandTestSuite) TestSyncInstallNoVerify() {
 func (suite *SubcommandTestSuite) TestSyncPartialRegistryFailure() {
 	base := func(registryErr error) baseModel {
 		return withRegistries(baseModel{
-			getDriverRegistry: func() ([]dbc.Driver, error) {
+			getDriverRegistry: testIndexFetcher(func() ([]dbc.Driver, error) {
 				drivers, _ := getTestDriverRegistry()
 				return drivers, registryErr
-			},
+			}),
 			downloadPkg: downloadTestPkg,
 		})
 	}
@@ -500,7 +500,7 @@ func (suite *SubcommandTestSuite) TestSyncCompleteRegistryFailure() {
 	m = SyncCmd{
 		Path: filepath.Join(suite.tempdir, "dbc.toml"),
 	}.GetModelCustom(
-		baseModel{getDriverRegistry: completeFailingRegistry, downloadPkg: downloadTestPkg})
+		baseModel{getDriverRegistry: testIndexFetcher(completeFailingRegistry), downloadPkg: downloadTestPkg})
 
 	out := suite.runCmdErr(m)
 	suite.Contains(out, "connection refused")

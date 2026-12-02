@@ -70,7 +70,7 @@ func (suite *SubcommandTestSuite) TestInfoPartialRegistryFailure() {
 
 	// Should succeed if the requested driver is found in the available drivers
 	m := InfoCmd{Driver: "test-driver-1"}.
-		GetModelCustom(baseModel{getDriverRegistry: partialFailingRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(partialFailingRegistry), downloadPkg: downloadTestPkg})
 
 	out := suite.runCmd(m)
 	// Should display info successfully without printing the registry error
@@ -89,7 +89,7 @@ func (suite *SubcommandTestSuite) TestInfoPartialRegistryFailureDriverNotFound()
 
 	// Should fail with enhanced error message if the requested driver is not found
 	m := InfoCmd{Driver: "nonexistent-driver"}.
-		GetModelCustom(baseModel{getDriverRegistry: partialFailingRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(partialFailingRegistry), downloadPkg: downloadTestPkg})
 
 	out := suite.runCmdErr(m)
 	// Should show the driver not found error AND the registry error
@@ -106,7 +106,7 @@ func (suite *SubcommandTestSuite) TestInfoCompleteRegistryFailure() {
 	}
 
 	m := InfoCmd{Driver: "test-driver-1"}.
-		GetModelCustom(baseModel{getDriverRegistry: completeFailingRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(completeFailingRegistry), downloadPkg: downloadTestPkg})
 
 	out := suite.runCmdErr(m)
 	suite.Contains(out, "network unreachable")
@@ -114,7 +114,7 @@ func (suite *SubcommandTestSuite) TestInfoCompleteRegistryFailure() {
 
 func (suite *SubcommandTestSuite) TestInfo_JSON() {
 	m := InfoCmd{Driver: "test-driver-1", Json: true}.
-		GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 
 	var env jsonschema.Envelope
@@ -133,7 +133,7 @@ func (suite *SubcommandTestSuite) TestInfo_JSON() {
 
 func (suite *SubcommandTestSuite) TestInfo_JSON_DocsURL() {
 	m := InfoCmd{Driver: "test-driver-docs-url", Json: true}.
-		GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 
 	var env jsonschema.Envelope
@@ -149,7 +149,7 @@ func (suite *SubcommandTestSuite) TestInfo_JSON_DriverNotFound() {
 	// Use the real test registry but request a driver that doesn't exist,
 	// exercising the findDriver path rather than the registry-failure path.
 	m := InfoCmd{Driver: "nonexistent-driver", Json: true}.
-		GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmdErr(m)
 	suite.assertJSONErrorEnvelope(out, "info_failed")
 }
@@ -161,7 +161,7 @@ func (suite *SubcommandTestSuite) TestInfo_JSON_RegistryFailure() {
 		return nil, fmt.Errorf("network unreachable")
 	}
 	m := InfoCmd{Driver: "test-driver-1", Json: true}.
-		GetModelCustom(baseModel{getDriverRegistry: failingRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(failingRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmdErr(m)
 	suite.assertJSONErrorEnvelope(out, "info_failed", "network unreachable")
 }

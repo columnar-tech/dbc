@@ -22,10 +22,7 @@ export interface Driver {
 export interface SearchResult {
   drivers: Driver[];
   /**
-   * Soft-failure channel: set when some registries were unreachable but a
-   * partial result is still returned. `search` aggregates across all configured
-   * registries, so a partial answer is meaningful; `resolve` targets a single
-   * named driver and has no equivalent — it either resolves or rejects.
+   * Set when some registries were unreachable but a partial result is returned.
    */
   warning?: string;
 }
@@ -35,6 +32,8 @@ export interface ResolveResult {
   platform: string;
   versions: string[];
   latest?: { version: string; url: string };
+  /** Set when some unreachable registries share the selected signer's trust boundary. */
+  warning?: string;
 }
 
 export interface Manifest {

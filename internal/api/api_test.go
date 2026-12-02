@@ -219,7 +219,7 @@ func TestResolveSelectedRegistry(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, "shared", result.Path)
-			assert.Equal(t, []string{"1.0.0"}, result.Versions)
+			assert.Equal(t, []string{"1.0.0", "3.0.0-beta.1"}, result.Versions)
 			installed, err := api.Install(t.Context(), c, "shared", api.Target{Location: t.TempDir()}, api.InstallOptions{})
 			require.NoError(t, err)
 			require.NotNil(t, result.Latest)
@@ -397,6 +397,10 @@ func TestResolveUsesRequestedPlatform(t *testing.T) {
   - name: Test Driver
     path: test-driver
     pkginfo:
+      - version: v0.9.0
+        packages: [{platform: linux_amd64}]
+      - version: v0.9.0
+        packages: [{platform: linux_amd64}]
       - version: v1.0.0
         packages:
           - platform: linux_x86_64
@@ -419,7 +423,7 @@ func TestResolveUsesRequestedPlatform(t *testing.T) {
 	res, err := api.Resolve(t.Context(), c, "test-driver", "linux_amd64_gnu")
 	require.NoError(t, err)
 	assert.Equal(t, "linux_amd64_gnu", res.Platform)
-	assert.Equal(t, []string{"1.0.0"}, res.Versions)
+	assert.Equal(t, []string{"0.9.0", "1.0.0"}, res.Versions)
 	require.NotNil(t, res.Latest)
 	assert.Equal(t, "1.0.0", res.Latest.Version)
 	assert.Equal(t, srv.URL+"/test-driver/1.0.0/test-driver_linux_x86_64-1.0.0.tar.gz", res.Latest.URL)
@@ -1123,4 +1127,54 @@ func TestNewClientExplicitRegistrySigningKey(t *testing.T) {
 		assert.ErrorContains(t, err, "registries[0].signingKey", value)
 		assert.NotContains(t, err.Error(), "do not echo")
 	}
+}
+
+func TestResolvePartialRegistryIndexes(t *testing.T) {
+	isolateUserState(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pre/index.yaml":
+			fmt.Fprint(w, "drivers: [{path: foo, pkginfo: [{version: 2.0.0-beta.1, packages: [{platform: darwin_aarch64}]}]}]")
+		case "/stable/index.yaml":
+			fmt.Fprint(w, "drivers: [{path: foo, pkginfo: [{version: 1.0.0, packages: [{platform: macos_arm64}]}]}]")
+		case "/empty/index.yaml":
+			fmt.Fprint(w, "drivers: []")
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := func(paths ...string) *dbc.Client {
+		var registries []api.Registry
+		for _, path := range paths {
+			registries = append(registries, api.Registry{URL: server.URL + path})
+		}
+		client, err := api.NewClient(api.ClientConfig{RegistryConfig: "none", Registries: registries}, server.Client())
+		require.NoError(t, err)
+		return client
+	}
+
+	c := client("/pre", "/stable", "/empty", "/failed")
+	result, err := api.Resolve(t.Context(), c, "foo", "macos_arm64")
+	require.NoError(t, err)
+	require.NotNil(t, result.Latest)
+	assert.Equal(t, "1.0.0", result.Latest.Version)
+	assert.Equal(t, []string{"1.0.0", "2.0.0-beta.1"}, result.Versions)
+	assert.Contains(t, result.Warning, "/failed")
+
+	c = client("/pre", "/empty", "/failed")
+	result, err = api.Resolve(t.Context(), c, "foo", "macos_arm64")
+	require.NoError(t, err)
+	assert.Nil(t, result.Latest)
+	assert.Equal(t, []string{"2.0.0-beta.1"}, result.Versions)
+	assert.Contains(t, result.Warning, "/failed")
+
+	c = client("/empty", "/failed")
+	_, err = api.Resolve(t.Context(), c, "foo", "macos_arm64")
+	require.ErrorContains(t, err, "not found in reachable registries")
+
+	c = client("/failed", "/also-failed")
+	_, err = api.Resolve(t.Context(), c, "foo", "macos_arm64")
+	require.ErrorContains(t, err, "503")
+	assert.ErrorContains(t, err, "/also-failed")
 }

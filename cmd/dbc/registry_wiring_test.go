@@ -80,10 +80,10 @@ func TestApplyProjectRegistriesRoutesLookup(t *testing.T) {
 	// Rewire getDriverRegistry to the real dbcClient.Search path so the
 	// assertion actually exercises the client built by applyProjectRegistries
 	// instead of the suite-wide getTestDriverRegistry stub.
-	getDriverRegistry = func() ([]dbc.Driver, error) {
+	getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
 		require.NotNil(t, dbcClient, "applyProjectRegistries must have built a client")
 		return dbcClient.Search(context.Background(), "")
-	}
+	})
 
 	// Seed a client with empty-but-valid baseline state.
 	initial, err := dbc.NewClient(dbc.WithBaseURL("https://unreachable.example.invalid"))
@@ -99,7 +99,7 @@ func TestApplyProjectRegistriesRoutesLookup(t *testing.T) {
 	require.NotEmpty(t, dbcClient.Registries())
 	assert.Equal(t, server.URL, dbcClient.Registries()[0].BaseURL.String())
 
-	drivers, err := getDriverRegistry()
+	drivers, err := registryDrivers(getDriverRegistry())
 	require.NoError(t, err)
 	require.Len(t, drivers, 1)
 	assert.Equal(t, "custom-driver", drivers[0].Path)
@@ -326,12 +326,12 @@ func TestAddCmdEndToEndThroughRealClient(t *testing.T) {
 	// Restore the production getDriverRegistry (the test suite's SetupSuite
 	// in the subcommand tests replaces it with a stub; this test runs
 	// outside the suite, but be explicit).
-	getDriverRegistry = func() ([]dbc.Driver, error) {
+	getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
 		if err := initDBCClient(); err != nil {
 			return nil, err
 		}
 		return dbcClient.Search(context.Background(), "")
-	}
+	})
 
 	tempdir := t.TempDir()
 	tomlPath := tempdir + "/dbc.toml"
@@ -565,12 +565,12 @@ func TestStartupEndToEndGlobalExcludeBuiltinWithProjectEntries(t *testing.T) {
 
 	// Rewire getDriverRegistry so the eventual AddCmd lookup goes through
 	// the real dbcClient instead of the test-suite stub.
-	getDriverRegistry = func() ([]dbc.Driver, error) {
+	getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
 		if err := initDBCClient(); err != nil {
 			return nil, err
 		}
 		return dbcClient.Search(context.Background(), "")
-	}
+	})
 
 	// Run the real startup sequence end-to-end by invoking the shared
 	// helper main() also uses — runStartup covers config load, argv parse,
@@ -619,7 +619,7 @@ func TestAddDoesNotHoldLockDuringRegistryLookup(t *testing.T) {
 	done := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: slowRegistry, downloadPkg: downloadTestPkg},
+			baseModel{getDriverRegistry: testIndexFetcher(slowRegistry), downloadPkg: downloadTestPkg},
 		)
 		done <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -672,7 +672,7 @@ func TestAddPreservesConcurrentDriverEdits(t *testing.T) {
 	done := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: slowRegistry, downloadPkg: downloadTestPkg},
+			baseModel{getDriverRegistry: testIndexFetcher(slowRegistry), downloadPkg: downloadTestPkg},
 		)
 		done <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -724,7 +724,7 @@ func TestAddAbortsOnConcurrentRegistryConfigChange(t *testing.T) {
 	done := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: slowRegistry, downloadPkg: downloadTestPkg},
+			baseModel{getDriverRegistry: testIndexFetcher(slowRegistry), downloadPkg: downloadTestPkg},
 		)
 		done <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -788,7 +788,7 @@ func TestAddInitialReadIsAtomicAgainstTornState(t *testing.T) {
 	addDone := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg},
+			baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg},
 		)
 		addDone <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -863,7 +863,7 @@ func TestAddInitialReadBlocksWhileLockHeld(t *testing.T) {
 	addDone := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: slowRegistry, downloadPkg: downloadTestPkg},
+			baseModel{getDriverRegistry: testIndexFetcher(slowRegistry), downloadPkg: downloadTestPkg},
 		)
 		addDone <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -1058,13 +1058,13 @@ func installRegistryDriverIndex(driverPath, version, packageRelURL string) strin
 // through the real package-global dbcClient — mirroring the production
 // closure in main.go. The install path stubs downloadPkg separately, so
 // using the real client here is what proves the global config wiring.
-func realRegistryThroughClient(t *testing.T) func() ([]dbc.Driver, error) {
+func realRegistryThroughClient(t *testing.T) func() (dbc.Index, error) {
 	t.Helper()
-	return func() ([]dbc.Driver, error) {
+	return func() (dbc.Index, error) {
 		if err := initDBCClient(); err != nil {
 			return nil, err
 		}
-		return dbcClient.Search(context.Background(), "")
+		return dbcClient.FetchIndex(context.Background())
 	}
 }
 

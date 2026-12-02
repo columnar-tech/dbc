@@ -40,7 +40,7 @@ func (suite *SubcommandTestSuite) TestLicenseInstallUnreadableSource() {
 
 	cmd := LicenseInstallCmd{LicensePath: srcFile}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 
@@ -66,7 +66,7 @@ func (suite *SubcommandTestSuite) TestLicenseInstallUnwritableTarget() {
 
 	cmd := LicenseInstallCmd{LicensePath: srcFile, Force: true}
 	m := cmd.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg:       downloadTestPkg,
 	})
 

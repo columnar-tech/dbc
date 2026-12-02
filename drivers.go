@@ -471,11 +471,21 @@ func (d Driver) validatePackageVersions() error {
 }
 
 // GetWithConstraint returns the newest compatible package satisfying c.
+//
+// Like the other lookups on a single Driver, it does not apply the rules of
+// SelectRegistry: it checks no signers, does not compare registries, and does
+// not reject build metadata in constraints or versions of equal precedence.
+// Use SelectRegistry to choose a driver version from the registries.
 func (d Driver) GetWithConstraint(c *semver.Constraints, platformTuple string) (PkgInfo, error) {
 	return d.latestPackage(c, platformTuple, false)
 }
 
 // GetLatestPackage returns the newest compatible package for the given platform.
+//
+// Like the other lookups on a single Driver, it does not apply the rules of
+// SelectRegistry: it checks no signers, does not compare registries, and does
+// not reject build metadata in constraints or versions of equal precedence.
+// Use SelectRegistry to choose a driver version from the registries.
 func (d Driver) GetLatestPackage(platform string, allowPrerelease bool) (PkgInfo, error) {
 	return d.latestPackage(nil, platform, allowPrerelease)
 }
@@ -564,6 +574,14 @@ func (d Driver) Versions(platformTuple string) semver.Collection {
 	return versions
 }
 
+// GetPackage returns the package of version for platformTuple, or of the
+// newest version when version is nil. A version matches a record of equal
+// SemVer precedence, so build metadata is ignored.
+//
+// Like the other lookups on a single Driver, it does not apply the rules of
+// SelectRegistry: it checks no signers, does not compare registries, and does
+// not reject build metadata in constraints or versions of equal precedence.
+// Use SelectRegistry to choose a driver version from the registries.
 func (d Driver) GetPackage(version *semver.Version, platformTuple string, allowPrerelease bool) (PkgInfo, error) {
 	target, err := resolution.TargetFromPlatformTuple(platformTuple)
 	if err != nil {
@@ -696,16 +714,16 @@ func SignedByColumnar(lib, sig io.Reader) error {
 	return key.Verify(lib, sig)
 }
 
-// ErrPackageMiss indicates that a registry entry has no eligible version.
+// ErrPackageMiss indicates that selection found no eligible version.
 var ErrPackageMiss = errors.New("no eligible package version")
 
-// packageMiss marks a selection miss that permits registry fallback.
+// packageMiss marks a miss from a single Driver lookup.
 type packageMiss struct{ error }
 
 func (e packageMiss) Is(target error) bool { return target == ErrPackageMiss }
 
 // RegistryIndexError reports that the index of one registry could not be
-// fetched or parsed. Client.Search joins one per failed registry.
+// fetched or parsed. Client.Search and Client.FetchIndex use one per failed registry.
 type RegistryIndexError struct {
 	// Registry is the configuration of the registry, which also tells how
 	// its packages are verified.
@@ -726,7 +744,7 @@ func (e *RegistryIndexError) Error() string {
 
 func (e *RegistryIndexError) Unwrap() error { return e.Err }
 
-// ErrIncompleteIndex is returned by SigningOperation.ResolvePackage
+// ErrIncompleteIndex is returned by SelectRegistry
 // when the index of a registry is missing and that registry might list the
 // driver with another signer than the registries that do list it. Choosing where a driver comes
 // from compares the signers of every registry that lists the driver, so a
@@ -734,12 +752,11 @@ func (e *RegistryIndexError) Unwrap() error { return e.Err }
 // be determined).
 var ErrIncompleteIndex = errors.New("the index of a registry that might list the driver with another signer is missing")
 
-// SignerConflictError is returned by SigningOperation.ResolvePackage
+// SignerConflictError is returned by SelectRegistry
 // when registries whose packages are verified with different signers list
 // the same driver name: registries with different certificates, or two
-// unsigned registries. A fallback from one registry to another is only
-// allowed between registries with the same signer, so the registry has to
-// be chosen explicitly.
+// unsigned registries. A registry must be chosen explicitly to resolve a
+// driver with conflicting signers.
 type SignerConflictError struct {
 	Name string
 	// Registries are the registries that list the driver, in priority order.
@@ -774,27 +791,22 @@ func registryLabel(r *Registry) string {
 	return u.String()
 }
 
-// resolvePackage implements SigningOperation.ResolvePackage with
-// signerOf as the source of signer identities.
-func resolvePackage(drivers []Driver, indexErr error, name string, selectPackage func(*Driver) (PkgInfo, error), signerOf func(*Registry) (signerIdentity, error)) (PkgInfo, error) {
-	var (
-		candidates []*Registry
-		listed     []Driver // the first entry of each candidate
-	)
+// checkRegistrySigners establishes the trust boundary before version selection.
+func checkRegistrySigners(drivers []Driver, indexErr error, name string, signerOf func(*Registry) (signerIdentity, error)) error {
+	var candidates []*Registry
 	for _, d := range drivers {
 		if d.Path == name && !slices.Contains(candidates, d.Registry) {
 			candidates = append(candidates, d.Registry)
-			listed = append(listed, d)
 		}
 	}
 	// A single registry without failed ones needs no comparison, so its key
 	// is not read here.
 	if len(candidates) > 1 || indexErr != nil {
 		signers := make([]signerIdentity, 0, len(candidates))
-		for i, r := range candidates {
+		for _, r := range candidates {
 			signer, err := signerOf(r)
 			if err != nil {
-				return PkgInfo{Driver: listed[i]}, fmt.Errorf("driver %s: %s: %w", name, registryLabel(r), err)
+				return fmt.Errorf("driver %s: %s: %w", name, registryLabel(r), err)
 			}
 			signers = append(signers, signer)
 		}
@@ -804,39 +816,17 @@ func resolvePackage(drivers []Driver, indexErr error, name string, selectPackage
 				for i, s := range signers {
 					labels[i] = s.label
 				}
-				return PkgInfo{}, &SignerConflictError{Name: name, Registries: candidates, Signers: labels}
+				return &SignerConflictError{Name: name, Registries: candidates, Signers: labels}
 			}
 		}
 		if indexErr != nil {
 			if err := checkFailedRegistries(indexErr, signers, signerOf); err != nil {
-				return PkgInfo{}, fmt.Errorf("cannot resolve driver %s: %w", name, err)
+				return fmt.Errorf("cannot resolve driver %s: %w", name, err)
 			}
 		}
 	}
 
-	var first PkgInfo
-	var firstErr error
-	for _, d := range drivers {
-		if d.Path != name {
-			continue
-		}
-		pkg, err := selectPackage(&d)
-		if err == nil {
-			pkg.Driver = d
-			return pkg, nil
-		}
-		if !errors.Is(err, ErrPackageMiss) {
-			return PkgInfo{Driver: d}, err
-		}
-		if firstErr == nil {
-			first = PkgInfo{Driver: d}
-			firstErr = err
-		}
-	}
-	if firstErr != nil {
-		return first, firstErr
-	}
-	return PkgInfo{}, fmt.Errorf("driver `%s` not found in driver registry index; try: `dbc search` to list available drivers", name)
+	return nil
 }
 
 // checkFailedRegistries returns ErrIncompleteIndex, joined with indexErr,

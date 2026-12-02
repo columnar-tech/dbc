@@ -20,9 +20,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/internal/fslock"
+	"github.com/columnar-tech/dbc/internal/registryindex"
+	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
 // elevationHint names the privilege-escalation mechanism for the host platform.
@@ -54,6 +59,39 @@ func wrapWithRegistryContext(err, registryErr error) error {
 		return fmt.Errorf("%w\n\nNote: Some driver registries were unavailable:\n%s", err, registryErr.Error())
 	}
 	return err
+}
+
+// registryDrivers is used by listing commands, which can show entries even
+// when some registries fail, and by exact lock replay of a bound registry.
+func registryDrivers(index dbc.Index, err error) ([]dbc.Driver, error) {
+	if err != nil {
+		return nil, err
+	}
+	return registryindex.Entries(index), registryindex.Failures(index)
+}
+
+func registryRequest(name string, constraint *semver.Constraints, prerelease bool, targets []string) dbc.Request {
+	req := dbc.Request{Name: name, AllowPrerelease: prerelease, Targets: targets}
+	if constraint != nil {
+		req.Constraint = constraint.String()
+		req.AllowPrerelease = constraint.IncludePrerelease
+	}
+	return req
+}
+
+func projectSelectionError(req dbc.Request, err error) error {
+	if errors.Is(err, resolution.ErrRequiredTargets) {
+		return fmt.Errorf("no version of driver %s that the driver list allows has a build for every platform in platforms (%s): %w",
+			req.Name, strings.Join(req.Targets, ", "), err)
+	}
+	return err
+}
+
+func registryWarning(selected dbc.Selection, configured func() ([]dbc.Registry, error)) string {
+	if warning := selected.Warning(); warning != "" {
+		return "warning: " + redactRegistryError(errors.New(warning), configured).Error()
+	}
+	return ""
 }
 
 func defaultBaseModel() baseModel {

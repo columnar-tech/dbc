@@ -95,6 +95,7 @@ type ResolveResult struct {
 	Platform string   `json:"platform"`
 	Versions []string `json:"versions"`
 	Latest   *Latest  `json:"latest,omitempty"`
+	Warning  string   `json:"warning,omitempty"`
 }
 
 type Manifest struct {
@@ -150,38 +151,32 @@ func Resolve(ctx context.Context, c *dbc.Client, name, platform string) (Resolve
 	if _, err := resolution.TargetFromPlatformTuple(platform); err != nil {
 		return ResolveResult{}, err
 	}
-	drivers, searchErr := c.Search(ctx, name)
-	if searchErr != nil && allRegistriesFailed(c, searchErr) {
-		return ResolveResult{}, searchErr
+	index, err := c.FetchIndex(ctx)
+	if err != nil {
+		return ResolveResult{}, err
 	}
-	// A failed registry is an error only if it might list the driver with
-	// another signer; see dbc.SigningOperation.ResolvePackage.
 	var signing dbc.SigningOperation
-	pkg, err := signing.ResolvePackage(drivers, searchErr, name, func(candidate *dbc.Driver) (dbc.PkgInfo, error) {
-		return candidate.GetLatestPackage(platform, false)
-	})
-	var conflict *dbc.SignerConflictError
-	switch {
-	case errors.Is(err, dbc.ErrIncompleteIndex), errors.As(err, &conflict):
-		return ResolveResult{}, err
-	case err != nil && pkg.Driver.Path != "" && !errors.Is(err, dbc.ErrPackageMiss):
-		return ResolveResult{}, err
-	}
-	// Without an eligible version the driver's versions are still reported.
-	if pkg.Driver.Path != "" {
-		out := ResolveResult{Path: pkg.Driver.Path, Platform: platform, Versions: []string{}}
-		for _, v := range pkg.Driver.Versions(platform) {
-			out.Versions = append(out.Versions, v.String())
+	selected, err := dbc.SelectRegistry(&signing, index, dbc.Request{Name: name, Targets: []string{platform}})
+	if err != nil {
+		if !errors.Is(err, dbc.ErrPackageMiss) {
+			return ResolveResult{}, err
 		}
-		if err == nil {
-			out.Latest = &Latest{Version: pkg.Version.String(), URL: pkg.Path.String()}
+		if !selected.Found() {
+			if warning := selected.Warning(); warning != "" {
+				return ResolveResult{}, fmt.Errorf("driver %q not found in reachable registries: %s", name, warning)
+			}
+			return ResolveResult{}, fmt.Errorf("driver %q not found", name)
 		}
-		return out, nil
 	}
-	if searchErr != nil {
-		return ResolveResult{}, fmt.Errorf("driver %q not found in reachable registries; some registries failed: %w", name, searchErr)
+	out := ResolveResult{Path: name, Platform: platform, Versions: selected.Versions(), Warning: selected.Warning()}
+	if err == nil {
+		pkg, err := selected.Package(platform)
+		if err != nil {
+			return ResolveResult{}, err
+		}
+		out.Latest = &Latest{Version: pkg.Version.String(), URL: pkg.Path.String()}
 	}
-	return ResolveResult{}, fmt.Errorf("driver %q not found", name)
+	return out, nil
 }
 
 // InstallOptions adjusts Install. The zero value verifies signatures.

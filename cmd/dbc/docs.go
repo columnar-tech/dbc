@@ -72,7 +72,7 @@ func (m docsModel) Init() tea.Cmd {
 			return err
 		}
 
-		drivers, registryErr := m.getDriverRegistry()
+		drivers, registryErr := registryDrivers(m.getDriverRegistry())
 		// If we have no drivers and there's an error, fail immediately
 		if len(drivers) == 0 && registryErr != nil {
 			return fmt.Errorf("error getting driver list: %w", registryErr)

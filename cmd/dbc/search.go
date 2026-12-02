@@ -79,7 +79,7 @@ func (m searchModel) Init() tea.Cmd {
 		if err := applyProjectRegistriesFromCWD(); err != nil {
 			return err
 		}
-		drivers, err := m.getDriverRegistry()
+		drivers, err := registryDrivers(m.getDriverRegistry())
 		// Don't fail completely if we have some drivers - return them with the error
 		// This allows graceful degradation when some registries fail
 		return driversWithErrorMsg{

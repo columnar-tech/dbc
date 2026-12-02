@@ -345,14 +345,14 @@ func TestPlanLocked(t *testing.T) {
 // counted, for commands that must not fetch any index.
 func noIndexBase(calls *int) baseModel {
 	base := testBaseModel()
-	base.getDriverRegistry = func() ([]dbc.Driver, error) {
+	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
 		*calls++
 		return nil, errors.New("the index must not be fetched")
-	}
-	base.getRegistryIndex = func(dbc.Registry) ([]dbc.Driver, error) {
+	})
+	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) {
 		*calls++
 		return nil, errors.New("the index must not be fetched")
-	}
+	})
 	return base
 }
 

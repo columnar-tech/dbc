@@ -185,8 +185,8 @@ func (suite *SubcommandTestSuite) TestSyncReplaysCanonicalLockThroughMirror() {
 	suite.T().Setenv("ADBC_DRIVER_PATH", filepath.Join(suite.tempdir, "second"))
 	suite.applyMirrorRule(mirror, upstream)
 	replay := suite.realBase()
-	replay.getDriverRegistry = func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }
-	replay.getRegistryIndex = func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }
+	replay.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
+	replay.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 	suite.runCmd(SyncCmd{Path: listPath, Level: config.ConfigEnv, Json: true}.GetModelCustom(replay))
 
 	suite.Len(upstream.recorded(), upstreamBefore, "replay must not contact the canonical registry")

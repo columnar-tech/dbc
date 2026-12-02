@@ -74,9 +74,9 @@ func TestSignerIdentity(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// TestResolvePackageSigners pins the signer check of ResolvePackage with
+// TestSelectRegistrySigners pins the signer check of SelectRegistry with
 // real signing policies.
-func TestResolvePackageSigners(t *testing.T) {
+func TestSelectRegistrySigners(t *testing.T) {
 	acme, err := NewArmoredSigningKey(publicArmored(t, generateTestKey(t, "acme")))
 	require.NoError(t, err)
 	driver := func(r *Registry, versions ...string) Driver {
@@ -86,10 +86,9 @@ func TestResolvePackageSigners(t *testing.T) {
 		}
 		return d
 	}
-	latest := func(d *Driver) (PkgInfo, error) { return d.GetLatestPackage("linux_amd64", false) }
 	resolve := func(drivers []Driver, indexErr error) (PkgInfo, error) {
 		var op SigningOperation
-		return op.ResolvePackage(drivers, indexErr, "shared", latest)
+		return selectTestPackage(&op, drivers, indexErr, Request{Name: "shared", Targets: []string{"linux_amd64"}}, "linux_amd64")
 	}
 	failed := func(r *Registry) error { return &RegistryIndexError{Registry: r, Err: ErrUnauthorized} }
 
@@ -103,10 +102,10 @@ func TestResolvePackageSigners(t *testing.T) {
 	// failed one does not block the other.
 	pkg, err := resolve([]Driver{driver(acmeA), driver(acmeB, "1.0.0")}, nil)
 	require.NoError(t, err)
-	assert.Same(t, acmeB, pkg.Driver.Registry)
+	assert.Equal(t, acmeB.BaseURL, pkg.Driver.Registry.BaseURL)
 	pkg, err = resolve([]Driver{driver(acmeB, "1.0.0")}, failed(acmeA))
 	require.NoError(t, err)
-	assert.Same(t, acmeB, pkg.Driver.Registry)
+	assert.Equal(t, acmeB.BaseURL, pkg.Driver.Registry.BaseURL)
 
 	// Another key conflicts, also with the built-in Columnar key.
 	var conflict *SignerConflictError
@@ -126,7 +125,7 @@ func TestResolvePackageSigners(t *testing.T) {
 	assert.ErrorIs(t, err, ErrIncompleteIndex)
 	pkg, err = resolve([]Driver{driver(unsignedA, "1.0.0")}, nil)
 	require.NoError(t, err)
-	assert.Same(t, unsignedA, pkg.Driver.Registry)
+	assert.Equal(t, unsignedA.BaseURL, pkg.Driver.Registry.BaseURL)
 }
 
 func TestSigningOperationResolveKey(t *testing.T) {
