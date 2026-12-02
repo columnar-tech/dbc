@@ -119,6 +119,14 @@ $ dbc install [OPTIONS] <DRIVER>
 
 :   Skip package signature verification for this run. dbc still checks the archive against any hash published by the registry. The deprecated alias `--no-verify` still works.
 
+`--signing-key NAME` {{ since_version('v0.4.0') }}
+
+:   Verify a local or URL archive with `NAME` from `[signing_keys]` in the user config.
+
+`--no-signing-key` {{ since_version('v0.4.0') }}
+
+:   Treat a local or URL archive as unsigned. Use at most one of `--signing-key`, `--no-signing-key`, and `--skip-package-signature-check`.
+
 `--pre` {{ since_version('v0.2.0') }}
 
 :   Allow implicit installation of pre-release versions

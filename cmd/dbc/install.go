@@ -77,7 +77,9 @@ type InstallCmd struct {
 
 	SkipPackageSignatureCheck bool `arg:"--skip-package-signature-check" help:"Skip package signature verification. The archive hash is still checked when the registry publishes one"`
 	// NoVerify is the deprecated former name of --skip-package-signature-check.
-	NoVerify bool `arg:"--no-verify,hidden"`
+	NoVerify     bool           `arg:"--no-verify,hidden"`
+	SigningKey   signingKeyFlag `arg:"--signing-key" placeholder:"NAME" help:"Verify a local or URL archive with a named signing key from the user config"`
+	NoSigningKey bool           `arg:"--no-signing-key" help:"Treat a local or URL archive as unsigned"`
 }
 
 func (InstallCmd) Description() string {
@@ -112,10 +114,16 @@ func (c InstallCmd) GetModelCustom(baseModel baseModel) tea.Model {
 		isLocal = true
 		localPackagePath = c.Driver
 	}
+	signing, err := checkSigningFlags(c.SigningKey, c.NoSigningKey, c.SkipPackageSignatureCheck || c.NoVerify, isLocal || archive != nil)
+	if inputErr == nil && err != nil {
+		inputErr = err
+		archive = nil
+	}
 	return progressiveInstallModel{
 		Driver:             driver,
 		archiveURL:         archive,
 		inputErr:           inputErr,
+		directSigning:      signing,
 		skipSignature:      c.SkipPackageSignatureCheck || c.NoVerify,
 		jsonOutput:         c.Json || c.JsonStreamProgress,
 		jsonStreamProgress: c.JsonStreamProgress,
@@ -264,6 +272,8 @@ type progressiveInstallModel struct {
 	// why the argument is not a valid one.
 	archiveURL *archiveURL
 	inputErr   error
+	// directSigning is how an archive file or URL is verified.
+	directSigning directSigning
 
 	alreadyInstalledChecksum string
 	jsonOut                  io.Writer
@@ -659,6 +669,33 @@ func (m progressiveInstallModel) startDownloading() (tea.Model, tea.Cmd) {
 	}
 }
 
+// resolveDirectSigner selects how an archive file or URL is verified, as
+// --signing-key or --no-signing-key say, before anything is fetched. A named
+// key is looked up in the user config only, never in a project's dbc.toml,
+// and its key file is read now. Without either option, the Columnar key
+// verifies the archive.
+func (m progressiveInstallModel) resolveDirectSigner() (progressiveInstallModel, error) {
+	switch {
+	case m.directSigning.unsigned:
+		m.signer = packageSigner{unsigned: true}
+	case m.directSigning.named:
+		if startupRegistryConfigErr != nil {
+			return m, startupRegistryConfigErr
+		}
+		name := m.directSigning.keyName
+		policy, err := globalRegistryConfig.SigningPolicy(name)
+		if err != nil {
+			return m, fmt.Errorf("--signing-key: %w", err)
+		}
+		signer, err := policySigner(m.signing, policy)
+		if err != nil {
+			return m, fmt.Errorf("--signing-key: could not load signing key %q: %w", name, err)
+		}
+		m.signer = signer
+	}
+	return m, nil
+}
+
 // downloadArchiveURL downloads the archive of m.archiveURL without registry
 // credentials, within the download size limit.
 func (m progressiveInstallModel) downloadArchiveURL() tea.Msg {
@@ -689,8 +726,8 @@ func (m progressiveInstallModel) startInstalling(archive fetchedArchive) (tea.Mo
 	case m.signer.key != nil:
 		verifier = m.signer.key.VerifyPackage
 	default:
-		// A local archive has no registry, so it is checked against the
-		// Columnar key.
+		// An archive file or URL has no registry: without --signing-key,
+		// it is checked against the Columnar key.
 		verifier = dbc.VerifyPackageSignature
 	}
 	return m, func() tea.Msg {
@@ -750,10 +787,18 @@ func (m progressiveInstallModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case dbc.Index:
 		return m.searchForDriver(msg)
 	case archiveURLDownloadMsg:
+		m, err := m.resolveDirectSigner()
+		if err != nil {
+			return m, func() tea.Msg { return err }
+		}
 		m.state = stDownloading
 		m = m.addEvent("download.start")
 		return m, m.downloadArchiveURL
 	case localInstallMsg:
+		m, err := m.resolveDirectSigner()
+		if err != nil {
+			return m, func() tea.Msg { return err }
+		}
 		m.isLocal = true
 		if m.localPackagePath == "" {
 			m.localPackagePath = m.Driver

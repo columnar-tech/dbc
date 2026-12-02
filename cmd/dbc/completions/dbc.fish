@@ -67,6 +67,8 @@ complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l help -d 'Show Hel
 complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l json -d 'Print output as JSON instead of plaintext'
 complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l json-stream-progress -d 'Stream progress events as JSON lines (implies --json)'
 complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l skip-package-signature-check -d 'Skip package signature verification'
+complete -x -c dbc -n '__fish_dbc_using_subcommand install' -l signing-key -d 'Verify a local or URL archive with a named signing key from the user config'
+complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l no-signing-key -d 'Treat a local or URL archive as unsigned'
 complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l pre -d 'Allow implicit installation of pre-release versions'
 complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l level -s l -d 'Installation level' -xa 'user system'
 

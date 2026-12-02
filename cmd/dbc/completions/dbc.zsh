@@ -83,7 +83,9 @@ function _dbc_install_completions {
     _arguments \
         '(--help)-h[Help]' \
         '(-h)--help[Help]' \
-        '--skip-package-signature-check[skip package signature verification]' \
+        '(--signing-key --no-signing-key)--skip-package-signature-check[skip package signature verification]' \
+        '(--no-signing-key --skip-package-signature-check)--signing-key[verify a local or URL archive with a named signing key from the user config]:key name: ' \
+        '(--signing-key --skip-package-signature-check)--no-signing-key[treat a local or URL archive as unsigned]' \
         '--json[Print output as JSON instead of plaintext]' \
         '--json-stream-progress[Stream progress events as JSON lines (implies --json)]' \
         '--pre[Allow implicit installation of pre-release versions]' \

@@ -294,7 +294,17 @@ Installed some_driver 1.0.0 to /Users/user/Library/Application Support/ADBC/Driv
 
     Make note of the name "some_driver" printed above as this will be the name to use when loading the driver with a [Driver Manager](../concepts/driver_manager.md). i.e., `dbapi.connect(driver="some_driver")`.
 
-In v0.4.0, `--no-verify` is renamed to `--skip-package-signature-check`. The old flag still works and prints a deprecation warning.
+In v0.4.0, `--no-verify` is renamed to `--skip-package-signature-check`. The old flag still works and prints a deprecation warning. To treat an archive as unsigned, use the new `--no-signing-key` flag.
+
+{{ since_version('v0.4.0') }}
+
+By default, dbc verifies the package signature with the built-in Columnar key. To use another key, define it under [`[signing_keys]`](../concepts/driver_registry.md#signing-keys) in your user config and pass its name with `--signing-key`:
+
+```console
+$ dbc install --signing-key acme some_driver.tar.gz
+```
+
+`--signing-key` and `--no-signing-key` also work with [archive URLs](#from-url).
 
 ## From URL
 

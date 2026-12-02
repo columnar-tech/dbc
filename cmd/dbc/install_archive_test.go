@@ -277,3 +277,168 @@ func TestInstallPreambleNotInJSON(t *testing.T) {
 		assert.Empty(t, m.Preamble())
 	}
 }
+
+// withUserSigningKeys makes the user config define the given armored keys.
+func withUserSigningKeys(suite *SubcommandTestSuite, keys map[string]string) {
+	saved, savedErr := globalRegistryConfig, startupRegistryConfigErr
+	suite.T().Cleanup(func() { globalRegistryConfig, startupRegistryConfigErr = saved, savedErr })
+	cfg := &dbc.GlobalConfig{SigningKeys: map[string]dbc.SigningKeyDefinition{}, Path: filepath.Join(suite.T().TempDir(), "config.toml")}
+	for name, armored := range keys {
+		cfg.SigningKeys[name] = dbc.SigningKeyDefinition{Type: dbc.SigningKeyTypeOpenPGP, PublicKey: &armored}
+	}
+	globalRegistryConfig, startupRegistryConfigErr = cfg, nil
+}
+
+// installStatus runs an install with JSON output and returns its status.
+func (suite *SubcommandTestSuite) installStatus(cmd InstallCmd, base baseModel) jsonschema.InstallStatus {
+	cmd.Json = true
+	out := suite.runCmd(cmd.GetModelCustom(base))
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	var env jsonschema.Envelope
+	suite.Require().NoError(json.Unmarshal([]byte(lines[len(lines)-1]), &env))
+	var status jsonschema.InstallStatus
+	suite.Require().NoError(json.Unmarshal(env.Payload, &status))
+	return status
+}
+
+func (suite *SubcommandTestSuite) TestInstallArchiveWithNamedSigningKey() {
+	archive, _, armored := suite.signedArchive()
+	_, _, other := suite.signedArchive()
+	// "false" is an ordinary key name.
+	withUserSigningKeys(suite, map[string]string{"acme": armored, "false": armored, "other": other})
+
+	for _, name := range []string{"acme", "false"} {
+		status := suite.installStatus(InstallCmd{Driver: archive, Level: suite.configLevel, SigningKey: signingKeyFlag{name: name, set: true}}, testBaseModel())
+		suite.Equal("installed", status.Status, name)
+		suite.Require().NotNil(status.SignatureVerified)
+		suite.True(*status.SignatureVerified, name)
+	}
+
+	out := suite.runCmdErr(InstallCmd{Driver: archive, Level: suite.configLevel, SigningKey: signingKeyFlag{name: "other", set: true}}.GetModelCustom(testBaseModel()))
+	suite.Contains(out, "signature verification failed", "another key rejects the package")
+	out = suite.runCmdErr(InstallCmd{Driver: archive, Level: suite.configLevel}.GetModelCustom(testBaseModel()))
+	suite.Contains(out, "signature verification failed", "the Columnar key is the default")
+}
+
+func (suite *SubcommandTestSuite) TestInstallArchiveURLWithNamedSigningKey() {
+	archive, _, armored := suite.signedArchive()
+	data, err := os.ReadFile(archive)
+	suite.Require().NoError(err)
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write(data)
+	}))
+	suite.T().Cleanup(srv.Close)
+	base := testBaseModel()
+	base.downloadHTTP = downloadHTTPPkg
+	u := srv.URL + "/acme_" + config.PlatformTuple() + "_v1.1.0.tar.gz"
+	withUserSigningKeys(suite, map[string]string{"acme": armored})
+
+	// A key that the user config does not define fails before the download.
+	out := suite.runCmdErr(InstallCmd{Driver: u, Level: suite.configLevel, SigningKey: signingKeyFlag{name: "missing", set: true}}.GetModelCustom(base))
+	suite.Contains(out, `signing key "missing" is not defined in [signing_keys] of the user config`)
+	suite.Zero(requests.Load())
+
+	status := suite.installStatus(InstallCmd{Driver: u, Level: suite.configLevel, SigningKey: signingKeyFlag{name: "acme", set: true}}, base)
+	suite.Equal("installed", status.Status)
+	suite.Equal("acme", status.Driver)
+	suite.True(*status.SignatureVerified)
+}
+
+func (suite *SubcommandTestSuite) TestInstallArchiveWithNoSigningKey() {
+	archive := filepath.Join("testdata", "test-driver-no-sig.tar.gz")
+	status := suite.installStatus(InstallCmd{Driver: archive, Level: suite.configLevel, NoSigningKey: true}, testBaseModel())
+	suite.Equal("installed", status.Status)
+	suite.Require().NotNil(status.SignatureVerified)
+	suite.False(*status.SignatureVerified)
+}
+
+func (suite *SubcommandTestSuite) TestInstallSigningFlagsRejectedBeforeFetching() {
+	base := testBaseModel()
+	base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) {
+		suite.Fail("nothing is downloaded")
+		return nil, errors.New("unexpected download")
+	}
+	for _, tc := range []struct {
+		cmd InstallCmd
+		msg string
+	}{
+		{InstallCmd{Driver: "test-driver-1", NoSigningKey: true}, "apply only to an archive file or URL"},
+		{InstallCmd{Driver: "test-driver-1", SigningKey: signingKeyFlag{name: "acme", set: true}}, "apply only to an archive file or URL"},
+		{InstallCmd{Driver: "drv.tar.gz", NoSigningKey: true, SkipPackageSignatureCheck: true}, "use at most one of"},
+		{InstallCmd{Driver: "drv.tar.gz", NoSigningKey: true, NoVerify: true}, "use at most one of"},
+		{InstallCmd{Driver: "drv.tar.gz", NoSigningKey: true, SigningKey: signingKeyFlag{name: "acme", set: true}}, "use at most one of"},
+		{InstallCmd{Driver: "drv.tar.gz", SigningKey: signingKeyFlag{name: "a", set: true, repeated: true}}, "only once"},
+		{InstallCmd{Driver: "drv.tar.gz", SigningKey: signingKeyFlag{set: true}}, "needs the name"},
+	} {
+		tc.cmd.Level = suite.configLevel
+		out := suite.runCmdErr(tc.cmd.GetModelCustom(base))
+		suite.Contains(out, tc.msg)
+	}
+}
+
+func TestSigningKeyFlagParsing(t *testing.T) {
+	parse := func(argv ...string) *InstallCmd {
+		args := &cmds{}
+		p, err := newParser(args)
+		require.NoError(t, err)
+		require.NoError(t, p.Parse(argv))
+		return args.Install
+	}
+	c := parse("install", "--signing-key", "acme", "drv.tar.gz")
+	assert.Equal(t, signingKeyFlag{name: "acme", set: true}, c.SigningKey)
+	c = parse("install", "--signing-key=false", "drv.tar.gz")
+	assert.Equal(t, signingKeyFlag{name: "false", set: true}, c.SigningKey, "false is a key name")
+	c = parse("install", "--signing-key", "a", "--signing-key", "b", "drv.tar.gz")
+	assert.True(t, c.SigningKey.repeated)
+	c = parse("install", "--no-signing-key", "drv.tar.gz")
+	assert.True(t, c.NoSigningKey)
+	assert.False(t, c.SigningKey.set)
+}
+
+func TestInstallArgvSigningFlags(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		err  string
+	}{
+		{[]string{"install", "--signing-key=", "key", "drv.tar.gz"}, "needs the name"},
+		{[]string{"install", "--no-signing-key=false", "drv.tar.gz"}, "takes no value"},
+		{[]string{"install", "--no-signing-key=true", "drv.tar.gz"}, "takes no value"},
+		{[]string{"-q", "install", "--no-signing-key", "--no-signing-key", "drv.tar.gz"}, "only once"},
+		{[]string{"install", "--signing-key=false", "drv.tar.gz"}, ""},
+		{[]string{"install", "--no-signing-key", "drv.tar.gz"}, ""},
+		// A value of another option, or anything after --, is not an option.
+		{[]string{"install", "--registry", "--no-signing-key=x", "drv.tar.gz"}, ""},
+		{[]string{"install", "--no-signing-key", "--", "--no-signing-key=x"}, ""},
+	} {
+		res := runStartup("", tc.argv)
+		if tc.err == "" {
+			if res.kind == startupParseError {
+				assert.NotContains(t, res.parseErr.Error(), "signing-key", tc.argv)
+			}
+			continue
+		}
+		require.Equal(t, startupParseError, res.kind, tc.argv)
+		assert.ErrorContains(t, res.parseErr, tc.err, tc.argv)
+	}
+}
+
+func (suite *SubcommandTestSuite) TestInstallArchiveURLUnreadableKeyFileBeforeFetching() {
+	srv, requests := archiveFileServer(suite)
+	base := testBaseModel()
+	base.downloadHTTP = downloadHTTPPkg
+	saved, savedErr := globalRegistryConfig, startupRegistryConfigErr
+	suite.T().Cleanup(func() { globalRegistryConfig, startupRegistryConfigErr = saved, savedErr })
+	missing := "missing.asc"
+	globalRegistryConfig = &dbc.GlobalConfig{
+		SigningKeys: map[string]dbc.SigningKeyDefinition{"acme": {Type: dbc.SigningKeyTypeOpenPGP, PublicKeyFile: &missing}},
+		Path:        filepath.Join(suite.T().TempDir(), "config.toml"),
+	}
+	startupRegistryConfigErr = nil
+
+	u := srv.URL + "/test-driver-1_" + config.PlatformTuple() + "_v1.0.0.tar.gz"
+	out := suite.runCmdErr(InstallCmd{Driver: u, Level: suite.configLevel, SigningKey: signingKeyFlag{name: "acme", set: true}}.GetModelCustom(base))
+	suite.Contains(out, `could not load signing key "acme"`)
+	suite.Zero(requests.Load())
+}

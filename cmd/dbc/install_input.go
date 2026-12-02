@@ -129,3 +129,80 @@ func validArchiveFileName(name string) bool {
 	}
 	return true
 }
+
+// signingKeyFlag is the value of --signing-key. It records whether the flag
+// was given at all, and whether more than once, which is an error rather
+// than the last value winning.
+type signingKeyFlag struct {
+	name     string
+	set      bool
+	repeated bool
+}
+
+func (f *signingKeyFlag) UnmarshalText(b []byte) error {
+	if f.set {
+		f.repeated = true
+	}
+	f.name, f.set = string(b), true
+	return nil
+}
+
+// directSigning is how dbc install verifies an archive that is given as a
+// file or URL: --signing-key, --no-signing-key or, without either, the
+// Columnar key.
+type directSigning struct {
+	keyName  string
+	named    bool
+	unsigned bool
+}
+
+// checkSigningFlags checks the signing options of an install whose argument
+// is an archive file or URL when direct is true, and returns how its archive
+// is verified. Every error comes before anything is fetched.
+func checkSigningFlags(key signingKeyFlag, noKey, skip, direct bool) (directSigning, error) {
+	switch {
+	case key.repeated:
+		return directSigning{}, errors.New("--signing-key can be given only once")
+	case key.set && key.name == "":
+		return directSigning{}, errors.New("--signing-key needs the name of a [signing_keys] definition of the user config")
+	case key.set && noKey:
+		return directSigning{}, errors.New("use at most one of --signing-key, --no-signing-key and --skip-package-signature-check")
+	case (key.set || noKey) && skip:
+		return directSigning{}, errors.New("use at most one of --signing-key, --no-signing-key and --skip-package-signature-check")
+	case (key.set || noKey) && !direct:
+		return directSigning{}, errors.New("--signing-key and --no-signing-key apply only to an archive file or URL; a registry install uses the registry's signing key")
+	}
+	return directSigning{keyName: key.name, named: key.set, unsigned: noKey}, nil
+}
+
+// checkInstallArgv checks the dbc install arguments that go-arg loses: an
+// empty --signing-key=, which go-arg would fill with the next argument, and
+// --no-signing-key given twice or with a value such as =false, which would
+// quietly drop it. argv is the whole command line after the program name.
+func checkInstallArgv(argv []string) error {
+	i := 0
+	for i < len(argv) && (argv[i] == "-q" || argv[i] == "--quiet") {
+		i++
+	}
+	if i == len(argv) || argv[i] != "install" {
+		return nil
+	}
+	noKey := 0
+	for i++; i < len(argv); i++ {
+		switch a := argv[i]; {
+		case a == "--":
+			return nil
+		case a == "--level" || a == "-l" || a == "--registry" || a == "--signing-key":
+			i++ // skip the option's value
+		case a == "--signing-key=":
+			return errors.New("--signing-key needs the name of a [signing_keys] definition of the user config")
+		case strings.HasPrefix(a, "--no-signing-key="):
+			return errors.New("--no-signing-key takes no value")
+		case a == "--no-signing-key":
+			if noKey++; noKey > 1 {
+				return errors.New("--no-signing-key can be given only once")
+			}
+		}
+	}
+	return nil
+}
