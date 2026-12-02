@@ -483,9 +483,18 @@ func TestSelectSignatureCheck(t *testing.T) {
 	}
 }
 
-// TestSigningFlagsFollowGoArg records that the signing options mean what
-// go-arg makes of them, as every other option does: an empty value of a
-// flag is true, and an empty --signing-key= takes the next argument.
+// TestSigningFlagsFollowGoArg records what go-arg makes of the signing
+// options, so that a change in go-arg shows up here rather than silently
+// changing which key, if any, checks a package.
+//
+// FIXME: go-arg v1.6.1 cannot tell --flag= from --flag, so an empty
+// --no-signing-key= is true and skips signature verification, as
+// --skip-package-signature-check= and --no-verify= do, and an empty
+// --signing-key= takes the next argument as the key name. These should be
+// errors. dbc does not re-parse the command line to reject them; once go-arg
+// keeps an explicit empty value (https://github.com/alexflint/go-arg/issues/280),
+// change the empty-value cases here and in TestSigningFlagsFromCommandLine to
+// expect errors.
 func TestSigningFlagsFollowGoArg(t *testing.T) {
 	parse := func(argv ...string) *InstallCmd {
 		args := &cmds{}
@@ -501,8 +510,12 @@ func TestSigningFlagsFollowGoArg(t *testing.T) {
 	assert.Equal(t, signingKeyFlag{name: "acme", set: true}, c.SigningKey)
 }
 
-// TestSigningFlagsFromCommandLine follows the go-arg meaning of the signing
-// options from the command line to the signature check of the model.
+// TestSigningFlagsFromCommandLine follows the signing options from the
+// command line to the signature check of the model, to show where go-arg's
+// meaning of them leads.
+//
+// FIXME: the empty --no-signing-key= and --signing-key= cases record go-arg
+// behavior that should be an error; see TestSigningFlagsFollowGoArg.
 func TestSigningFlagsFromCommandLine(t *testing.T) {
 	for _, tc := range []struct {
 		argv []string
