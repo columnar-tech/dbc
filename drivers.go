@@ -473,7 +473,8 @@ func (d Driver) validatePackageVersions() error {
 // GetWithConstraint returns the newest compatible package satisfying c.
 //
 // This lookup uses only this Driver and performs no signer checks. It accepts
-// constraints containing build metadata. Among records of equal precedence it
+// constraints containing build metadata, but compares only SemVer precedence,
+// so build metadata does not select a record. Among records of equal precedence it
 // prefers the first record that has a build for platformTuple. A nil constraint
 // limits selection to stable versions.
 //
