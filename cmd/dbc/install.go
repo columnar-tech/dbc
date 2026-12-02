@@ -684,7 +684,7 @@ func (m progressiveInstallModel) downloadArchiveURL() tea.Msg {
 		Path:   m.input.url.url,
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to download driver %s from its URL: %w", m.Driver, err)
 	}
 	return downloadedArchive(f)
 }
