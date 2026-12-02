@@ -472,46 +472,41 @@ func (d Driver) validatePackageVersions() error {
 
 // GetWithConstraint returns the newest compatible package satisfying c.
 //
-// Like the other lookups on a single Driver, it does not apply the rules of
-// SelectRegistry: it checks no signers, does not compare registries, and does
-// not reject build metadata in constraints or versions of equal precedence.
-// Use SelectRegistry to choose a driver version from the registries.
-func (d Driver) GetWithConstraint(c *semver.Constraints, platformTuple string) (PkgInfo, error) {
-	return d.latestPackage(c, platformTuple, false)
-}
-
-// GetLatestPackage returns the newest compatible package for the given platform.
+// This lookup uses only this Driver and performs no signer checks. It accepts
+// constraints containing build metadata. Among records of equal precedence it
+// prefers the first record that has a build for platformTuple. A nil constraint
+// limits selection to stable versions.
 //
-// Like the other lookups on a single Driver, it does not apply the rules of
-// SelectRegistry: it checks no signers, does not compare registries, and does
-// not reject build metadata in constraints or versions of equal precedence.
-// Use SelectRegistry to choose a driver version from the registries.
-func (d Driver) GetLatestPackage(platform string, allowPrerelease bool) (PkgInfo, error) {
-	return d.latestPackage(nil, platform, allowPrerelease)
-}
-
-// GetLatestVersionAnyPlatform returns the newest eligible version regardless of platform.
-// When constraint is supplied, it determines prerelease eligibility, regardless of allowPrerelease.
-func (d Driver) GetLatestVersionAnyPlatform(constraint *semver.Constraints, allowPrerelease bool) (*semver.Version, error) {
-	if err := d.validatePackageVersions(); err != nil {
-		return nil, err
+// Deprecated: Use SelectRegistry to resolve a version constraint.
+func (d Driver) GetWithConstraint(c *semver.Constraints, platformTuple string) (PkgInfo, error) {
+	target, err := resolution.TargetFromPlatformTuple(platformTuple)
+	if err != nil {
+		return PkgInfo{}, err
 	}
-	var latest *semver.Version
-	for pkg := range d.eligiblePackages(constraint, allowPrerelease) {
-		if latest == nil || pkg.Version.GreaterThan(latest) {
-			latest = pkg.Version
+	if err := d.validatePackageVersions(); err != nil {
+		return PkgInfo{}, err
+	}
+	var latest pkginfo
+	var eligible bool
+	for _, pkg := range d.PkgInfo {
+		if !resolution.VersionEligible(pkg.Version, c, false) {
+			continue
+		}
+		eligible = true
+		if latest.Version != nil && !pkg.Version.GreaterThan(latest.Version) {
+			continue
+		}
+		if pkg.hasBuildFor(target) {
+			latest = pkg
 		}
 	}
-	if latest == nil {
-		return nil, d.selectionMiss(constraint)
+	if !eligible {
+		return PkgInfo{}, d.selectionMiss(c)
 	}
-	return latest, nil
-}
-
-func (d Driver) eligiblePackages(constraint *semver.Constraints, allowPrerelease bool) iter.Seq[pkginfo] {
-	return filter(slices.Values(d.PkgInfo), func(pkg pkginfo) bool {
-		return resolution.VersionEligible(pkg.Version, constraint, allowPrerelease)
-	})
+	if latest.Version == nil {
+		return PkgInfo{}, fmt.Errorf("no package found for platform '%s'", platformTuple)
+	}
+	return d.packageForVersion(latest, target, platformTuple)
 }
 
 func (d Driver) selectionMiss(constraint *semver.Constraints) error {
@@ -526,34 +521,6 @@ func (d Driver) selectionMiss(constraint *semver.Constraints) error {
 	default:
 		return packageMiss{fmt.Errorf("driver `%s` not found", d.Path)}
 	}
-}
-
-func (d Driver) latestPackage(constraint *semver.Constraints, platform string, allowPrerelease bool) (PkgInfo, error) {
-	target, err := resolution.TargetFromPlatformTuple(platform)
-	if err != nil {
-		return PkgInfo{}, err
-	}
-	if err := d.validatePackageVersions(); err != nil {
-		return PkgInfo{}, err
-	}
-	var latest pkginfo
-	var eligible bool
-	for pkg := range d.eligiblePackages(constraint, allowPrerelease) {
-		eligible = true
-		if latest.Version != nil && !pkg.Version.GreaterThan(latest.Version) {
-			continue
-		}
-		if pkg.hasBuildFor(target) {
-			latest = pkg
-		}
-	}
-	if !eligible {
-		return PkgInfo{}, d.selectionMiss(constraint)
-	}
-	if latest.Version == nil {
-		return PkgInfo{}, fmt.Errorf("no package found for platform '%s'", platform)
-	}
-	return d.packageForVersion(latest, target, platform)
 }
 
 // Versions lists versions with a build for platformTuple. An invalid platform
@@ -574,14 +541,15 @@ func (d Driver) Versions(platformTuple string) semver.Collection {
 	return versions
 }
 
-// GetPackage returns the package of version for platformTuple, or of the
-// newest version when version is nil. A version matches a record of equal
-// SemVer precedence, so build metadata is ignored.
+// GetPackage returns the package of version for platformTuple. A non-nil
+// version must match exactly one record by its full version string, including
+// build metadata. If version is nil, it selects the highest SemVer precedence
+// before checking platform availability and reports an error if multiple
+// records share that precedence. Prereleases require allowPrerelease.
 //
-// Like the other lookups on a single Driver, it does not apply the rules of
-// SelectRegistry: it checks no signers, does not compare registries, and does
-// not reject build metadata in constraints or versions of equal precedence.
-// Use SelectRegistry to choose a driver version from the registries.
+// GetWithConstraint can choose an older version that has a build for
+// platformTuple. GetPackage with a nil version fails if the highest version
+// lacks that build. Use SelectRegistry for constraint-based resolution.
 func (d Driver) GetPackage(version *semver.Version, platformTuple string, allowPrerelease bool) (PkgInfo, error) {
 	target, err := resolution.TargetFromPlatformTuple(platformTuple)
 	if err != nil {
@@ -614,26 +582,43 @@ func (d Driver) GetPackage(version *semver.Version, platformTuple string, allowP
 		if len(pkglist) == 0 {
 			return PkgInfo{}, packageMiss{fmt.Errorf("driver `%s` not found", d.Path)}
 		}
-		pkg = slices.MaxFunc(pkglist, func(a, b pkginfo) int {
-			return a.Version.Compare(b.Version)
-		})
-		version = pkg.Version
+		pkg = pkglist[0]
+		tied := false
+		for _, candidate := range pkglist[1:] {
+			switch order := candidate.Version.Compare(pkg.Version); {
+			case order > 0:
+				pkg, tied = candidate, false
+			case order == 0:
+				tied = true
+			}
+		}
+		if tied {
+			return PkgInfo{}, fmt.Errorf("driver %s lists multiple records at the same highest SemVer precedence as %s, so the latest version is ambiguous", d.Path, pkg.Version)
+		}
 	} else {
-		idx := slices.IndexFunc(pkglist, func(p pkginfo) bool {
-			return p.Version.Equal(version)
-		})
-		if idx == -1 {
+		for _, candidate := range pkglist {
+			if !resolution.SameVersion(candidate.Version, version) {
+				continue
+			}
+			if pkg.Version != nil {
+				return PkgInfo{}, fmt.Errorf("driver %s lists more than one record for version %s, so the version is ambiguous", d.Path, version)
+			}
+			pkg = candidate
+		}
+		if pkg.Version == nil {
 			if !allowPrerelease && version.Prerelease() != "" {
 				return PkgInfo{}, packageMiss{fmt.Errorf("version %s is a prerelease; use --pre to allow it", version)}
 			}
 			return PkgInfo{}, packageMiss{fmt.Errorf("version %s not found", version)}
 		}
-		pkg = pkglist[idx]
 	}
 
 	return d.packageForVersion(pkg, target, platformTuple)
 }
 
+// MaxVersion returns the record with the highest SemVer precedence, or false
+// if the driver has no version records. Ties return the first such record in
+// index order.
 func (d Driver) MaxVersion() (VersionInfo, bool) {
 	if len(d.PkgInfo) == 0 {
 		return VersionInfo{}, false

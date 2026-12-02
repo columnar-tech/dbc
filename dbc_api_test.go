@@ -252,7 +252,7 @@ func TestDriverPackageLookupMatchesPlatformAliases(t *testing.T) {
 	require.NoError(t, err)
 	for name, lookup := range map[string]func() (dbc.PkgInfo, error){
 		"exact":      func() (dbc.PkgInfo, error) { return driver.GetPackage(version, "linux_amd64_gnu", false) },
-		"latest":     func() (dbc.PkgInfo, error) { return driver.GetLatestPackage("linux_amd64_gnu", false) },
+		"latest":     func() (dbc.PkgInfo, error) { return driver.GetPackage(nil, "linux_amd64_gnu", false) },
 		"constraint": func() (dbc.PkgInfo, error) { return driver.GetWithConstraint(constraint, "linux_amd64_gnu") },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -280,12 +280,17 @@ func TestDriverPackageLookupRejectsAmbiguousBuild(t *testing.T) {
 			driver := dbc.Driver{Path: "alpha", Registry: &dbc.Registry{BaseURL: mustParseURL("https://registry.example.com")}}
 			index := "pkginfo:\n  - version: 1.0.0\n    packages: [{platform: linux_amd64}]\n" + tc.records
 			require.NoError(t, yaml.Unmarshal([]byte(index), &driver))
-			_, err := driver.GetLatestPackage("linux_amd64_gnu", false)
+			_, err := driver.GetWithConstraint(nil, "linux_amd64_gnu")
 			require.ErrorContains(t, err, "version 2.0.0 of driver alpha lists more than one package for linux_amd64,")
+			assert.NotErrorIs(t, err, dbc.ErrPackageMiss)
+
+			_, err = driver.GetPackage(nil, "linux_amd64_gnu", false)
+			require.ErrorContains(t, err, "its build for that platform is ambiguous")
 			assert.NotErrorIs(t, err, dbc.ErrPackageMiss)
 
 			_, err = driver.GetPackage(semver.MustParse("2.0.0"), "linux_amd64_gnu", false)
 			require.ErrorContains(t, err, "its build for that platform is ambiguous")
+			assert.NotErrorIs(t, err, dbc.ErrPackageMiss)
 		})
 	}
 }
@@ -305,20 +310,18 @@ func TestDriverPackageLookupUsesOnlySelectedRecord(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "macos_arm64", pkg.PlatformTuple)
 
-	pkg, err = driver.GetLatestPackage("linux_amd64", false)
+	pkg, err = driver.GetWithConstraint(nil, "linux_amd64")
 	require.NoError(t, err)
 	assert.Equal(t, "linux_x86_64", pkg.PlatformTuple)
 
 	_, err = driver.GetPackage(semver.MustParse("2.0.0"), "linux_amd64", false)
-	require.ErrorContains(t, err, "no package found for platform 'linux_amd64'")
+	require.ErrorContains(t, err, "more than one record for version 2.0.0")
 }
 
 func TestDriverPackageLookupRejectsInvalidPlatform(t *testing.T) {
 	var driver dbc.Driver
 	const platform = "linux-amd64"
-	_, err := driver.GetLatestPackage(platform, false)
-	require.ErrorContains(t, err, "invalid platform tuple")
-	_, err = driver.GetWithConstraint(nil, platform)
+	_, err := driver.GetWithConstraint(nil, platform)
 	require.ErrorContains(t, err, "invalid platform tuple")
 	_, err = driver.GetPackage(nil, platform, false)
 	require.ErrorContains(t, err, "invalid platform tuple")
@@ -376,6 +379,16 @@ func TestDriverGetPackage(t *testing.T) {
 		assert.Contains(t, err.Error(), "prerelease versions filtered out")
 	})
 
+	t.Run("specific_prerelease_requires_allow_prerelease", func(t *testing.T) {
+		d := findDriver(t, drivers, "test-driver-only-pre")
+		version := semver.MustParse("0.9.0-alpha.1")
+		_, err := d.GetPackage(version, "linux_amd64", false)
+		require.ErrorIs(t, err, dbc.ErrPackageMiss)
+		pkg, err := d.GetPackage(version, "linux_amd64", true)
+		require.NoError(t, err)
+		assert.Equal(t, version.String(), pkg.Version.String())
+	})
+
 	t.Run("no_packages_for_platform", func(t *testing.T) {
 		d := findDriver(t, drivers, "test-driver-1")
 		_, err := d.GetPackage(nil, "nonexistent_platform", false)
@@ -388,6 +401,62 @@ func TestDriverGetPackage(t *testing.T) {
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "driver `empty` not found")
 	})
+}
+
+func TestDriverGetPackageVersionIdentity(t *testing.T) {
+	driver := dbc.Driver{Path: "alpha", Registry: &dbc.Registry{BaseURL: mustParseURL("https://registry.example.com")}}
+	hash := strings.Repeat("a", 64)
+	require.NoError(t, yaml.Unmarshal([]byte(`pkginfo:
+  - version: 1.0.0+b
+    packages: [{platform: linux_amd64, url: wrong.tar.gz}]
+  - version: v1.0.0+a
+    packages:
+      - platform: linux_x86_64
+        hash: sha256:`+hash+`
+`), &driver))
+
+	pkg, err := driver.GetPackage(semver.MustParse("1.0.0+a"), "linux_amd64", false)
+	require.NoError(t, err)
+	assert.Equal(t, "1.0.0+a", pkg.Version.String())
+	assert.Equal(t, "https://registry.example.com/alpha/1.0.0+a/alpha_linux_x86_64-1.0.0+a.tar.gz", pkg.Path.String())
+	assert.Equal(t, hash, pkg.ArchiveSHA256)
+
+	// The same highest precedence is ambiguous even for different spellings.
+	_, err = driver.GetPackage(nil, "linux_amd64", false)
+	require.ErrorContains(t, err, "latest version is ambiguous")
+	assert.NotErrorIs(t, err, dbc.ErrPackageMiss)
+
+	c, err := semver.NewConstraint("=1.0.0+a")
+	require.NoError(t, err)
+	pkg, err = driver.GetWithConstraint(c, "linux_amd64")
+	require.NoError(t, err)
+	assert.Equal(t, "1.0.0+b", pkg.Version.String(), "legacy constraints compare precedence")
+
+	driver.PkgInfo = driver.PkgInfo[1:]
+	for _, version := range []string{"1.0.0", "1.0.0+b"} {
+		_, err := driver.GetPackage(semver.MustParse(version), "linux_amd64", false)
+		require.ErrorIs(t, err, dbc.ErrPackageMiss)
+		assert.ErrorContains(t, err, "version "+version+" not found")
+	}
+}
+
+func TestDriverGetPackageLatestChecksPlatformAfterVersion(t *testing.T) {
+	driver := dbc.Driver{Path: "alpha", Registry: &dbc.Registry{BaseURL: mustParseURL("https://registry.example.com")}}
+	require.NoError(t, yaml.Unmarshal([]byte(`pkginfo:
+  - version: 1.0.0+a
+    packages: [{platform: macos_arm64}]
+  - version: 1.0.0+b
+    packages: [{platform: macos_arm64}]
+  - version: 2.0.0
+    packages: [{platform: linux_amd64}]
+`), &driver))
+
+	pkg, err := driver.GetPackage(nil, "linux_amd64", false)
+	require.NoError(t, err)
+	assert.Equal(t, "2.0.0", pkg.Version.String())
+
+	_, err = driver.GetPackage(nil, "macos_arm64", false)
+	require.ErrorContains(t, err, "no package found for platform 'macos_arm64'")
 }
 
 func TestDriverGetWithConstraint(t *testing.T) {
