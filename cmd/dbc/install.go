@@ -131,6 +131,20 @@ type installVerificationStartedMsg struct{}
 
 type localInstallMsg struct{}
 
+// fetchedArchive is a package archive ready to install. release, when not
+// nil, removes what fetching the archive left behind, such as the private
+// temporary directory of a download; it never touches a local archive.
+type fetchedArchive struct {
+	file    *os.File
+	release func()
+}
+
+// downloadedArchive owns f, a download in its own temporary directory, so
+// that installing it also removes that directory.
+func downloadedArchive(f *os.File) fetchedArchive {
+	return fetchedArchive{file: f, release: func() { _ = os.RemoveAll(filepath.Dir(f.Name())) }}
+}
+
 // alreadyInstalledChecksumMsg carries the checksum computed for an already-installed driver.
 type alreadyInstalledChecksumMsg string
 
@@ -596,11 +610,11 @@ func (m progressiveInstallModel) startDownloading() (tea.Model, tea.Cmd) {
 		if err != nil {
 			return err
 		}
-		return output
+		return downloadedArchive(output)
 	}
 }
 
-func (m progressiveInstallModel) startInstalling(downloaded *os.File) (tea.Model, tea.Cmd) {
+func (m progressiveInstallModel) startInstalling(archive fetchedArchive) (tea.Model, tea.Cmd) {
 	m.state = stInstalling
 	if m.isLocal {
 		driverName := strings.TrimSuffix(
@@ -627,6 +641,11 @@ func (m progressiveInstallModel) startInstalling(downloaded *os.File) (tea.Model
 		verifier = dbc.VerifyPackageSignature
 	}
 	return m, func() tea.Msg {
+		// InstallPackage closes the file on every return; the directory
+		// that holds a download goes afterwards.
+		if archive.release != nil {
+			defer archive.release()
+		}
 		options := config.InstallPackageOptions{
 			// Local archives have no registry-published hash to compare to.
 			ExpectedArchiveSHA256: m.DriverPackage.ArchiveSHA256,
@@ -643,7 +662,7 @@ func (m progressiveInstallModel) startInstalling(downloaded *os.File) (tea.Model
 			},
 		}
 		options.SignatureVerifier = verifier
-		manifest, err := config.InstallPackage(context.Background(), m.cfg, m.Driver, downloaded, options)
+		manifest, err := config.InstallPackage(context.Background(), m.cfg, m.Driver, archive.file, options)
 		if err != nil {
 			return err
 		}
@@ -687,7 +706,8 @@ func (m progressiveInstallModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if err != nil {
 				return err
 			}
-			return localDrv
+			// A local archive is the user's file: nothing to release.
+			return fetchedArchive{file: localDrv}
 		}
 	case dbc.PkgInfo:
 		m.DriverPackage = msg
@@ -697,7 +717,7 @@ func (m progressiveInstallModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		return m.startDownloading()
-	case *os.File:
+	case fetchedArchive:
 		m = m.addEvent("download.complete")
 		m = m.addEvent("extract.start")
 		return m.startInstalling(msg)

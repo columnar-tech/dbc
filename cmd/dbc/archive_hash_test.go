@@ -284,7 +284,7 @@ func (suite *SubcommandTestSuite) TestVersionMismatchUpgradeKeepsExistingInstall
 		baseModel{
 			getDriverRegistry: testIndexFetcher(upgradeRegistry(v1, v1)),
 			downloadPkg: func(dbc.PkgInfo) (*os.File, error) {
-				return os.Open(filepath.Join("testdata", "test-driver-1.tar.gz"))
+				return openTestdataCopy("test-driver-1.tar.gz")
 			},
 		})
 	suite.Contains(out, "driver test-driver-1: the package declares version 1.0.0, but version 1.1.0 was selected")
@@ -377,7 +377,7 @@ func (suite *SubcommandTestSuite) TestFailedSignatureUpgradeKeepsExistingInstall
 			getDriverRegistry: testIndexFetcher(upgradeRegistry(testArchiveSHA256(suite, "test-driver-1.tar.gz"), tampered)),
 			downloadPkg: func(pkg dbc.PkgInfo) (*os.File, error) {
 				if pkg.Version.Minor() == 1 {
-					return os.Open(filepath.Join("testdata", "test-driver-1.1-tampered.tar.gz"))
+					return openTestdataCopy("test-driver-1.1-tampered.tar.gz")
 				}
 				return downloadTestPkg(pkg)
 			},
