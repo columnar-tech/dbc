@@ -183,8 +183,11 @@ impl Client {
     }
 
     /// Installs `name` where `dbc install` would without `-l` (see
-    /// [`InstallLocation::Default`]), verifying its signature with Columnar's
-    /// key; a driver that fails verification is removed and an error returned.
+    /// [`InstallLocation::Default`]), verifying its signature with the signing
+    /// key of the selected package's registry (Columnar's key unless the
+    /// registry configures another). Verification runs before the driver is
+    /// installed, so a driver that fails it leaves any existing install in
+    /// place and an error is returned.
     pub fn install(&self, name: &str) -> Result<Manifest, Error> {
         self.install_at(name, &InstallLocation::Default)
     }
@@ -194,8 +197,8 @@ impl Client {
         self.install_with(name, location, &InstallOptions::default())
     }
 
-    /// [`install_at`](Self::install_at) with options, e.g. to allow unsigned
-    /// drivers.
+    /// [`install_at`](Self::install_at) with options, for example to skip
+    /// package signature verification.
     pub fn install_with(&self, name: &str, location: &InstallLocation, options: &InstallOptions) -> Result<Manifest, Error> {
         let name = cstring(name)?;
         let target = Target::new(location)?;

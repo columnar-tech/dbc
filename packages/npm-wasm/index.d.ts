@@ -165,8 +165,11 @@ export interface Dbc {
   /**
    * Node-only (requires a filesystem).
    *
-   * `install` verifies the driver's signature with Columnar's key; a driver
-   * that fails verification is removed and the call rejects.
+   * `install` verifies the driver's signature with the signing key of the
+   * selected package's registry (Columnar's key unless the registry
+   * configures another). Verification runs before the driver is installed,
+   * so a driver that fails it leaves any existing install in place and the
+   * call rejects.
    * `skipPackageSignatureCheck` skips verification (like the CLI's
    * `--skip-package-signature-check`); use it only for drivers from a trusted
    * private registry.

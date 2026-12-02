@@ -756,7 +756,7 @@ func (suite *SubcommandTestSuite) TestInstall_JSONProgressStream() {
 // Without a signature check, the JSON progress has no verify.start or
 // verify.complete event, and the result says that the signature was not
 // verified.
-func (suite *SubcommandTestSuite) TestInstall_NoVerifyJSONHasNoVerificationEvents() {
+func (suite *SubcommandTestSuite) TestInstall_SkipSignatureCheckJSONHasNoVerificationEvents() {
 	m := InstallCmd{Driver: "test-driver-no-sig", Level: suite.configLevel, SkipPackageSignatureCheck: true, JsonStreamProgress: true}.
 		GetModelCustom(testBaseModel())
 	out := suite.runCmd(m)

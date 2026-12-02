@@ -374,7 +374,7 @@ func (suite *SubcommandTestSuite) TestSyncInstallFailSig() {
 	suite.assertPersistentDriverLockFile("test-driver-no-sig")
 }
 
-func (suite *SubcommandTestSuite) TestSyncInstallNoVerify() {
+func (suite *SubcommandTestSuite) TestSyncInstallSkipSignatureCheck() {
 	m := InitCmd{Path: filepath.Join(suite.tempdir, "dbc.toml")}.GetModel()
 	suite.runCmd(m)
 

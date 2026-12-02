@@ -397,7 +397,7 @@ func (suite *SubcommandTestSuite) TestSyncUnverifiedInstallIsReinstalledWithVeri
 	suite.assertReceipt("test-driver-1", "test-driver-1.tar.gz", true)
 }
 
-func (suite *SubcommandTestSuite) TestSyncNoVerifyStillEnforcesLockedArchiveHash() {
+func (suite *SubcommandTestSuite) TestSyncSkipSignatureCheckStillEnforcesLockedArchiveHash() {
 	listPath := suite.writeDriverList("test-driver-1")
 	hash := testArchiveSHA256(suite, "test-driver-1.tar.gz")
 	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(hashedBaseModel(hash)))
@@ -954,14 +954,14 @@ func (suite *SubcommandTestSuite) TestSyncRecordsSignerAndReplaysIt() {
 	suite.Equal(before, suite.readLockBytes())
 }
 
-func (suite *SubcommandTestSuite) TestSyncNoVerifyRecordsSigner() {
+func (suite *SubcommandTestSuite) TestSyncSkipSignatureCheckRecordsSigner() {
 	listPath := suite.writeDriverList("test-driver-no-sig")
 	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: true}.GetModelCustom(testBaseModel()))
 	suite.Equal(testSigner, suite.lockedDriverEntry("test-driver-no-sig").Signer)
 	suite.assertReceipt("test-driver-no-sig", "test-driver-no-sig.tar.gz", false)
 }
 
-func (suite *SubcommandTestSuite) assertSyncRejectsUntrustedPin(noVerify, installed bool) {
+func (suite *SubcommandTestSuite) assertSyncRejectsUntrustedPin(skipSignature, installed bool) {
 	listPath := suite.writeDriverList("test-driver-1")
 	hash := testArchiveSHA256(suite, "test-driver-1.tar.gz")
 	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(hashedBaseModel(hash)))
@@ -976,7 +976,7 @@ func (suite *SubcommandTestSuite) assertSyncRejectsUntrustedPin(noVerify, instal
 	lock := suite.pinOtherSigner("test-driver-1")
 
 	var counters syncCounters
-	cmd := SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: noVerify, Json: true}
+	cmd := SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: skipSignature, Json: true}
 	out := suite.runCmdErr(cmd.GetModelCustom(counters.counted(hashedBaseModel(hash))))
 	suite.assertJSONErrorEnvelope(out, "sync_failed", otherFingerprint)
 
@@ -1001,11 +1001,11 @@ func (suite *SubcommandTestSuite) TestSyncRejectsUntrustedPinnedSignerNotInstall
 	suite.assertSyncRejectsUntrustedPin(false, false)
 }
 
-func (suite *SubcommandTestSuite) TestSyncRejectsUntrustedPinnedSignerWithNoVerify() {
+func (suite *SubcommandTestSuite) TestSyncRejectsUntrustedPinnedSignerWithSkipSignatureCheck() {
 	suite.assertSyncRejectsUntrustedPin(true, true)
 }
 
-func (suite *SubcommandTestSuite) TestSyncRejectsUntrustedPinnedSignerWithNoVerifyNotInstalled() {
+func (suite *SubcommandTestSuite) TestSyncRejectsUntrustedPinnedSignerWithSkipSignatureCheckNotInstalled() {
 	suite.assertSyncRejectsUntrustedPin(true, false)
 }
 
@@ -1051,7 +1051,7 @@ func (suite *SubcommandTestSuite) TestSyncVerifiesWithThePlannedKey() {
 	suite.Require().NotNil(verify)
 	suite.Error(verify(suite.T().TempDir(), config.Manifest{}))
 	removeDownload(item.File)
-	suite.Nil(signatureVerifier(packageSigner{}, true), "NoVerify skips the verification")
+	suite.Nil(signatureVerifier(packageSigner{}, true), "skipping the signature check skips the verification")
 	suite.Nil(signatureVerifier(packageSigner{unsigned: true}, false), "an unsigned registry is not verified")
 }
 

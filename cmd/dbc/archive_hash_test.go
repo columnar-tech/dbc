@@ -99,7 +99,7 @@ func (suite *SubcommandTestSuite) TestInstallRegistryHashMismatchJSON() {
 	suite.driverIsNotInstalled("test-driver-1")
 }
 
-func (suite *SubcommandTestSuite) TestInstallRegistryHashMismatchWithNoVerify() {
+func (suite *SubcommandTestSuite) TestInstallRegistryHashMismatchWithSkipSignatureCheck() {
 	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, SkipPackageSignatureCheck: true}.
 		GetModelCustom(hashedBaseModel(testArchiveSHA256(suite, "test-driver-1.1.tar.gz")))
 	suite.Contains(suite.runCmdErr(m), "archive SHA-256 mismatch")
@@ -182,16 +182,16 @@ func (suite *SubcommandTestSuite) TestInstallReceiptEvidence() {
 	suite.assertReceipt("test-driver-1", "test-driver-1.tar.gz", true)
 }
 
-func (suite *SubcommandTestSuite) TestInstallNoVerifyReceiptEvidence() {
+func (suite *SubcommandTestSuite) TestInstallSkipSignatureCheckReceiptEvidence() {
 	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, SkipPackageSignatureCheck: true}.
 		GetModelCustom(hashedBaseModel(testArchiveSHA256(suite, "test-driver-1.tar.gz"))))
 	suite.assertReceipt("test-driver-1", "test-driver-1.tar.gz", false)
 }
 
-func (suite *SubcommandTestSuite) syncReceiptEvidence(noVerify, verified bool) {
+func (suite *SubcommandTestSuite) syncReceiptEvidence(skipSignature, verified bool) {
 	listPath := filepath.Join(suite.tempdir, "dbc.toml")
 	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\n"), 0o644))
-	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: noVerify}.
+	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: skipSignature}.
 		GetModelCustom(hashedBaseModel(testArchiveSHA256(suite, "test-driver-1.tar.gz"))))
 	suite.assertReceipt("test-driver-1", "test-driver-1.tar.gz", verified)
 }
@@ -200,7 +200,7 @@ func (suite *SubcommandTestSuite) TestSyncReceiptEvidence() {
 	suite.syncReceiptEvidence(false, true)
 }
 
-func (suite *SubcommandTestSuite) TestSyncNoVerifyReceiptEvidence() {
+func (suite *SubcommandTestSuite) TestSyncSkipSignatureCheckReceiptEvidence() {
 	suite.syncReceiptEvidence(true, false)
 }
 
