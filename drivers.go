@@ -283,7 +283,8 @@ type PkgInfo struct {
 }
 
 // DownloadPackage saves the package archive to a file in a private temporary
-// directory. An archive larger than 512 MiB is refused.
+// directory. An archive larger than 512 MiB is refused. A failed request or
+// transfer returns an error that starts with "failed to download driver".
 //
 // Deprecated: Use Client.Download instead.
 func (p PkgInfo) DownloadPackage(prog ProgressFunc) (*os.File, error) {
@@ -337,10 +338,7 @@ func (p PkgInfo) downloadPackage(prog ProgressFunc, limit int64) (*os.File, erro
 	if err != nil {
 		output.Close()
 		os.RemoveAll(tmpdir)
-		if errors.Is(err, download.ErrArchiveTooLarge) {
-			return nil, fmt.Errorf("failed to download driver: %w", err)
-		}
-		return nil, err
+		return nil, fmt.Errorf("failed to download driver: %w", err)
 	}
 	return output, nil
 }
