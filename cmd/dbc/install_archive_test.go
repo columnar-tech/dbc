@@ -243,6 +243,8 @@ func TestParseArchiveURL(t *testing.T) {
 		{name: "empty_id", arg: "https://example.com/_" + tuple + "_v1.0.0.tar.gz", err: "cannot tell the driver name"},
 		{name: "alias", arg: "https://example.com/mysql_" + hostTupleAlias(t) + "_v1.0.0.tar.gz", id: "mysql"},
 		{name: "registry_name", arg: "https://example.com/mysql/1.0.0/mysql_" + tuple + "-1.0.0.tar.gz", id: "mysql"},
+		{name: "build_metadata", arg: "https://example.com/mysql_" + tuple + "-1.0.0+build.1.tar.gz", id: "mysql"},
+		{name: "escaped_build_metadata", arg: "https://example.com/mysql_" + tuple + "-1.0.0%2Bbuild.1.tar.gz", id: "mysql"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, err := parseArchiveURL(tc.arg)

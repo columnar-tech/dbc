@@ -323,7 +323,7 @@ Installing from URL: https://example.com/releases/some_driver_linux_amd64_v1.0.0
 Installed some_driver 1.0.0 to /home/user/.config/adbc/drivers
 ```
 
-The file name must have the form `<driver>_<platform>_<version>.tar.gz` or, as registries name archives, `<driver>_<platform>-<version>.tar.gz` (or `.tgz`). `<platform>` is your host platform, such as `linux_amd64`; equivalent spellings such as `darwin_aarch64` for `macos_arm64` also work. `<version>` is a SemVer version, optionally with a leading `v`. dbc uses `<driver>` as the driver name and reads the version from the archive's manifest. The URL cannot contain credentials, a query, or a fragment. dbc downloads without registry credentials and warns for plain HTTP. `--registry` and `--pre` apply only to registry installs.
+The file name must have the form `<driver>_<platform>_<version>.tar.gz` or, as registries name archives, `<driver>_<platform>-<version>.tar.gz` (or `.tgz`). `<platform>` is your host platform, such as `linux_amd64`; equivalent spellings such as `darwin_aarch64` for `macos_arm64` also work. The file name's `<version>` is a SemVer version with an optional leading `v` and optional build metadata (for example, `1.0.0+build.1` or `1.0.0%2Bbuild.1` in the URL). dbc uses `<driver>` as the driver name and reads the version from the archive's manifest. The URL cannot contain credentials, a query, or a fragment. dbc downloads without registry credentials and warns for plain HTTP. `--registry` and `--pre` apply only to registry installs.
 
 ## GitHub Actions
 
