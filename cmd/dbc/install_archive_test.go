@@ -241,6 +241,7 @@ func TestParseArchiveURL(t *testing.T) {
 		{name: "no_platform", arg: "https://example.com/mysql.tar.gz", err: "cannot tell the driver name"},
 		{name: "other_platform", arg: "https://example.com/mysql_plan9_mips_v1.tar.gz", err: "cannot tell the driver name"},
 		{name: "empty_id", arg: "https://example.com/_" + tuple + "_v1.tar.gz", err: "cannot tell the driver name"},
+		{name: "alias", arg: "https://example.com/mysql_" + hostTupleAlias(t) + "_v1.0.0.tar.gz", id: "mysql"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, err := parseArchiveURL(tc.arg)
@@ -601,4 +602,53 @@ func (suite *SubcommandTestSuite) TestInstallArchiveURLWithNoSigningKey() {
 	suite.False(*status.SignatureVerified)
 	suite.NotContains(events, "verify.start")
 	suite.NotContains(events, "verify.complete")
+}
+
+// hostTupleAlias spells the host platform tuple differently, as in
+// darwin_aarch64 for macos_arm64.
+func hostTupleAlias(t testing.TB) string {
+	alias := config.PlatformTuple()
+	for _, r := range [][2]string{{"macos", "darwin"}, {"amd64", "x86_64"}, {"arm64", "aarch64"}} {
+		alias = strings.Replace(alias, r[0], r[1], 1)
+	}
+	if alias == config.PlatformTuple() {
+		t.Skipf("no alias for the host platform %s", alias)
+	}
+	return alias
+}
+
+func TestArchiveDriverIDFor(t *testing.T) {
+	for _, tc := range []struct {
+		host, name, id string
+		ok             bool
+	}{
+		{"linux_amd64", "mysql_linux_amd64_v1.0.0.tar.gz", "mysql", true},
+		{"linux_amd64", "mysql_linux_amd64_v1.0.0.tgz", "mysql", true},
+		{"linux_amd64", "my_driver_linux_amd64_v1.0.0.tar.gz", "my_driver", true},
+		{"linux_amd64", "my_linux_driver_linux_amd64_v1.0.0.tar.gz", "my_linux_driver", true},
+		{"linux_amd64", "x_linux_amd64_linux_amd64_v1.0.0.tar.gz", "x_linux_amd64", true},
+		{"linux_amd64", "mysql_linux_x86_64_v1.0.0.tar.gz", "mysql", true},
+		{"linux_amd64", "mysql_linux_amd64_gnu_v1.0.0.tar.gz", "mysql", true},
+		{"linux_amd64", "mysql_linux_x86_64_gnu_v1.0.0.tar.gz", "mysql", true},
+		{"macos_arm64", "mysql_darwin_arm64_v1.0.0.tar.gz", "mysql", true},
+		{"macos_arm64", "mysql_darwin_aarch64_v1.0.0.tgz", "mysql", true},
+		{"macos_arm64", "mysql_macos_arm64_v1.0.0.tar.gz", "mysql", true},
+		{"linux_amd64_musl", "mysql_linux_amd64_musl_v1.0.0.tar.gz", "mysql", true},
+		// Not the host: a different libc, variant or platform.
+		{"linux_amd64", "mysql_linux_amd64_musl_v1.0.0.tar.gz", "mysql_linux_amd64_musl_v1.0.0", false},
+		{"linux_amd64_musl", "mysql_linux_amd64_v1.0.0.tar.gz", "mysql_linux_amd64_v1.0.0", false},
+		{"linux_amd64", "mysql_linux_amd64_avx2_v1.0.0.tar.gz", "mysql_linux_amd64_avx2_v1.0.0", false},
+		{"linux_amd64", "mysql_windows_amd64_v1.0.0.tar.gz", "mysql_windows_amd64_v1.0.0", false},
+		// No platform, version or ID.
+		{"linux_amd64", "mysql.tar.gz", "mysql", false},
+		{"linux_amd64", "mysql_linux_amd64.tar.gz", "mysql_linux_amd64", false},
+		{"linux_amd64", "mysql_linux_amd64_.tar.gz", "mysql_linux_amd64_", false},
+		{"linux_amd64", "_linux_amd64_v1.0.0.tar.gz", "_linux_amd64_v1.0.0", false},
+	} {
+		t.Run(tc.host+"/"+tc.name, func(t *testing.T) {
+			id, ok := archiveDriverIDFor(tc.name, tc.host)
+			assert.Equal(t, tc.ok, ok)
+			assert.Equal(t, tc.id, id)
+		})
+	}
 }

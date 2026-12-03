@@ -323,7 +323,7 @@ Installing from URL: https://example.com/releases/some_driver_linux_amd64_v1.0.0
 Installed some_driver 1.0.0 to /home/user/.config/adbc/drivers
 ```
 
-The file name must end in `.tar.gz` or `.tgz` and contain `_<platform>_`, where `<platform>` is your host platform (for example, `linux_amd64`). dbc uses the name before that marker as the driver name and reads the version from the archive's manifest. The URL cannot contain credentials, a query, or a fragment. dbc downloads without registry credentials and warns for plain HTTP. `--registry` and `--pre` apply only to registry installs.
+The file name must have the form `<driver>_<platform>_<version>.tar.gz` (or `.tgz`), where `<platform>` is your host platform, such as `linux_amd64`. Equivalent spellings such as `darwin_aarch64` for `macos_arm64` also work. dbc uses `<driver>` as the driver name and reads the version from the archive's manifest. The URL cannot contain credentials, a query, or a fragment. dbc downloads without registry credentials and warns for plain HTTP. `--registry` and `--pre` apply only to registry installs.
 
 ## GitHub Actions
 

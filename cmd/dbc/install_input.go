@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/columnar-tech/dbc/config"
+	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
 // isArchiveName reports whether name is the file name of a package archive.
@@ -50,16 +51,35 @@ func looksLikeURL(arg string) bool {
 }
 
 // archiveDriverID returns the driver ID that the archive file name implies:
-// the part before "_<host platform>_", as in mysql_linux_amd64_v1.0.0.tar.gz.
-// ok is false when the name does not contain the host platform; the ID is
-// then the whole name without its archive suffix.
+// the part before "_<platform>_<version>", where the platform denotes the host
+// in any spelling, as in mysql_linux_amd64_v1.0.0.tar.gz or, on an arm64 Mac,
+// mysql_darwin_aarch64_v1.0.0.tar.gz. ok is false when the name has no such
+// platform; the ID is then the whole name without its archive suffix.
 func archiveDriverID(name string) (id string, ok bool) {
+	return archiveDriverIDFor(name, config.PlatformTuple())
+}
+
+// archiveDriverIDFor is archiveDriverID for the host platform tuple host.
+// The version is the part after the last underscore. Of the platforms that
+// can end before it, the shortest one that denotes the host is taken, so an
+// ID may contain underscores and even a platform.
+func archiveDriverIDFor(name, host string) (id string, ok bool) {
 	base := strings.TrimSuffix(strings.TrimSuffix(name, ".tar.gz"), ".tgz")
-	before, _, found := strings.Cut(base, "_"+config.PlatformTuple()+"_")
-	if !found {
+	want, err := resolution.TargetFromPlatformTuple(host)
+	if err != nil {
 		return base, false
 	}
-	return before, true
+	end := strings.LastIndex(base, "_")
+	if end < 0 || end == len(base)-1 {
+		return base, false
+	}
+	rest := base[:end]
+	for i := strings.LastIndex(rest, "_"); i > 0; i = strings.LastIndex(rest[:i], "_") {
+		if got, err := resolution.TargetFromPlatformTuple(rest[i+1:]); err == nil && got == want {
+			return rest[:i], true
+		}
+	}
+	return base, false
 }
 
 // archiveURL is the URL of a package archive to install directly.
@@ -107,8 +127,8 @@ func parseArchiveURL(arg string) (archiveURL, error) {
 	}
 	id, ok := archiveDriverID(name)
 	if !ok || id == "" {
-		return archiveURL{}, fmt.Errorf("cannot tell the driver name from the archive URL: its file name must contain _%s_ after the driver name, as in <driver>_%s_<version>.tar.gz",
-			config.PlatformTuple(), config.PlatformTuple())
+		return archiveURL{}, fmt.Errorf("cannot tell the driver name from the archive URL: its file name must have the form <driver>_<platform>_<version>.tar.gz, where the platform is this host's, such as %s",
+			config.PlatformTuple())
 	}
 	if err := config.ValidateDriverID(id); err != nil {
 		return archiveURL{}, fmt.Errorf("the archive URL: %w", err)

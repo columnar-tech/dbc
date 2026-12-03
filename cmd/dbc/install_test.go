@@ -513,9 +513,19 @@ func (suite *SubcommandTestSuite) TestInstallLocalPackageNoSignature() {
 }
 
 func (suite *SubcommandTestSuite) TestInstallLocalPackageFixUpName() {
+	suite.installLocalPackageNamed("test-driver-1_" + config.PlatformTuple() + "_v1.0.0.tgz")
+}
+
+// TestInstallLocalPackageFixUpAliasName checks that another spelling of the
+// host platform in the file name also gives the driver ID.
+func (suite *SubcommandTestSuite) TestInstallLocalPackageFixUpAliasName() {
+	suite.installLocalPackageNamed("test-driver-1_" + hostTupleAlias(suite.T()) + "_v1.0.0.tar.gz")
+}
+
+func (suite *SubcommandTestSuite) installLocalPackageNamed(name string) {
 	origPackagePath, err := filepath.Abs(filepath.Join("testdata", "test-driver-1.tar.gz"))
 	suite.Require().NoError(err)
-	packagePath := filepath.Join(suite.tempdir, "test-driver-1_"+config.PlatformTuple()+"_v1.0.0.tgz")
+	packagePath := filepath.Join(suite.tempdir, name)
 	suite.Require().NoError(os.Symlink(origPackagePath, packagePath))
 	m := InstallCmd{Driver: packagePath, Level: suite.configLevel}.
 		GetModelCustom(testBaseModel())
