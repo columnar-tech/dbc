@@ -522,6 +522,12 @@ func (suite *SubcommandTestSuite) TestInstallLocalPackageFixUpAliasName() {
 	suite.installLocalPackageNamed("test-driver-1_" + hostTupleAlias(suite.T()) + "_v1.0.0.tar.gz")
 }
 
+// TestInstallLocalPackageFixUpRegistryName checks the name that registries
+// give archives by default, with a hyphen before the version.
+func (suite *SubcommandTestSuite) TestInstallLocalPackageFixUpRegistryName() {
+	suite.installLocalPackageNamed("test-driver-1_" + config.PlatformTuple() + "-1.0.0.tar.gz")
+}
+
 func (suite *SubcommandTestSuite) installLocalPackageNamed(name string) {
 	origPackagePath, err := filepath.Abs(filepath.Join("testdata", "test-driver-1.tar.gz"))
 	suite.Require().NoError(err)

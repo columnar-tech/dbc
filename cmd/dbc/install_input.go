@@ -23,6 +23,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/resolution"
 )
@@ -52,35 +53,56 @@ func looksLikeURL(arg string) bool {
 }
 
 // archiveDriverID returns the driver ID that the archive file name implies:
-// the part before "_<platform>_<version>", where the platform denotes the host
-// in any spelling, as in mysql_linux_amd64_v1.0.0.tar.gz or, on an arm64 Mac,
-// mysql_darwin_aarch64_v1.0.0.tar.gz. ok is false when the name has no such
-// platform; the ID is then the whole name without its archive suffix.
-func archiveDriverID(name string) (id string, ok bool) {
-	return archiveDriverIDFor(name, config.PlatformTuple())
+// the part before "_<platform>_<version>" or, as registries name archives by
+// default, "_<platform>-<version>", where the platform denotes the host in any
+// spelling and the version is SemVer with an optional leading v. Examples are
+// mysql_linux_amd64_v1.0.0.tar.gz and, on an arm64 Mac,
+// mysql_darwin_aarch64-1.0.0.tar.gz. For a local archive, lenient also
+// accepts any version without a hyphen after the underscore, as dbc 0.3
+// did. ok is false when the name has no such platform; the ID is then the
+// whole name without its archive suffix.
+func archiveDriverID(name string, lenient bool) (id string, ok bool) {
+	return archiveDriverIDFor(name, config.PlatformTuple(), lenient)
 }
 
 // archiveDriverIDFor is archiveDriverID for the host platform tuple host.
-// The version is the part after the last underscore. Of the platforms that
-// can end before it, the shortest one that denotes the host is taken, so an
-// ID may contain underscores and even a platform.
-func archiveDriverIDFor(name, host string) (id string, ok bool) {
+// The version starts after the last underscore or hyphen that leaves a SemVer
+// version, so a driver ID and a pre-release may contain hyphens. Before the
+// version, the shortest platform that denotes the host is taken, so an ID may
+// contain underscores and even a platform. A version that is not SemVer could
+// hide a libc or variant, as in mysql_linux_amd64_musl-1.0, so it ends the
+// platform only when lenient and without a hyphen.
+func archiveDriverIDFor(name, host string, lenient bool) (id string, ok bool) {
 	base := strings.TrimSuffix(strings.TrimSuffix(name, ".tar.gz"), ".tgz")
 	want, err := resolution.TargetFromPlatformTuple(host)
 	if err != nil {
 		return base, false
 	}
-	end := strings.LastIndex(base, "_")
-	if end < 0 || end == len(base)-1 {
-		return base, false
+	for end := strings.LastIndexAny(base, "_-"); end >= 0; end = strings.LastIndexAny(base[:end], "_-") {
+		if _, err := semver.StrictNewVersion(strings.TrimPrefix(base[end+1:], "v")); err != nil {
+			continue
+		}
+		if id, ok := idBeforePlatform(base[:end], want); ok {
+			return id, true
+		}
 	}
-	rest := base[:end]
-	for i := strings.LastIndex(rest, "_"); i > 0; i = strings.LastIndex(rest[:i], "_") {
-		if got, err := resolution.TargetFromPlatformTuple(rest[i+1:]); err == nil && got == want {
-			return rest[:i], true
+	if end := strings.LastIndex(base, "_"); lenient && end >= 0 && end < len(base)-1 && !strings.Contains(base[end+1:], "-") {
+		if id, ok := idBeforePlatform(base[:end], want); ok {
+			return id, true
 		}
 	}
 	return base, false
+}
+
+// idBeforePlatform returns the part of s before the shortest platform at its
+// end that denotes want.
+func idBeforePlatform(s string, want resolution.Target) (string, bool) {
+	for i := strings.LastIndex(s, "_"); i > 0; i = strings.LastIndex(s[:i], "_") {
+		if got, err := resolution.TargetFromPlatformTuple(s[i+1:]); err == nil && got == want {
+			return s[:i], true
+		}
+	}
+	return "", false
 }
 
 // archiveURL is the URL of a package archive to install directly.
@@ -126,9 +148,9 @@ func parseArchiveURL(arg string) (archiveURL, error) {
 	if !isArchiveName(name) {
 		return archiveURL{}, errors.New("the archive URL must end in a .tar.gz or .tgz file name")
 	}
-	id, ok := archiveDriverID(name)
+	id, ok := archiveDriverID(name, false)
 	if !ok || id == "" {
-		return archiveURL{}, fmt.Errorf("cannot tell the driver name from the archive URL: its file name must have the form <driver>_<platform>_<version>.tar.gz, where the platform is this host's, such as %s",
+		return archiveURL{}, fmt.Errorf("cannot tell the driver name from the archive URL: its file name must have the form <driver>_<platform>_<version>.tar.gz or <driver>_<platform>-<version>.tar.gz, where the platform is this host's, such as %s, and the version is SemVer",
 			config.PlatformTuple())
 	}
 	if err := config.ValidateDriverID(id); err != nil {
@@ -201,7 +223,7 @@ func classifyInstallInput(c InstallCmd) (installInput, error) {
 		}
 		// drivername_platform_version.tar.gz names drivername; another
 		// name is the ID as it is.
-		id, _ := archiveDriverID(filepath.Base(c.Driver))
+		id, _ := archiveDriverID(filepath.Base(c.Driver), true)
 		if err := config.ValidateDriverID(id); err != nil {
 			return installInput{}, fmt.Errorf("the local archive: %w", err)
 		}

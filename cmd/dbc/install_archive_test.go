@@ -202,10 +202,10 @@ func (suite *SubcommandTestSuite) TestInstallArchiveURLRejectsBadURL() {
 		suite.Fail("nothing is downloaded")
 		return nil, errors.New("unexpected download")
 	}
-	out := suite.runCmdErr(InstallCmd{Driver: "https://user:secret@example.com/d_" + config.PlatformTuple() + "_v1.tar.gz", Level: suite.configLevel}.GetModelCustom(base))
+	out := suite.runCmdErr(InstallCmd{Driver: "https://user:secret@example.com/d_" + config.PlatformTuple() + "_v1.0.0.tar.gz", Level: suite.configLevel}.GetModelCustom(base))
 	suite.Contains(out, "must not contain user information")
 	suite.NotContains(out, "secret", "errors never show the argument")
-	out = suite.runCmdErr(InstallCmd{Driver: "https://example.com/CON_" + config.PlatformTuple() + "_v1.tar.gz", Level: suite.configLevel}.GetModelCustom(base))
+	out = suite.runCmdErr(InstallCmd{Driver: "https://example.com/CON_" + config.PlatformTuple() + "_v1.0.0.tar.gz", Level: suite.configLevel}.GetModelCustom(base))
 	suite.Contains(out, "invalid driver ID")
 }
 
@@ -221,7 +221,7 @@ func TestParseArchiveURL(t *testing.T) {
 		{name: "http", arg: "http://example.com/" + file, id: "mysql", shown: "http://example.com/" + file},
 		{name: "uppercase_scheme", arg: "HTTPS://example.com/" + file, id: "mysql", shown: "https://example.com/" + file},
 		{name: "tgz", arg: "https://example.com/mysql_" + tuple + "_v1.0.0.tgz", id: "mysql"},
-		{name: "escaped_name", arg: "https://example.com/my%2Dsql_" + tuple + "_v1.tar.gz", id: "my-sql"},
+		{name: "escaped_name", arg: "https://example.com/my%2Dsql_" + tuple + "_v1.0.0.tar.gz", id: "my-sql"},
 		{name: "other_scheme", arg: "ftp://example.com/" + file, err: `unsupported URL scheme "ftp"`},
 		{name: "file_scheme", arg: "file:///tmp/" + file, err: `unsupported URL scheme "file"`},
 		{name: "no_host", arg: "https:///" + file, err: "with a host"},
@@ -236,12 +236,13 @@ func TestParseArchiveURL(t *testing.T) {
 		{name: "encoded_backslash", arg: "https://example.com/a%5C" + file, err: "must end in a file name"},
 		{name: "control", arg: "https://example.com/a%0A" + file, err: "must end in a file name"},
 		{name: "port_only", arg: "https://:443/" + file, err: "with a host"},
-		{name: "reserved_id", arg: "https://example.com/CON_" + tuple + "_v1.tar.gz", err: "invalid driver ID"},
-		{name: "trailing_dot_id", arg: "https://example.com/driver._" + tuple + "_v1.tar.gz", err: "invalid driver ID"},
+		{name: "reserved_id", arg: "https://example.com/CON_" + tuple + "_v1.0.0.tar.gz", err: "invalid driver ID"},
+		{name: "trailing_dot_id", arg: "https://example.com/driver._" + tuple + "_v1.0.0.tar.gz", err: "invalid driver ID"},
 		{name: "no_platform", arg: "https://example.com/mysql.tar.gz", err: "cannot tell the driver name"},
-		{name: "other_platform", arg: "https://example.com/mysql_plan9_mips_v1.tar.gz", err: "cannot tell the driver name"},
-		{name: "empty_id", arg: "https://example.com/_" + tuple + "_v1.tar.gz", err: "cannot tell the driver name"},
+		{name: "other_platform", arg: "https://example.com/mysql_plan9_mips_v1.0.0.tar.gz", err: "cannot tell the driver name"},
+		{name: "empty_id", arg: "https://example.com/_" + tuple + "_v1.0.0.tar.gz", err: "cannot tell the driver name"},
 		{name: "alias", arg: "https://example.com/mysql_" + hostTupleAlias(t) + "_v1.0.0.tar.gz", id: "mysql"},
+		{name: "registry_name", arg: "https://example.com/mysql/1.0.0/mysql_" + tuple + "-1.0.0.tar.gz", id: "mysql"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, err := parseArchiveURL(tc.arg)
@@ -272,7 +273,7 @@ func TestLooksLikeURL(t *testing.T) {
 }
 
 func (suite *SubcommandTestSuite) TestInstallArchiveURLWarnsAboutPlainHTTP() {
-	file := "/d_" + config.PlatformTuple() + "_v1.tar.gz"
+	file := "/d_" + config.PlatformTuple() + "_v1.0.0.tar.gz"
 	stderr := captureStderr(suite, func() {
 		InstallCmd{Driver: "http://example.com" + file}.GetModel()
 	})
@@ -289,7 +290,7 @@ func (suite *SubcommandTestSuite) TestInstallArchiveURLWarnsAboutPlainHTTP() {
 
 // TestInstallPreambleNotInJSON checks that nothing precedes the JSON output.
 func TestInstallPreambleNotInJSON(t *testing.T) {
-	for _, driver := range []string{"drv.tar.gz", "https://example.com/d_" + config.PlatformTuple() + "_v1.tar.gz"} {
+	for _, driver := range []string{"drv.tar.gz", "https://example.com/d_" + config.PlatformTuple() + "_v1.0.0.tar.gz"} {
 		m := InstallCmd{Driver: driver}.GetModelCustom(testBaseModel()).(progressiveInstallModel)
 		assert.NotEmpty(t, m.Preamble())
 		m = InstallCmd{Driver: driver, Json: true}.GetModelCustom(testBaseModel()).(progressiveInstallModel)
@@ -438,7 +439,7 @@ func (suite *SubcommandTestSuite) TestInstallArchiveURLUnreadableKeyFileBeforeFe
 }
 
 func TestClassifyInstallInput(t *testing.T) {
-	file := "https://example.com/d_" + config.PlatformTuple() + "_v1.tar.gz"
+	file := "https://example.com/d_" + config.PlatformTuple() + "_v1.0.0.tar.gz"
 	for _, tc := range []struct {
 		cmd    InstallCmd
 		source installSource
@@ -577,7 +578,7 @@ func (suite *SubcommandTestSuite) TestInstallArchiveURLWithNoSigningKey() {
 	srv, _ := archiveFileServer(suite)
 	base := testBaseModel()
 	base.downloadHTTP = downloadHTTPPkg
-	u := srv.URL + "/test-driver-no-sig_" + config.PlatformTuple() + "_v1.tar.gz"
+	u := srv.URL + "/test-driver-no-sig_" + config.PlatformTuple() + "_v1.0.0.tar.gz"
 
 	out := suite.runCmd(InstallCmd{Driver: u, Level: suite.configLevel, NoSigningKey: true, JsonStreamProgress: true}.GetModelCustom(base))
 	var events []string
@@ -621,34 +622,59 @@ func TestArchiveDriverIDFor(t *testing.T) {
 	for _, tc := range []struct {
 		host, name, id string
 		ok             bool
+		// local is the result for a local archive when it differs.
+		localID string
 	}{
-		{"linux_amd64", "mysql_linux_amd64_v1.0.0.tar.gz", "mysql", true},
-		{"linux_amd64", "mysql_linux_amd64_v1.0.0.tgz", "mysql", true},
-		{"linux_amd64", "my_driver_linux_amd64_v1.0.0.tar.gz", "my_driver", true},
-		{"linux_amd64", "my_linux_driver_linux_amd64_v1.0.0.tar.gz", "my_linux_driver", true},
-		{"linux_amd64", "x_linux_amd64_linux_amd64_v1.0.0.tar.gz", "x_linux_amd64", true},
-		{"linux_amd64", "mysql_linux_x86_64_v1.0.0.tar.gz", "mysql", true},
-		{"linux_amd64", "mysql_linux_amd64_gnu_v1.0.0.tar.gz", "mysql", true},
-		{"linux_amd64", "mysql_linux_x86_64_gnu_v1.0.0.tar.gz", "mysql", true},
-		{"macos_arm64", "mysql_darwin_arm64_v1.0.0.tar.gz", "mysql", true},
-		{"macos_arm64", "mysql_darwin_aarch64_v1.0.0.tgz", "mysql", true},
-		{"macos_arm64", "mysql_macos_arm64_v1.0.0.tar.gz", "mysql", true},
-		{"linux_amd64_musl", "mysql_linux_amd64_musl_v1.0.0.tar.gz", "mysql", true},
+		{"linux_amd64", "mysql_linux_amd64_v1.0.0.tar.gz", "mysql", true, ""},
+		{"linux_amd64", "mysql_linux_amd64_v1.0.0.tgz", "mysql", true, ""},
+		{"linux_amd64", "my_driver_linux_amd64_v1.0.0.tar.gz", "my_driver", true, ""},
+		{"linux_amd64", "my_linux_driver_linux_amd64_v1.0.0.tar.gz", "my_linux_driver", true, ""},
+		{"linux_amd64", "x_linux_amd64_linux_amd64_v1.0.0.tar.gz", "x_linux_amd64", true, ""},
+		{"linux_amd64", "mysql_linux_x86_64_v1.0.0.tar.gz", "mysql", true, ""},
+		{"linux_amd64", "mysql_linux_amd64_gnu_v1.0.0.tar.gz", "mysql", true, ""},
+		{"linux_amd64", "mysql_linux_x86_64_gnu_v1.0.0.tar.gz", "mysql", true, ""},
+		{"macos_arm64", "mysql_darwin_arm64_v1.0.0.tar.gz", "mysql", true, ""},
+		{"macos_arm64", "mysql_darwin_aarch64_v1.0.0.tgz", "mysql", true, ""},
+		{"macos_arm64", "mysql_macos_arm64_v1.0.0.tar.gz", "mysql", true, ""},
+		{"linux_amd64_musl", "mysql_linux_amd64_musl_v1.0.0.tar.gz", "mysql", true, ""},
+		// The registry's default name: a hyphen before the SemVer version.
+		{"linux_amd64", "mysql_linux_amd64-1.0.0.tar.gz", "mysql", true, ""},
+		{"linux_amd64", "mysql_linux_amd64-v1.0.0.tgz", "mysql", true, ""},
+		{"linux_amd64", "my-driver_linux_amd64-v1.0.0-beta.1.tar.gz", "my-driver", true, ""},
+		{"linux_amd64", "my-driver_linux_amd64-1.0.0+build-1.tar.gz", "my-driver", true, ""},
+		{"linux_amd64", "my_driver_linux_x86_64_gnu-1.0.0.tar.gz", "my_driver", true, ""},
+		{"macos_arm64", "mysql_darwin_aarch64-1.0.0.tar.gz", "mysql", true, ""},
+		{"linux_amd64", "mysql_linux_amd64-1.0.tar.gz", "mysql_linux_amd64-1.0", false, ""},
+		{"linux_amd64", "mysql_linux_amd64-latest.tar.gz", "mysql_linux_amd64-latest", false, ""},
+		{"linux_amd64", "mysql_linux_amd64_musl-1.0.0.tar.gz", "mysql_linux_amd64_musl-1.0.0", false, ""},
+		{"linux_amd64", "mysql_linux_amd64_musl-1.0.tar.gz", "mysql_linux_amd64_musl-1.0", false, ""},
+		{"linux_amd64", "mysql_linux_amd64_avx2-1.0.0.tar.gz", "mysql_linux_amd64_avx2-1.0.0", false, ""},
+		{"linux_amd64_musl", "mysql_linux_amd64_musl-1.0.0.tar.gz", "mysql", true, ""},
+		// A version that is not SemVer works for a local archive only.
+		{"linux_amd64", "mysql_linux_amd64_latest.tar.gz", "mysql_linux_amd64_latest", false, "mysql"},
+		{"linux_amd64", "mysql_linux_amd64_v1.0.tar.gz", "mysql_linux_amd64_v1.0", false, "mysql"},
+		{"linux_amd64", "_linux_amd64-1.0.0.tar.gz", "_linux_amd64-1.0.0", false, ""},
 		// Not the host: a different libc, variant or platform.
-		{"linux_amd64", "mysql_linux_amd64_musl_v1.0.0.tar.gz", "mysql_linux_amd64_musl_v1.0.0", false},
-		{"linux_amd64_musl", "mysql_linux_amd64_v1.0.0.tar.gz", "mysql_linux_amd64_v1.0.0", false},
-		{"linux_amd64", "mysql_linux_amd64_avx2_v1.0.0.tar.gz", "mysql_linux_amd64_avx2_v1.0.0", false},
-		{"linux_amd64", "mysql_windows_amd64_v1.0.0.tar.gz", "mysql_windows_amd64_v1.0.0", false},
+		{"linux_amd64", "mysql_linux_amd64_musl_v1.0.0.tar.gz", "mysql_linux_amd64_musl_v1.0.0", false, ""},
+		{"linux_amd64_musl", "mysql_linux_amd64_v1.0.0.tar.gz", "mysql_linux_amd64_v1.0.0", false, ""},
+		{"linux_amd64", "mysql_linux_amd64_avx2_v1.0.0.tar.gz", "mysql_linux_amd64_avx2_v1.0.0", false, ""},
+		{"linux_amd64", "mysql_windows_amd64_v1.0.0.tar.gz", "mysql_windows_amd64_v1.0.0", false, ""},
 		// No platform, version or ID.
-		{"linux_amd64", "mysql.tar.gz", "mysql", false},
-		{"linux_amd64", "mysql_linux_amd64.tar.gz", "mysql_linux_amd64", false},
-		{"linux_amd64", "mysql_linux_amd64_.tar.gz", "mysql_linux_amd64_", false},
-		{"linux_amd64", "_linux_amd64_v1.0.0.tar.gz", "_linux_amd64_v1.0.0", false},
+		{"linux_amd64", "mysql.tar.gz", "mysql", false, ""},
+		{"linux_amd64", "mysql_linux_amd64.tar.gz", "mysql_linux_amd64", false, ""},
+		{"linux_amd64", "mysql_linux_amd64_.tar.gz", "mysql_linux_amd64_", false, ""},
+		{"linux_amd64", "_linux_amd64_v1.0.0.tar.gz", "_linux_amd64_v1.0.0", false, ""},
 	} {
 		t.Run(tc.host+"/"+tc.name, func(t *testing.T) {
-			id, ok := archiveDriverIDFor(tc.name, tc.host)
+			id, ok := archiveDriverIDFor(tc.name, tc.host, false)
 			assert.Equal(t, tc.ok, ok)
 			assert.Equal(t, tc.id, id)
+			want := tc.id
+			if tc.localID != "" {
+				want = tc.localID
+			}
+			id, _ = archiveDriverIDFor(tc.name, tc.host, true)
+			assert.Equal(t, want, id, "local")
 		})
 	}
 }
