@@ -96,24 +96,30 @@ func (m docsModel) openBrowserCmd(url string) tea.Cmd {
 	}
 }
 
-func (m docsModel) getDocsUrlFor(driver *dbc.Driver) string {
+func (m docsModel) getDocsUrlFor(driver *dbc.Driver) (string, bool) {
 	if driver.DocsURL != "" {
-		return driver.DocsURL
+		return driver.DocsURL, false
+	}
+	if driver.UnreleasedDocsURL != "" {
+		return driver.UnreleasedDocsURL, true
 	}
 
-	return ""
+	return "", false
 }
 
 func (m docsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case dbc.Driver:
 		m.drv = &msg
-		docsUrl := m.getDocsUrlFor(m.drv)
+		docsUrl, isUnreleased := m.getDocsUrlFor(m.drv)
 		if docsUrl == "" {
 			return m, func() tea.Msg {
 				return fmt.Errorf("no documentation available for driver `%s`", msg.Path)
 			}
 		} else {
+			if isUnreleased {
+				fmt.Println(lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Render("(!) This feature is unreleased and subject to change."))
+			}
 			return m, func() tea.Msg {
 				return docsUrlFound(docsUrl)
 			}
