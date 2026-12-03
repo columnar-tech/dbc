@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -165,6 +166,9 @@ const (
 // installInput is what the DRIVER argument of dbc install names.
 type installInput struct {
 	source installSource
+	// id is the driver ID that an archive's file name implies, for
+	// sourceLocal and sourceURL.
+	id string
 	// localPath is the archive file of sourceLocal.
 	localPath string
 	// url is the archive URL of sourceURL.
@@ -189,13 +193,19 @@ func classifyInstallInput(c InstallCmd) (installInput, error) {
 		case c.Pre:
 			return installInput{}, errors.New("--pre cannot be used to install an archive from a URL")
 		}
-		return installInput{source: sourceURL, url: &a}, nil
+		return installInput{source: sourceURL, id: a.id, url: &a}, nil
 	case isArchiveName(c.Driver):
 		// --pre has always been ignored for a local archive.
 		if c.Registry != "" {
 			return installInput{}, errors.New("--registry cannot be used to install a local archive")
 		}
-		return installInput{source: sourceLocal, localPath: c.Driver}, nil
+		// drivername_platform_version.tar.gz names drivername; another
+		// name is the ID as it is.
+		id, _ := archiveDriverID(filepath.Base(c.Driver))
+		if err := config.ValidateDriverID(id); err != nil {
+			return installInput{}, fmt.Errorf("the local archive: %w", err)
+		}
+		return installInput{source: sourceLocal, id: id, localPath: c.Driver}, nil
 	}
 	return installInput{source: sourceRegistry}, nil
 }

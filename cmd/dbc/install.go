@@ -101,8 +101,8 @@ func (c InstallCmd) GetModelCustom(baseModel baseModel) tea.Model {
 	}
 	if inputErr != nil {
 		input = installInput{}
-	} else if input.source == sourceURL {
-		driver = input.url.id
+	} else if input.direct() {
+		driver = input.id
 	}
 	return progressiveInstallModel{
 		Driver:             driver,
@@ -691,11 +691,6 @@ func (m progressiveInstallModel) downloadArchiveURL() tea.Msg {
 
 func (m progressiveInstallModel) startInstalling(archive fetchedArchive) (tea.Model, tea.Cmd) {
 	m.state = stInstalling
-	if m.input.source == sourceLocal {
-		// drivername_platform_arch_version.tar.gz names drivername; another
-		// name is the ID as it is.
-		m.Driver, _ = archiveDriverID(filepath.Base(m.input.localPath))
-	}
 
 	program := prog
 	// As in sync, a signer without a key fails the verification rather than

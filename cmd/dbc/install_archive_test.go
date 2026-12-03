@@ -652,3 +652,40 @@ func TestArchiveDriverIDFor(t *testing.T) {
 		})
 	}
 }
+
+// TestInstallLocalArchiveJSONUsesDriverID checks that every progress event of
+// a local install names the driver ID rather than the file path.
+func (suite *SubcommandTestSuite) TestInstallLocalArchiveJSONUsesDriverID() {
+	path := filepath.Join("testdata", "test-driver-1.tar.gz")
+	out := suite.runCmd(InstallCmd{Driver: path, Level: suite.configLevel, JsonStreamProgress: true}.GetModelCustom(directArchiveBaseModel(suite)))
+
+	var events int
+	var status jsonschema.InstallStatus
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		if line == "" {
+			continue
+		}
+		var env jsonschema.Envelope
+		suite.Require().NoError(json.Unmarshal([]byte(line), &env), "stdout holds only JSON: %s", line)
+		switch env.Kind {
+		case "install.progress":
+			var e jsonschema.InstallProgressEvent
+			suite.Require().NoError(json.Unmarshal(env.Payload, &e))
+			suite.Equal("test-driver-1", e.Driver, "event %s", e.Event)
+			events++
+		case "install.status":
+			suite.Require().NoError(json.Unmarshal(env.Payload, &status))
+		}
+	}
+	suite.NotZero(events)
+	suite.Equal("test-driver-1", status.Driver)
+}
+
+// TestInstallLocalArchiveInvalidIDBeforeOpening checks that a file name that
+// gives no valid driver ID fails before the file is opened.
+func (suite *SubcommandTestSuite) TestInstallLocalArchiveInvalidIDBeforeOpening() {
+	path := filepath.Join(suite.T().TempDir(), "CON.tar.gz")
+	out := suite.runCmdErr(InstallCmd{Driver: path, Level: suite.configLevel}.GetModelCustom(directArchiveBaseModel(suite)))
+	suite.Contains(out, "invalid driver ID")
+	suite.NotContains(out, "no such file")
+}
