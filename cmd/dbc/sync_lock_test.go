@@ -679,6 +679,7 @@ func (suite *SubcommandTestSuite) TestSyncKeepsRegistrySecretsOutOfLockOutputAnd
 	server.mu.Unlock()
 	failed := suite.runCmdErr(SyncCmd{Path: listPath, Level: config.ConfigEnv, Json: true}.GetModelCustom(replay))
 	suite.assertJSONErrorEnvelope(failed, "sync_failed", "failed to download driver")
+	suite.Equal(1, strings.Count(failed, "failed to download driver"), failed)
 	suite.NotContains(failed, "SUPERSECRET")
 
 	requests := server.recorded()

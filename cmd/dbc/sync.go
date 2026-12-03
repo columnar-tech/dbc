@@ -552,7 +552,8 @@ func downloadArchive(ctx context.Context, base baseModel, pd *plannedDriver, tar
 		return nil, fmt.Errorf("failed to download driver %s %s for %s from its HTTP source: %w", pd.Name, pd.Package.Version, targetTuple(target), err)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to download driver: %w", redactRegistryError(err, base.getRegistries, pd.Package.Path))
+		// PkgInfo.DownloadPackage already says that the download failed.
+		return nil, redactRegistryError(err, base.getRegistries, pd.Package.Path)
 	}
 	if err := checkDownloadedArchive(f, pd, target); err != nil {
 		removeDownload(f)
