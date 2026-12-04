@@ -17,6 +17,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -33,6 +34,7 @@ import (
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/fslock"
+	"github.com/columnar-tech/dbc/internal/jsonschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1256,11 +1258,45 @@ func TestInstallCmdRegistryPriorityFirstDeclaredWins(t *testing.T) {
 		"resolved package URL must come from the first-declared registry's index, got %q", capturedPkg.Path.String())
 }
 
+func (suite *SubcommandTestSuite) TestBaseURLOverrideWarning() {
+	t := suite.T()
+	installRegistryTestSetup(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, installRegistryDriverIndex("override-driver", "v1.0.0", "driver.tar.gz"))
+	}))
+	defer server.Close()
+	t.Setenv("DBC_BASE_URL", strings.Replace(server.URL, "http://", "http://user:secret-password@", 1)+"?token=secret-query")
+
+	stderr := captureStderr(suite, func() {
+		help := runStartup("", []string{"search", "--help"})
+		require.Equal(t, startupHelp, help.kind)
+		version := runStartup("", []string{"--version"})
+		require.Equal(t, startupVersion, version.kind)
+		_, err := newDBCClient(nil)
+		require.NoError(t, err)
+	})
+	require.Empty(t, stderr)
+
+	var output string
+	stderr = captureStderr(suite, func() {
+		base := defaultBaseModel()
+		base.getDriverRegistry = defaultGetDriverRegistry
+		output = suite.runCmd(SearchCmd{Json: true}.GetModelCustom(base))
+		_, err := configuredRegistries()
+		require.NoError(t, err)
+	})
+	require.Equal(t, 1, strings.Count(stderr, "DBC_BASE_URL is deprecated"))
+	require.NotContains(t, stderr, "secret-password")
+	require.NotContains(t, stderr, "secret-query")
+	var envelope jsonschema.Envelope
+	require.NoError(t, json.Unmarshal([]byte(output), &envelope), output)
+	require.Equal(t, jsonschema.SchemaVersion, envelope.SchemaVersion)
+	require.Equal(t, "search.results", envelope.Kind)
+	require.Contains(t, string(envelope.Payload), "override-driver")
+}
+
 // TestInstallCmdDBCBaseURLOverridesGlobalConfig pins the documented
-// precedence of DBC_BASE_URL over the global config: when DBC_BASE_URL is
-// set, `dbc install` must short-circuit all global registry config and use
-// only the override, regardless of what config.toml declares. This is the
-// recovery path for users whose registry config is broken.
+// precedence of DBC_BASE_URL over registries in a valid global config.
 func TestInstallCmdDBCBaseURLOverridesGlobalConfig(t *testing.T) {
 	const driverPath = "override-driver"
 
@@ -1543,7 +1579,7 @@ func TestApplyProjectRegistriesFromCWD(t *testing.T) {
 			[]byte("this is ::: not [[ valid toml"), 0o644))
 		t.Chdir(dir)
 		require.NoError(t, applyProjectRegistriesFromCWD(),
-			"DBC_BASE_URL must bypass dbc.toml entirely so a broken project file can't block the escape hatch")
+			"DBC_BASE_URL must bypass dbc.toml entirely")
 		assert.Nil(t, dbcClient, "helper must not build a client when DBC_BASE_URL short-circuits")
 	})
 }

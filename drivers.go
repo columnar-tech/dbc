@@ -686,9 +686,11 @@ func (d Driver) AllVersions() []VersionInfo {
 	return result
 }
 
-// GetDriverList returns a list of all available drivers from all configured registries.
+// GetDriverList lists the available drivers. The deprecated DBC_BASE_URL
+// environment variable overrides the default registries.
 //
-// Deprecated: Use NewClient and Client.Search instead.
+// Deprecated: Use NewClient and Client.Search. Pass WithRegistries to
+// NewClient to select registries explicitly.
 func GetDriverList() ([]Driver, error) {
 	ensureSetup()
 	var opts []Option
