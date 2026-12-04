@@ -95,9 +95,10 @@ type NeedsRenderer interface {
 var (
 	userAgentSuffix string
 
-	dbcClient     *dbc.Client
-	dbcClientErr  error
-	dbcClientOnce = &sync.Once{}
+	dbcClient          *dbc.Client
+	dbcClientErr       error
+	dbcClientOnce      = &sync.Once{}
+	baseURLWarningOnce sync.Once
 
 	// globalRegistryConfig is loaded once at startup and reused by every client
 	// built in this process, including clients rebuilt after reading a project's
@@ -197,6 +198,7 @@ func resetClientState() {
 	dbcClient = nil
 	dbcClientErr = nil
 	dbcClientOnce = &sync.Once{}
+	baseURLWarningOnce = sync.Once{}
 	globalRegistryConfig = nil
 	startupRegistryConfigErr = nil
 	_ = dbc.SetDefaultURLReplacements(nil)
@@ -213,6 +215,15 @@ func initDBCClient() error {
 	return dbcClientErr
 }
 
+// warnBaseURLOverride reports the deprecation when a command uses the registry list.
+func warnBaseURLOverride() {
+	if os.Getenv("DBC_BASE_URL") != "" {
+		baseURLWarningOnce.Do(func() {
+			fmt.Fprintln(os.Stderr, "warning: DBC_BASE_URL is deprecated. Set [[registries]] and exclude_builtin_registries = true in config.toml, or use network.url_replacements for mirrors.")
+		})
+	}
+}
+
 // use this so we can override this in tests
 var getDriverRegistry = defaultGetDriverRegistry
 
@@ -225,6 +236,7 @@ func defaultGetDriverRegistry() (dbc.Index, error) {
 	if len(dbcClient.Registries()) == 0 {
 		return nil, errNoRegistries
 	}
+	warnBaseURLOverride()
 	return dbcClient.FetchIndex(context.Background())
 }
 
@@ -237,6 +249,7 @@ func configuredRegistries() ([]dbc.Registry, error) {
 	if err := initDBCClient(); err != nil {
 		return nil, fmt.Errorf("failed to initialize client: %w", err)
 	}
+	warnBaseURLOverride()
 	return dbcClient.Registries(), nil
 }
 

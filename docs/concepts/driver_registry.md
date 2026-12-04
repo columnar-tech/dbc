@@ -90,7 +90,9 @@ name = "my-registry"
 - Project `dbc.toml` registries are used by the commands that manage or discover drivers for the current project — [`dbc add`](../reference/cli.md#add), [`dbc sync`](../reference/cli.md#sync), [`dbc search`](../reference/cli.md#search), [`dbc info`](../reference/cli.md#info), and [`dbc docs`](../reference/cli.md#docs) — which read `dbc.toml` from the current directory.
 - [`dbc install`](../reference/cli.md#install) installs into a user- or system-level [config level](../reference/config_level.md) rather than the project, so it uses only the global and built-in registries and does not read a project `dbc.toml`.
 
-Setting the [`DBC_BASE_URL`](../reference/environment_variables.md#dbc_base_url) environment variable overrides all registry configuration and points dbc at a single registry.
+The [`DBC_BASE_URL`](../reference/environment_variables.md#dbc_base_url)
+override, deprecated in v0.4.0, uses a single registry in place of the
+configured and built-in registries.
 
 ## Mirrors
 
