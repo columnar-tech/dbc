@@ -403,16 +403,11 @@ func (suite *SubcommandTestSuite) TestSyncInstallSkipSignatureCheck() {
 // to a registry with a known signer does for a driver without a lock entry,
 // unless the driver has a source.
 func (suite *SubcommandTestSuite) TestSyncPartialRegistryFailure() {
+	backupURL := must(url.Parse("https://backup-registry.example.com"))
 	base := func(registryErr error) baseModel {
-		return withRegistries(baseModel{
-			getDriverRegistry: testIndexFetcher(func() ([]dbc.Driver, error) {
-				drivers, _ := getTestDriverRegistry()
-				return drivers, registryErr
-			}),
-			downloadPkg: downloadTestPkg,
-		})
+		return withUnavailableRegistry(testBaseModel(), backupURL, registryErr)
 	}
-	failedRegistry := &dbc.RegistryIndexError{Registry: &dbc.Registry{BaseURL: must(url.Parse("https://backup-registry.example.com"))}, Err: errors.New("network timeout")}
+	failedRegistry := &dbc.RegistryIndexError{Registry: &dbc.Registry{BaseURL: backupURL}, Err: errors.New("network timeout")}
 	unattributed := errors.New("registry unavailable: network timeout")
 	listPath := filepath.Join(suite.tempdir, "dbc.toml")
 
@@ -500,7 +495,7 @@ func (suite *SubcommandTestSuite) TestSyncCompleteRegistryFailure() {
 	m = SyncCmd{
 		Path: filepath.Join(suite.tempdir, "dbc.toml"),
 	}.GetModelCustom(
-		baseModel{getDriverRegistry: testIndexFetcher(completeFailingRegistry), downloadPkg: downloadTestPkg})
+		fetchedBaseModel(completeFailingRegistry))
 
 	out := suite.runCmdErr(m)
 	suite.Contains(out, "connection refused")

@@ -27,12 +27,14 @@ import (
 
 // signerRegistries serves test-driver-no-sig, whose package is signed with
 // the key of signedArchiveFile, from two registries with the given signing
-// policies. With missingSecond, the merged index lacks the second registry,
-// as when its index cannot be fetched.
+// policies. With missingFirst or missingSecond, the index of that registry
+// cannot be fetched; with missingSecond, the merged index of dbc install
+// also lacks it.
 type signerRegistries struct {
 	*twoRegistries
 	archive       string
 	missingSecond bool
+	missingFirst  bool
 	downloads     int
 }
 
@@ -65,6 +67,13 @@ func (r *signerRegistries) base() baseModel {
 		}
 		return append(drivers, second...), nil
 	})
+	single := base.getRegistryIndex
+	base.getRegistryIndex = func(reg dbc.Registry) (dbc.Index, error) {
+		if r.missingSecond && reg.BaseURL.String() == secondRegistryURL || r.missingFirst && reg.BaseURL.String() == firstRegistryURL {
+			return nil, &dbc.RegistryIndexError{Registry: &reg, Err: dbc.ErrUnauthorized}
+		}
+		return single(reg)
+	}
 	base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) {
 		r.downloads++
 		data, err := os.ReadFile(r.archive)
@@ -158,7 +167,7 @@ func (suite *SubcommandTestSuite) TestChosenRegistryAvoidsASignerConflict() {
 
 	// The missing index of the other registry does not matter either.
 	suite.Require().NoError(os.Remove(suite.lockPath()))
-	regs.missingSecond = true
+	regs.missingFirst = true
 	regs.first.Signing = dbc.Unsigned()
 	suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(regs.base()))
 }
@@ -237,13 +246,9 @@ func (suite *SubcommandTestSuite) TestAddWarnsOnceAboutSkippedRegistry() {
 	urlWithCredentials := must(url.Parse("https://skip-user:skip-password@second.example.com/?token=skip-token"))
 	registries.second.BaseURL = urlWithCredentials
 	base := registries.base()
-	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
-		drivers, err := registries.index(&registries.first, false)
-		if err != nil {
-			return nil, err
-		}
-		return drivers, &dbc.RegistryIndexError{Registry: &registries.second, Err: fmt.Errorf("failed to fetch %s", urlWithCredentials)}
-	})
+	base = withUnavailableRegistry(base, urlWithCredentials,
+		&dbc.RegistryIndexError{Registry: &registries.second, Err: fmt.Errorf("failed to fetch %s", urlWithCredentials)})
+	base.getRegistries = func() ([]dbc.Registry, error) { return []dbc.Registry{registries.first, registries.second}, nil }
 	listPath := suite.writeList("[drivers]\n")
 	stderr := captureStderr(suite, func() {
 		suite.runCmd(AddCmd{Path: listPath, Driver: []string{"test-driver-1", "test-driver-2"}}.GetModelCustom(base))

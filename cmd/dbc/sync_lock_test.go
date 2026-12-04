@@ -51,7 +51,7 @@ type syncCounters struct {
 // counted wraps base so that every registry and download access is counted.
 func (c *syncCounters) counted(base baseModel) baseModel {
 	index, boundIndex, download := base.getDriverRegistry, base.getRegistryIndex, base.downloadPkg
-	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		c.mu.Lock()
 		c.index++
 		c.mu.Unlock()
@@ -81,7 +81,7 @@ func (c *syncCounters) counted(base baseModel) baseModel {
 
 // unreachableRegistries makes every registry index access fail.
 func unreachableRegistries(base baseModel) baseModel {
-	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
+	base = useDrivers(base, func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 	return base
 }
@@ -103,7 +103,7 @@ func decodeTestIndex(index string) ([]dbc.Driver, error) {
 // the given hash and for another target with a fixed one.
 func multiTargetBase(hash string) baseModel {
 	base := testBaseModel()
-	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		return decodeTestIndex(fmt.Sprintf(`drivers:
   - name: Test Driver 1
     path: test-driver-1
@@ -439,7 +439,7 @@ func (suite *SubcommandTestSuite) TestSyncInstallFailureKeepsWrittenLock() {
 func (suite *SubcommandTestSuite) TestSyncPlanningFailureLeavesEveryDriverUntouched() {
 	listPath := suite.writeDriverList("test-driver-1", "test-driver-2")
 	base := testBaseModel()
-	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		return decodeTestIndex(fmt.Sprintf(`drivers:
   - name: Test Driver 1
     path: test-driver-1
@@ -647,9 +647,10 @@ func (suite *SubcommandTestSuite) TestSyncKeepsRegistrySecretsOutOfLockOutputAnd
 			}
 			return drivers, err
 		}),
-		getRegistries:    func() ([]dbc.Registry, error) { return []dbc.Registry{*registry}, nil },
-		getRegistryIndex: testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }),
+		getRegistries: func() ([]dbc.Registry, error) { return []dbc.Registry{*registry}, nil },
 	}
+	index := model.getDriverRegistry
+	model.getRegistryIndex = func(dbc.Registry) (dbc.Index, error) { return index() }
 
 	var counters syncCounters
 	model = counters.counted(model)
@@ -669,7 +670,7 @@ func (suite *SubcommandTestSuite) TestSyncKeepsRegistrySecretsOutOfLockOutputAnd
 	// the rebound registry URL, then once more against a failing registry.
 	suite.T().Setenv("ADBC_DRIVER_PATH", filepath.Join(suite.tempdir, "second"))
 	replay := model
-	replay.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
+	replay = useDrivers(replay, func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 	second := suite.runCmd(SyncCmd{Path: listPath, Level: config.ConfigEnv, Json: true}.GetModelCustom(replay))
 	suite.NotContains(second, "SUPERSECRET")
 
@@ -736,8 +737,10 @@ func (suite *SubcommandTestSuite) TestSyncFirstResolutionErrorsHideRegistrySecre
 			suite.Require().NoError(err)
 			base := testBaseModel()
 			// The real client produces the error text, including the registry URL.
-			base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) { return client.Search(context.Background(), "") })
 			base.getRegistries = func() ([]dbc.Registry, error) { return registries, nil }
+			base.getRegistryIndex = func(r dbc.Registry) (dbc.Index, error) {
+				return client.FetchRegistryIndex(context.Background(), r.BaseURL)
+			}
 
 			out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
 			suite.assertJSONErrorEnvelope(out, "sync_failed", "500")
@@ -769,9 +772,14 @@ func (suite *SubcommandTestSuite) TestSyncCompletionErrorsHideRegistrySecrets() 
 	}}}))
 
 	base := testBaseModel()
-	base.getRegistries = func() ([]dbc.Registry, error) { return []dbc.Registry{{BaseURL: registryURL}}, nil }
+	registries := []dbc.Registry{{BaseURL: registryURL}}
+	client, err := dbc.NewClient(dbc.WithRegistries(registries))
+	suite.Require().NoError(err)
+	base.getRegistries = func() ([]dbc.Registry, error) { return registries, nil }
 	// The real single-registry fetch produces the error text.
-	base.getRegistryIndex = fetchRegistryIndex
+	base.getRegistryIndex = func(r dbc.Registry) (dbc.Index, error) {
+		return client.FetchRegistryIndex(context.Background(), r.BaseURL)
+	}
 	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
 	suite.assertJSONErrorEnvelope(out, "sync_failed", "could not fetch the index", "500")
 	suite.assertNoSecrets(out)

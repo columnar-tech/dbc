@@ -69,8 +69,7 @@ func hashedRegistry(hash string) func() ([]dbc.Driver, error) {
 
 func hashedBaseModel(hash string) baseModel {
 	base := testBaseModel()
-	base.getDriverRegistry = testIndexFetcher(hashedRegistry(hash))
-	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return hashedRegistry(hash)() })
+	base = useDrivers(base, hashedRegistry(hash))
 	return base
 }
 

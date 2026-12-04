@@ -91,6 +91,8 @@ func mirrorRuleConfig(prefix, replacement string) string {
 func (suite *SubcommandTestSuite) realBase() baseModel {
 	base := defaultBaseModel()
 	base.getDriverRegistry = suite.getDriverRegistryFn
+	base.getRegistries = suite.listRegistriesFn
+	base.getRegistryIndex = suite.registryIndexFn
 	return base
 }
 
@@ -185,7 +187,7 @@ func (suite *SubcommandTestSuite) TestSyncReplaysCanonicalLockThroughMirror() {
 	suite.T().Setenv("ADBC_DRIVER_PATH", filepath.Join(suite.tempdir, "second"))
 	suite.applyMirrorRule(mirror, upstream)
 	replay := suite.realBase()
-	replay.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
+	replay = useDrivers(replay, func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 	replay.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 	suite.runCmd(SyncCmd{Path: listPath, Level: config.ConfigEnv, Json: true}.GetModelCustom(replay))
 
