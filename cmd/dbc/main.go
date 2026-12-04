@@ -121,14 +121,14 @@ func newDefaultClient() (*dbc.Client, error) {
 // — a valid state for a user who is about to run `dbc auth login` to fix it —
 // cannot break login. It carries the DBC_USER_AGENT_SUFFIX suffix, if any.
 func authHTTPClient() *http.Client {
-	opts := []dbc.Option{dbc.WithBaseURL("https://placeholder.invalid")}
+	opts := []dbc.Option{dbc.WithRegistries(nil)}
 	if userAgentSuffix != "" {
 		opts = append(opts, dbc.WithUserAgentSuffix(userAgentSuffix))
 	}
 	c, err := dbc.NewClient(opts...)
 	if err != nil {
-		// Impossible in practice: WithBaseURL short-circuits all registry
-		// validation. Fall back to http.DefaultClient so auth still works.
+		// Impossible in practice: WithRegistries skips registry
+		// configuration. Fall back to http.DefaultClient so auth still works.
 		return http.DefaultClient
 	}
 	return c.HTTPClient()
