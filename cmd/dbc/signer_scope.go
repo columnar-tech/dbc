@@ -122,9 +122,8 @@ func recordedSignerRegistries(op *dbc.SigningOperation, registries []dbc.Registr
 	return scoped, nil
 }
 
-// registryIndexes caches the indexes of registries fetched individually during
-// a plan, remembering failures as well as successes. The merged index of all
-// registries is fetched and cached separately.
+// registryIndexes fetches the index of each configured registry at most once
+// per operation, remembering failures as well as successes.
 type registryIndexes struct {
 	fetch   func(dbc.Registry) (dbc.Index, error)
 	results map[string]registryIndexResult
@@ -153,7 +152,7 @@ func (c *registryIndexes) get(r dbc.Registry) (dbc.Index, error) {
 // merged returns the indexes of registries as one snapshot in their order,
 // as dbc.Client.FetchIndex does for all of them: the failures of some are
 // kept in it for dbc.SelectRegistry to check, and a failure of every one is
-// an error.
+// an error. No registries give an empty index.
 func (c *registryIndexes) merged(registries []dbc.Registry) (dbc.Index, error) {
 	var (
 		drivers   []dbc.Driver
@@ -172,7 +171,7 @@ func (c *registryIndexes) merged(registries []dbc.Registry) (dbc.Index, error) {
 			failures = append(failures, err)
 		}
 	}
-	if succeeded == 0 {
+	if succeeded == 0 && len(failures) > 0 {
 		return nil, errors.Join(failures...)
 	}
 	return registryindex.New(drivers, succeeded, errors.Join(failures...)), nil

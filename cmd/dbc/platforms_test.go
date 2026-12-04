@@ -167,7 +167,7 @@ func TestPlanUndeclaredHost(t *testing.T) {
 	lock.V2.Platforms = planner.platforms
 	planner = targetTestPlanner("macos_amd64", droppedPlatformIndex)
 	planner.hostOptional = true
-	planner.index = testIndexFetcher(func() ([]dbc.Driver, error) { t.Fatal("no index may be fetched"); return nil, nil })
+	planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { t.Fatal("no index may be fetched"); return nil, nil })
 	replayed, _, err := planner.plan(list, lock)
 	require.NoError(t, err)
 	assert.Equal(t, planned[0].Entry, replayed[0].Entry)
@@ -200,7 +200,7 @@ func TestPlanChangedPlatformsResolveAgain(t *testing.T) {
 	f := newPlanFixture(t)
 	planned, _, err := f.planner.plan(list, v2Lock(entry))
 	require.NoError(t, err)
-	assert.Zero(t, f.indexCalls, "only the locked registry is asked")
+	assert.False(t, f.planner.indexLoaded, "only the locked registry is asked")
 	assert.Len(t, f.boundIndexed, 1)
 	assert.Equal(t, "1.0.0", planned[0].Entry.Version, "the locked version has both builds")
 	assert.Equal(t, map[resolution.Target]string{
@@ -215,7 +215,7 @@ func TestPlanChangedPlatformsResolveAgain(t *testing.T) {
 	f = newPlanFixture(t)
 	replayed, _, err := f.planner.plan(list, lock)
 	require.NoError(t, err)
-	assert.Zero(t, f.indexCalls)
+	assert.False(t, f.planner.indexLoaded)
 	assert.Empty(t, f.boundIndexed)
 	assert.Equal(t, planned[0].Entry, replayed[0].Entry)
 
@@ -223,7 +223,7 @@ func TestPlanChangedPlatformsResolveAgain(t *testing.T) {
 	f = newPlanFixture(t)
 	replayed, _, err = f.planner.plan(listOf(map[string]driverSpec{"alpha": {}}), lock)
 	require.NoError(t, err)
-	assert.Zero(t, f.indexCalls)
+	assert.False(t, f.planner.indexLoaded)
 	assert.Equal(t, planned[0].Entry, replayed[0].Entry)
 
 	// Without a build of the locked version for every declared platform, the
@@ -231,7 +231,7 @@ func TestPlanChangedPlatformsResolveAgain(t *testing.T) {
 	f = newPlanFixture(t)
 	planned, warnings, err := f.planner.plan(listWithPlatforms([]string{"linux_amd64", "windows_amd64"}, map[string]driverSpec{"alpha": {}}), v2Lock(entry))
 	require.NoError(t, err)
-	assert.Zero(t, f.indexCalls, "only the registries with the locked signer are searched")
+	assert.False(t, f.planner.indexLoaded, "only the registries with the locked signer are searched")
 	assert.Len(t, f.boundIndexed, 1, "the index fetched to complete the entry is reused")
 	assert.Equal(t, "1.1.0", planned[0].Entry.Version)
 	assert.Equal(t, []string{"warning: driver alpha: version 1.0.0 from https://registry.example.com in the lock file has no build for windows_amd64 in platforms, " +
@@ -261,7 +261,7 @@ func TestPlanChangedPlatformsKeepsLockEvidence(t *testing.T) {
 	planned, warnings, err := f.planner.plan(listWithPlatforms([]string{"linux_amd64", "macos_arm64", "windows_amd64"}, map[string]driverSpec{"alpha": {}}), v2Lock(entry))
 	require.NoError(t, err)
 	assert.Empty(t, warnings)
-	assert.Zero(t, f.indexCalls, "not resolved again")
+	assert.False(t, f.planner.indexLoaded, "not resolved again")
 	assert.Equal(t, "1.0.0", planned[0].Entry.Version)
 	assert.Equal(t, map[resolution.Target]string{
 		testSyncTarget(t, "linux_amd64"):   lockHashPrefix + planHashA,
@@ -302,14 +302,14 @@ func TestPlanChangedPlatformsDoesNotResolveElsewhere(t *testing.T) {
 		require.ErrorContains(t, err, "the lock file has no artifact of driver alpha for macos_arm64 and its registry https://registry.example.com uses a query string")
 		assert.NotContains(t, err.Error(), "SUPERSECRET")
 		assert.Empty(t, f.boundIndexed)
-		assert.Zero(t, f.indexCalls)
+		assert.False(t, f.planner.indexLoaded)
 	})
 	t.Run("driver gone from the locked registry", func(t *testing.T) {
 		f := newPlanFixture(t)
 		f.planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, nil })
 		_, _, err := f.planner.plan(list, v2Lock(entry))
 		require.ErrorContains(t, err, "driver `alpha` not found in driver registry index")
-		assert.Zero(t, f.indexCalls)
+		assert.False(t, f.planner.indexLoaded)
 	})
 }
 
@@ -411,7 +411,6 @@ func TestPlanRejectsSplitRecordsForSelectedVersion(t *testing.T) {
 			t.Fatal("replay must not fetch an index")
 			return nil, nil
 		}
-		planner.index = testIndexFetcher(noIndex)
 		planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return noIndex() })
 		for _, platforms := range [][]string{nil, {planTarget}} {
 			planned, _, err := planner.plan(listWithPlatforms(platforms, drivers), v2Lock(entry))
@@ -444,7 +443,7 @@ func TestLockFilePlatformsRoundTrip(t *testing.T) {
 func (suite *SubcommandTestSuite) TestAddChecksDeclaredPlatforms() {
 	listPath := filepath.Join(suite.tempdir, "dbc.toml")
 	base := testBaseModel()
-	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) { return decodeTestIndex(droppedPlatformIndex) })
+	base = useDrivers(base, func() ([]dbc.Driver, error) { return decodeTestIndex(droppedPlatformIndex) })
 
 	// No build for this platform is needed, and the declaration is kept.
 	suite.Require().NoError(os.WriteFile(listPath, []byte("platforms = ['linux_amd64', 'macos_arm64', 'macos_amd64']\n[drivers]\n"), 0o644))
@@ -498,7 +497,7 @@ func declaredOtherBase(suite *SubcommandTestSuite, other string) baseModel {
             url: test-driver-1/1.0.0/test-driver-1-other.tar.gz
 `, config.PlatformTuple(), testArchiveSHA256(suite, "test-driver-1.tar.gz"), otherTarget))
 	}
-	base.getDriverRegistry = testIndexFetcher(index)
+	base = useDrivers(base, index)
 	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return index() })
 	base.downloadPkg = func(pkg dbc.PkgInfo) (*os.File, error) {
 		if pkg.PlatformTuple == otherTarget {
@@ -562,7 +561,7 @@ func TestPlanChangedPlatformsCoveredByLock(t *testing.T) {
 	f.planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { t.Fatal("no index may be fetched"); return nil, nil })
 	planned, _, err := f.planner.plan(listWithPlatforms([]string{"linux_amd64", "macos_arm64"}, map[string]driverSpec{"alpha": {}}), v2Lock(entry))
 	require.NoError(t, err)
-	assert.Zero(t, f.indexCalls)
+	assert.False(t, f.planner.indexLoaded)
 	assert.Equal(t, entry, planned[0].Entry)
 }
 

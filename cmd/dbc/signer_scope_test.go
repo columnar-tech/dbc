@@ -30,9 +30,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// scopeFixture serves an index of its own for every configured registry,
-// both in the merged index and as the index of a single registry, and counts
-// the fetches of each single registry.
+// scopeFixture serves an index of its own for every configured registry and
+// counts the fetches of each.
 type scopeFixture struct {
 	*planFixture
 	// indexes are the driver entries of each registry, by URL.
@@ -57,28 +56,6 @@ func newScopeFixture(t *testing.T, registries ...dbc.Registry) *scopeFixture {
 			drivers[i].Registry = r
 		}
 		return drivers, nil
-	}
-	// Like dbc.Client.FetchIndex.
-	f.planner.index = func() (dbc.Index, error) {
-		f.indexCalls++
-		var (
-			drivers   []dbc.Driver
-			failures  []error
-			succeeded int
-		)
-		for _, r := range f.registries {
-			got, err := fetch(&r)
-			if err != nil {
-				failures = append(failures, err)
-				continue
-			}
-			succeeded++
-			drivers = append(drivers, got...)
-		}
-		if succeeded == 0 {
-			return nil, errors.Join(failures...)
-		}
-		return registryindex.New(drivers, succeeded, errors.Join(failures...)), nil
 	}
 	// Like dbc.Client.FetchRegistryIndex.
 	f.planner.registryIndex = func(r dbc.Registry) (dbc.Index, error) {
@@ -170,7 +147,7 @@ func TestPlanResolvesAgainWithinTheLockedSigner(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "1.1.0", planned[0].Entry.Version)
 		assert.Equal(t, aURL.String(), planned[0].Entry.Source.URL)
-		assert.Zero(t, f.indexCalls)
+		assert.False(t, f.planner.indexLoaded)
 		assert.Zero(t, f.single[bURL.String()], "another signer's index is not fetched")
 	})
 
@@ -252,7 +229,7 @@ func TestPlanResolvesAgainWithinTheLockedSigner(t *testing.T) {
 		assert.Contains(t, err.Error(), "the lock file was not changed")
 		assert.Contains(t, err.Error(), "run `dbc lock --upgrade-driver alpha --allow-signer-change alpha`")
 		assert.Zero(t, f.single[bURL.String()])
-		assert.Zero(t, f.indexCalls)
+		assert.False(t, f.planner.indexLoaded)
 	})
 
 	t.Run("a version that only another signer has is a miss", func(t *testing.T) {
@@ -340,7 +317,7 @@ func TestPlanResolvesAgainWithinTheLockedSigner(t *testing.T) {
 		require.ErrorIs(t, err, os.ErrNotExist)
 		assert.Contains(t, err.Error(), "cannot tell whether registry "+cURL.String()+" verifies packages with openpgp "+acme.Fingerprint())
 		assert.Empty(t, f.single, "no index is fetched")
-		assert.Zero(t, f.indexCalls)
+		assert.False(t, f.planner.indexLoaded)
 	})
 
 	t.Run("an unsigned registry that is now signed follows the advice", func(t *testing.T) {
@@ -404,4 +381,32 @@ func TestPlanResolvesAgainWithinTheLockedSigner(t *testing.T) {
 		assert.Equal(t, "1.1.0", planned[0].Entry.Version)
 		assert.Equal(t, map[string]int{aURL.String(): 1}, f.single)
 	})
+
+	// A new driver searches every registry, a locked one only those with its
+	// signer; in one plan, in either order, each index is fetched once and
+	// the other signer's results do not reach the locked driver.
+	for _, newName := range []string{"aardvark", "zebra"} {
+		t.Run("a new driver before and after a locked one: "+newName, func(t *testing.T) {
+			c := dbc.Registry{BaseURL: cURL, Signing: dbc.SignWith(acme)}
+			f := newScopeFixture(t, a, b, c)
+			f.indexes[aURL.String()] = alphaEntries("1.0.0", "1.1.0") + strings.ReplaceAll(alphaEntries("1.0.0"), "alpha", newName)
+			f.indexes[bURL.String()] = alphaEntries("9.0.0")
+			// c has the locked signer but cannot be reached: a warning, not
+			// fetched again for the locked driver.
+			f.down[cURL.String()] = true
+			f.planner.update = lockUpdate{drivers: lockDriverNames{"alpha"}}
+			list := listOf(map[string]driverSpec{"alpha": {}, newName: {}})
+			planned, warnings, err := f.planner.plan(list, locked(t))
+			require.NoError(t, err)
+			byName := map[string]plannedDriver{}
+			for _, pd := range planned {
+				byName[pd.Name] = pd
+			}
+			assert.Equal(t, "1.1.0", byName["alpha"].Entry.Version)
+			assert.Equal(t, aURL.String(), byName["alpha"].Entry.Source.URL)
+			assert.Equal(t, "1.0.0", byName[newName].Entry.Version)
+			assert.Contains(t, strings.Join(warnings, "\n"), "selected from the registry indexes that could be fetched")
+			assert.Equal(t, map[string]int{aURL.String(): 1, bURL.String(): 1, cURL.String(): 1}, f.single)
+		})
+	}
 }
