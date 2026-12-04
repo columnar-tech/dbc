@@ -38,6 +38,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/internal"
+	"github.com/columnar-tech/dbc/internal/download"
 	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/columnar-tech/dbc/internal/resolution"
 	"github.com/go-faster/yaml"
@@ -281,8 +282,18 @@ type PkgInfo struct {
 	ArchiveSHA256 string
 }
 
+// DownloadPackage saves the package archive to a file in a private temporary
+// directory. An archive larger than 512 MiB is refused. A failed request or
+// transfer returns an error that starts with "failed to download driver".
+//
 // Deprecated: Use Client.Download instead.
 func (p PkgInfo) DownloadPackage(prog ProgressFunc) (*os.File, error) {
+	return p.downloadPackage(prog, download.MaxArchiveBytes)
+}
+
+// downloadPackage is DownloadPackage with the archive size limit as an
+// argument, so tests can use a small one.
+func (p PkgInfo) downloadPackage(prog ProgressFunc, limit int64) (*os.File, error) {
 	if p.Path == nil {
 		return nil, fmt.Errorf("cannot download package for %s: no url set", p.Driver.Title)
 	}
@@ -298,6 +309,9 @@ func (p PkgInfo) DownloadPackage(prog ProgressFunc) (*os.File, error) {
 		return nil, fmt.Errorf("failed to download driver %s: %s", location, rsp.Status)
 	}
 	defer rsp.Body.Close()
+	if err := download.CheckLength(rsp.ContentLength, limit); err != nil {
+		return nil, fmt.Errorf("failed to download driver: %w", err)
+	}
 
 	// Name the file after the escaped URL path only: a query (for example a
 	// registry token) must not end up in the file name, and decoding could
@@ -320,13 +334,13 @@ func (p PkgInfo) DownloadPackage(prog ProgressFunc) (*os.File, error) {
 		fn:    prog,
 	}
 
-	_, err = io.Copy(pw, rsp.Body)
+	_, err = download.CopyLimited(pw, rsp.Body, limit)
 	if err != nil {
 		output.Close()
-		output = nil
 		os.RemoveAll(tmpdir)
+		return nil, fmt.Errorf("failed to download driver: %w", err)
 	}
-	return output, err
+	return output, nil
 }
 
 const registryHashPrefix = "sha256:"

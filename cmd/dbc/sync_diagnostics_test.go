@@ -18,15 +18,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
+	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
+	"github.com/columnar-tech/dbc/internal/download"
+	"github.com/columnar-tech/dbc/internal/resolution"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // runCmdWithRenderer captures tea.Println output, which the shared headless
@@ -205,5 +212,30 @@ func (suite *SubcommandTestSuite) TestSyncJSONStreamV1WarningUsesStderr() {
 			continue
 		}
 		suite.True(json.Valid([]byte(line)), line)
+	}
+}
+
+func TestDownloadArchiveReportsRegistryErrorsOnce(t *testing.T) {
+	tooLarge := fmt.Errorf("failed to download driver: %w", download.CheckLength(2, 1))
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"request", errors.New("failed to download driver: connection refused")},
+		{"status", errors.New("failed to download driver https://registry.example/a.tar.gz: 404 Not Found")},
+		{"too large", tooLarge},
+		{"copy", errors.New("failed to download driver: unexpected EOF")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := testBaseModel()
+			base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) { return nil, tc.err }
+			u, err := url.Parse("https://registry.example/a.tar.gz")
+			require.NoError(t, err)
+			pd := &plannedDriver{Name: "test-driver-1", Package: dbc.PkgInfo{Path: u}}
+			_, err = downloadArchive(context.Background(), base, pd, resolution.Target{})
+			require.Error(t, err)
+			assert.Equal(t, tc.err.Error(), err.Error(), "sync adds no second prefix")
+			assert.Equal(t, errors.Is(tc.err, download.ErrArchiveTooLarge), errors.Is(err, download.ErrArchiveTooLarge))
+		})
 	}
 }

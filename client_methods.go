@@ -29,6 +29,7 @@ import (
 
 	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/config"
+	"github.com/columnar-tech/dbc/internal/download"
 	"github.com/columnar-tech/dbc/internal/registryindex"
 	"github.com/go-faster/yaml"
 )
@@ -239,7 +240,10 @@ func (c *Client) Search(ctx context.Context, pattern string) ([]Driver, error) {
 	return filtered, totalErr
 }
 
-func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo) (*os.File, error) {
+// downloadPackage saves the archive of pkg to a file in a private temporary
+// directory. It fails without keeping a file when the archive is larger than
+// limit bytes.
+func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo, limit int64) (*os.File, error) {
 	if pkg.Path == nil {
 		return nil, fmt.Errorf("cannot download package for %s: no url set", pkg.Driver.Title)
 	}
@@ -255,6 +259,10 @@ func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo) (*os.File, er
 		return nil, fmt.Errorf("failed to download driver %s: %s", location, rsp.Status)
 	}
 	defer rsp.Body.Close()
+	// The caller names the driver, so a too large archive is reported as is.
+	if err := download.CheckLength(rsp.ContentLength, limit); err != nil {
+		return nil, err
+	}
 
 	// Name the file after the escaped URL path only: a query (for example a
 	// registry token) must not end up in the file name, and decoding could
@@ -277,9 +285,12 @@ func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo) (*os.File, er
 		return nil, fmt.Errorf("failed to create temp file to download to: %w", err)
 	}
 
-	if _, err = io.Copy(output, rsp.Body); err != nil {
+	if _, err = download.CopyLimited(output, rsp.Body, limit); err != nil {
 		output.Close()
 		output = nil
+		if errors.Is(err, download.ErrArchiveTooLarge) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("failed to write driver file: %w", err)
 	}
 
@@ -289,7 +300,9 @@ func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo) (*os.File, er
 // Download fetches the tarball for pkg and returns its contents as an
 // io.ReadCloser. The caller is responsible for closing the returned body.
 // Auth credentials are resolved and injected automatically, including token
-// refresh on 401.
+// refresh on 401. Unlike Install, which refuses to save an archive over its
+// download limit, Download does not bound the stream; a caller that saves it
+// should limit how much it reads.
 func (c *Client) Download(ctx context.Context, pkg PkgInfo) (io.ReadCloser, error) {
 	if pkg.Path == nil {
 		return nil, fmt.Errorf("cannot download package for %s: no url set", pkg.Driver.Title)
@@ -328,6 +341,7 @@ func AllowUnsigned() InstallOption {
 // package, the downloaded archive must match it even with AllowUnsigned.
 // Verification runs on the staged package before it is
 // published, so a driver that fails it leaves any existing install in place.
+// An archive larger than 512 MiB is refused.
 func (c *Client) Install(ctx context.Context, cfg config.Config, driverName string, opts ...InstallOption) (*config.Manifest, error) {
 	var o installOptions
 	for _, opt := range opts {
@@ -366,7 +380,7 @@ func (c *Client) Install(ctx context.Context, cfg config.Config, driverName stri
 		}
 	}
 
-	f, err := c.downloadPackage(ctx, pkg)
+	f, err := c.downloadPackage(ctx, pkg, download.MaxArchiveBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download driver %s: %w", driverName, err)
 	}
@@ -406,37 +420,40 @@ func (c *Client) Uninstall(cfg config.Config, driverName string) error {
 // replaces. In Wasm, the browser's fetch follows redirects internally, so
 // these redirect checks cannot be applied there. A status other than 200 OK
 // is an error. Errors name u, never a URL that a replacement or redirect led
-// to, and unwrap to the cause. The caller closes the returned body.
-func (c *Client) OpenAnonymous(ctx context.Context, u *url.URL) (io.ReadCloser, error) {
+// to, and unwrap to the cause. The caller closes the returned body. The
+// returned length is the length that the response declares, such as its
+// Content-Length, or -1 when it is unknown; the body may still be longer or
+// shorter.
+func (c *Client) OpenAnonymous(ctx context.Context, u *url.URL) (io.ReadCloser, int64, error) {
 	if u == nil || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) ||
 		u.Host == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return nil, errors.New("open: an absolute http or https URL without user information, query or fragment is required")
+		return nil, -1, errors.New("open: an absolute http or https URL without user information, query or fragment is required")
 	}
 	where := u.Host + u.EscapedPath()
 	eff, replaced, err := c.router.route(u)
 	if err != nil {
-		return nil, &openError{where: where, err: err}
+		return nil, -1, &openError{where: where, err: err}
 	}
 	if !replaced {
 		eff = u
 	}
 	if strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(eff.Scheme, "https") {
 		// newURLRouter rejects such rules; keep the guarantee here as well.
-		return nil, &openError{where: where, err: errors.New("refusing to replace an https URL by an http one")}
+		return nil, -1, &openError{where: where, err: errors.New("refusing to replace an https URL by an http one")}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, eff.String(), nil)
 	if err != nil {
-		return nil, &openError{where: where, err: err}
+		return nil, -1, &openError{where: where, err: err}
 	}
 	resp, err := c.router.guardRedirects(noDowngrade(c.httpClient), replaced).Do(req)
 	if err != nil {
-		return nil, &openError{where: where, err: err}
+		return nil, -1, &openError{where: where, err: err}
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, &openError{where: where, status: resp.StatusCode}
+		return nil, -1, &openError{where: where, status: resp.StatusCode}
 	}
-	return resp.Body, nil
+	return resp.Body, resp.ContentLength, nil
 }
 
 // openError is a failure of OpenAnonymous. Its text names the requested

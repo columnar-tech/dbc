@@ -43,7 +43,7 @@ func TestOpenAnonymous(t *testing.T) {
 		t.Helper()
 		u, err := url.Parse(raw)
 		require.NoError(t, err)
-		body, err := c.OpenAnonymous(context.Background(), u)
+		body, _, err := c.OpenAnonymous(context.Background(), u)
 		if err != nil {
 			return "", err
 		}
@@ -146,14 +146,14 @@ func TestOpenAnonymousErrorsNameTheRequestedURL(t *testing.T) {
 	require.NoError(t, err)
 	u, err := url.Parse(redirect.URL + "/a.tar.gz")
 	require.NoError(t, err)
-	_, err = c.OpenAnonymous(context.Background(), u)
+	_, _, err = c.OpenAnonymous(context.Background(), u)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), u.Host+"/a.tar.gz")
 	assert.Contains(t, err.Error(), "410 Gone")
 	assert.NotContains(t, err.Error(), "secret")
 
 	target.Close() // a failed request after the redirect
-	_, err = c.OpenAnonymous(context.Background(), u)
+	_, _, err = c.OpenAnonymous(context.Background(), u)
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "secret")
 	var urlErr *url.Error
@@ -162,7 +162,7 @@ func TestOpenAnonymousErrorsNameTheRequestedURL(t *testing.T) {
 	for _, raw := range []string{"https://u:p@example.com/a", "https://example.com/a?x=1", "https:///a", "https:opaque"} {
 		bad, err := url.Parse(raw)
 		require.NoError(t, err)
-		_, err = c.OpenAnonymous(context.Background(), bad)
+		_, _, err = c.OpenAnonymous(context.Background(), bad)
 		assert.ErrorContains(t, err, "is required", raw)
 	}
 }

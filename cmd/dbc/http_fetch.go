@@ -24,11 +24,19 @@ import (
 	"path/filepath"
 
 	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/internal/download"
 )
 
 // downloadHTTPPkg downloads the archive of a driver with an HTTP source into
 // a private temporary directory, without registry credentials.
 func downloadHTTPPkg(ctx context.Context, p dbc.PkgInfo) (*os.File, error) {
+	return downloadHTTPPkgLimited(ctx, p, download.MaxArchiveBytes)
+}
+
+// downloadHTTPPkgLimited is downloadHTTPPkg with the archive size limit as an
+// argument, so tests can use a small one. It fails without keeping a file
+// when the archive is larger than limit bytes.
+func downloadHTTPPkgLimited(ctx context.Context, p dbc.PkgInfo, limit int64) (*os.File, error) {
 	client, err := currentClient()
 	if err != nil {
 		return nil, err
@@ -36,11 +44,15 @@ func downloadHTTPPkg(ctx context.Context, p dbc.PkgInfo) (*os.File, error) {
 	if p.Path == nil {
 		return nil, fmt.Errorf("cannot download package for %s: no url set", p.Driver.Title)
 	}
-	body, err := client.OpenAnonymous(ctx, p.Path)
+	body, length, err := client.OpenAnonymous(ctx, p.Path)
 	if err != nil {
 		return nil, err
 	}
 	defer body.Close()
+	// The caller names the driver, so a too large archive is reported as is.
+	if err := download.CheckLength(length, limit); err != nil {
+		return nil, err
+	}
 	dir, err := os.MkdirTemp("", "adbc-drivers-*")
 	if err != nil {
 		return nil, err
@@ -48,7 +60,7 @@ func downloadHTTPPkg(ctx context.Context, p dbc.PkgInfo) (*os.File, error) {
 	// A fixed name: the URL path need not be a usable file name.
 	f, err := os.Create(filepath.Join(dir, "archive.tar.gz"))
 	if err == nil {
-		_, err = io.Copy(f, body)
+		_, err = download.CopyLimited(f, body, limit)
 	}
 	if err == nil {
 		_, err = f.Seek(0, io.SeekStart)
@@ -58,6 +70,9 @@ func downloadHTTPPkg(ctx context.Context, p dbc.PkgInfo) (*os.File, error) {
 			f.Close()
 		}
 		os.RemoveAll(dir)
+		if errors.Is(err, download.ErrArchiveTooLarge) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("failed to write driver file: %w", err)
 	}
 	return f, nil
@@ -71,7 +86,8 @@ func fetchHTTPFile(ctx context.Context, u *url.URL) ([]byte, error) {
 		return nil, err
 	}
 	return readHTTPFile(func(u *url.URL) (io.ReadCloser, error) {
-		return client.OpenAnonymous(ctx, u)
+		body, _, err := client.OpenAnonymous(ctx, u)
+		return body, err
 	}, u)
 }
 
