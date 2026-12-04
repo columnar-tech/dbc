@@ -107,6 +107,8 @@ type UninstallStatus struct {
 type SearchDriverBasic struct {
 	// Driver is the driver identifier path.
 	Driver string `json:"driver"`
+	// Title is the human-readable display name of the driver.
+	Title string `json:"title"`
 	// Description is a human-readable summary of the driver.
 	Description string `json:"description"`
 	// Installed lists the installed versions of this driver, if any.
@@ -120,6 +122,8 @@ type SearchDriverBasic struct {
 type SearchDriverVerbose struct {
 	// Driver is the driver identifier path.
 	Driver string `json:"driver"`
+	// Title is the human-readable display name of the driver.
+	Title string `json:"title"`
 	// Description is a human-readable summary of the driver.
 	Description string `json:"description"`
 	// License is the SPDX license identifier for the driver.
