@@ -898,19 +898,26 @@ func TestPlanFallbackRegistryReplay(t *testing.T) {
 	// we should have used the fallback registry
 	assert.Equal(t, fallbackURL.String(), planned[0].Entry.Source.URL)
 
+	// Each later plan is a new operation, which fetches the indexes again.
+	newOperation := func() {
+		f.planner.indexLoaded, f.planner.mergedIndex, f.planner.indexErr = false, nil, nil
+		f.planner.indexes, f.boundIndexed = nil, nil
+	}
+
 	// swap the registry order
 	f.registries[0], f.registries[1] = f.registries[1], f.registries[0]
 
-	// we should still use the same registry
+	// we should still use the same registry, without fetching any index
+	newOperation()
 	replayed, _, err := f.planner.plan(list, v2Lock(planned[0].Entry))
 	require.NoError(t, err)
 	assert.Equal(t, planned[0].Entry, replayed[0].Entry)
-	assert.True(t, f.planner.indexLoaded)
+	assert.Empty(t, f.boundIndexed)
+	assert.False(t, f.planner.indexLoaded)
 
 	incomplete := planned[0].Entry
 	incomplete.Artifacts = nil
-	// A new operation fetches the indexes again.
-	f.boundIndexed, f.planner.indexes = nil, nil
+	newOperation()
 	boundIndex := f.planner.registryIndex
 	f.planner.registryIndex = testSingleIndexFetcher(func(registry dbc.Registry) ([]dbc.Driver, error) {
 		drivers, err := registryDrivers(boundIndex(registry))
@@ -926,7 +933,7 @@ func TestPlanFallbackRegistryReplay(t *testing.T) {
 	assert.Equal(t, planned[0].Entry.Source, completed[0].Entry.Source)
 	require.Len(t, f.boundIndexed, 1)
 	assert.Equal(t, fallbackURL.String(), f.boundIndexed[0].String())
-	assert.True(t, f.planner.indexLoaded)
+	assert.False(t, f.planner.indexLoaded)
 }
 
 // signedRegistryFixture is a plan fixture whose one registry has the given
