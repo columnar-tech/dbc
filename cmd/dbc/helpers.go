@@ -98,8 +98,8 @@ func defaultBaseModel() baseModel {
 	return baseModel{
 		getDriverRegistry: getDriverRegistry,
 		downloadPkg:       downloadPkg,
-		getRegistries:     configuredRegistries,
-		getRegistryIndex:  fetchRegistryIndex,
+		getRegistries:     listRegistries,
+		getRegistryIndex:  getSingleRegistryIndex,
 
 		downloadHTTP:         downloadHTTPPkg,
 		fetchHTTP:            fetchHTTPFile,

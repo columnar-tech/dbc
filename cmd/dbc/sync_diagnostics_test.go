@@ -85,7 +85,7 @@ func (suite *SubcommandTestSuite) TestSyncRegistryQueryV1DoesNotRedactLocalDiagn
 	listPath := suite.writeDriverList("test-driver-1")
 	hash := strings.Repeat("0", 64)
 	base, registry := shortSecretRegistryBase(hashedBaseModel(hash))
-	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		drivers, err := hashedRegistry(hash)()
 		return bindTestDrivers(drivers, registry), err
 	})
@@ -104,7 +104,7 @@ func (suite *SubcommandTestSuite) TestSyncRegistryQueryV1DoesNotRedactLocalDiagn
 func (suite *SubcommandTestSuite) TestSyncRegistryAccessErrorStillHidesShortSecret1() {
 	listPath := suite.writeDriverList("test-driver-1")
 	base, registry := shortSecretRegistryBase(testBaseModel())
-	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		return nil, fmt.Errorf("registry request failed for %s?%s", registry.BaseURL.Host, registry.BaseURL.RawQuery)
 	})
 	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
@@ -115,7 +115,7 @@ func (suite *SubcommandTestSuite) TestSyncRegistryAccessErrorStillHidesShortSecr
 func (suite *SubcommandTestSuite) TestSyncGetPackageURLParseErrorHidesShortSecret1() {
 	listPath := suite.writeDriverList("test-driver-1")
 	base, registry := shortSecretRegistryBase(testBaseModel())
-	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		drivers, err := decodeTestIndex(`drivers:
   - name: Test Driver 1
     path: test-driver-1
@@ -135,7 +135,7 @@ func (suite *SubcommandTestSuite) TestSyncGetPackageURLParseErrorHidesShortSecre
 func (suite *SubcommandTestSuite) TestSyncGetPackageURLParseErrorWithNoRegistryIsGraceful() {
 	listPath := suite.writeDriverList("test-driver-1")
 	base, _ := shortSecretRegistryBase(testBaseModel())
-	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		drivers, err := decodeTestIndex(`drivers:
   - name: Test Driver 1
     path: test-driver-1

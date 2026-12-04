@@ -75,10 +75,12 @@ type syncPlanner struct {
 	target string
 	// registries lists the configured registries without fetching any index.
 	registries func() ([]dbc.Registry, error)
-	// index fetches the merged snapshot of all registries.
-	index func() (dbc.Index, error)
-	// registryIndex fetches the index of a single registry.
+	// registryIndex fetches the index of a single registry. Every index of a
+	// plan is fetched with it, at most once per registry (see indexes).
 	registryIndex func(dbc.Registry) (dbc.Index, error)
+	// noRegistries, when set, is the error for a search of all registries
+	// when none is configured; without it the search finds no driver.
+	noRegistries error
 	// allowSourceChange lets a driver whose source in the driver list
 	// selects another registry than its lock entry be resolved again. Only
 	// dbc lock sets it; dbc sync stops instead.
@@ -97,9 +99,10 @@ type syncPlanner struct {
 	// nil. Set by plan.
 	platforms []resolution.Target
 
-	// indexes holds the index of each registry fetched on its own: one that
-	// a driver source selects, the registry of a lock entry to complete, or
-	// one with the signer of a driver resolved again.
+	// indexes holds the index of each registry this plan fetched: for the
+	// merged index, for a driver source, to complete a lock entry, or for the
+	// signer of a driver resolved again. All drivers of a plan therefore see
+	// the same index of a registry.
 	indexes *registryIndexes
 
 	indexLoaded bool
@@ -119,16 +122,28 @@ func (p *syncPlanner) registryIndexes() *registryIndexes {
 	return p.indexes
 }
 
-// loadIndex fetches the merged index once, retaining partial failures.
+// loadIndex merges the indexes of all configured registries once, retaining
+// partial failures.
 func (p *syncPlanner) loadIndex() (dbc.Index, error) {
 	if !p.indexLoaded {
 		p.indexLoaded = true
-		p.mergedIndex, p.indexErr = p.index()
+		p.mergedIndex, p.indexErr = p.mergeAll()
 		if p.indexErr != nil {
 			p.indexErr = fmt.Errorf("error getting driver list: %w", redactRegistryError(p.indexErr, p.registries))
 		}
 	}
 	return p.mergedIndex, p.indexErr
+}
+
+func (p *syncPlanner) mergeAll() (dbc.Index, error) {
+	registries, err := p.registries()
+	if err != nil {
+		return nil, err
+	}
+	if len(registries) == 0 && p.noRegistries != nil {
+		return nil, p.noRegistries
+	}
+	return p.registryIndexes().merged(registries)
 }
 
 // lockSatisfies reports whether a locked version may still be used for spec.

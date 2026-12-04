@@ -45,9 +45,9 @@ func TestPlanRetainsPlatformTupleForArchiveURLs(t *testing.T) {
             hash: sha256:%s
 `, tc.tuple, strings.Repeat("a", 64))
 			planner := syncPlanner{
-				target:     tc.hostTuple,
-				registries: func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry}, nil },
-				index:      testIndexFetcher(func() ([]dbc.Driver, error) { return decodeTestIndex(index) }),
+				target:        tc.hostTuple,
+				registries:    func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry}, nil },
+				registryIndex: testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return decodeTestIndex(index) }),
 			}
 			planned, err := planner.resolve("alpha", driverSpec{}, nil, nil, nil, nil)
 			require.NoError(t, err)
@@ -58,7 +58,8 @@ func TestPlanRetainsPlatformTupleForArchiveURLs(t *testing.T) {
 
 			// Matching a canonical target must use its recorded location, not
 			// guess the registry's original platform spelling from the target.
-			planner.index = testIndexFetcher(func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
+			planner.indexes = nil
+			planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 			replayed, err := planner.fromLock("alpha", planned.Entry, planned.Package.Version)
 			require.NoError(t, err)
 			assert.Equal(t, planned.Package.Path.String(), replayed.Package.Path.String())
@@ -209,8 +210,8 @@ func TestPlanHandlesSecondaryLocationMatchingCurrentArtifact(t *testing.T) {
 
 func targetTestPlanner(target, index string) syncPlanner {
 	return syncPlanner{
-		target:     target,
-		registries: func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry}, nil },
-		index:      testIndexFetcher(func() ([]dbc.Driver, error) { return decodeTestIndex(index) }),
+		target:        target,
+		registries:    func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry}, nil },
+		registryIndex: testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return decodeTestIndex(index) }),
 	}
 }
