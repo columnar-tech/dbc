@@ -303,7 +303,7 @@ dbc sync --file dbc.toml
 
 `--upgrade` {{ since_version('v0.4.0') }}
 
-:   Resolve every driver again within the driver list's version constraints, prerelease policy, platforms, and sources. Save the lockfile before installing the drivers. Cannot be combined with `--locked` or `--upgrade-driver`.
+:   Resolve every driver again within the driver list's version constraints, prerelease policy, platforms, and sources, and the signers recorded in the lock file. Save the lockfile before installing the drivers. Cannot be combined with `--locked` or `--upgrade-driver`.
 
 `--upgrade-driver NAME` {{ since_version('v0.4.0') }}
 
@@ -342,7 +342,7 @@ $ dbc lock [OPTIONS]
 
 `--upgrade` {{ since_version('v0.4.0') }}
 
-:   Resolve every driver again within the driver list's version constraints, prerelease policy, platforms, and sources. Cannot be combined with `--upgrade-driver`.
+:   Resolve every driver again within the driver list's version constraints, prerelease policy, platforms, and sources, and the signers recorded in the lock file. Cannot be combined with `--upgrade-driver`.
 
 `--upgrade-driver NAME` {{ since_version('v0.4.0') }}
 
@@ -350,7 +350,7 @@ $ dbc lock [OPTIONS]
 
 `--allow-signer-change NAME` {{ since_version('v0.4.0') }}
 
-:   Accept a new signer for the named driver during this lock update. Repeat for multiple drivers. If the driver would normally reuse its lock entry, also pass `--upgrade-driver NAME`. The command fails if any approval is unused. Moving between unsigned sources requires an explicit destination source. Accepting a change to an unsigned source disables library signature verification for that driver.
+:   Accept a new signer for the named driver during this lock update. Without a declared source, every registry is searched for it rather than only those with its locked signer. Repeat for multiple drivers. If the driver would normally reuse its lock entry, also pass `--upgrade-driver NAME`. The command fails if any approval is unused. Moving between unsigned sources requires an explicit destination source. Accepting a change to an unsigned source disables library signature verification for that driver.
 
 `--json`
 
