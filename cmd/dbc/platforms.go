@@ -62,13 +62,9 @@ func compareTargets(x, y resolution.Target) int {
 func platformList(targets []resolution.Target) string {
 	names := make([]string, len(targets))
 	for i, t := range targets {
-		names[i] = targetTuple(t)
+		names[i] = t.PlatformTuple()
 	}
 	return strings.Join(names, ", ")
-}
-
-func targetTuple(t resolution.Target) string {
-	return t.PlatformTuple()
 }
 
 // platformPackages returns the packages of exactly version v (build metadata
@@ -94,11 +90,11 @@ func platformPackages(d dbc.Driver, v *semver.Version, t resolution.Target) []db
 func platformPackage(d dbc.Driver, v *semver.Version, t resolution.Target) (dbc.PackageInfo, error) {
 	switch pkgs := platformPackages(d, v, t); len(pkgs) {
 	case 0:
-		return dbc.PackageInfo{}, fmt.Errorf("version %s of driver %s has no build for %s", v, d.Path, targetTuple(t))
+		return dbc.PackageInfo{}, fmt.Errorf("version %s of driver %s has no build for %s", v, d.Path, t.PlatformTuple())
 	case 1:
 		return pkgs[0], nil
 	default:
-		return dbc.PackageInfo{}, fmt.Errorf("version %s of driver %s lists more than one package for %s, so its build for that platform is ambiguous", v, d.Path, targetTuple(t))
+		return dbc.PackageInfo{}, fmt.Errorf("version %s of driver %s lists more than one package for %s, so its build for that platform is ambiguous", v, d.Path, t.PlatformTuple())
 	}
 }
 
@@ -119,7 +115,7 @@ func targetTuples(targets []resolution.Target) []string {
 	}
 	tuples := make([]string, len(targets))
 	for i, target := range targets {
-		tuples[i] = targetTuple(target)
+		tuples[i] = target.PlatformTuple()
 	}
 	return tuples
 }
@@ -144,7 +140,7 @@ func (p *syncPlanner) declaredArtifacts(drv dbc.Driver, current dbc.PkgInfo, exi
 		}
 		// The same check for every target, the current one included.
 		if unrecordableRelativePackageURL(entry.URL) {
-			return nil, nil, fmt.Errorf("the package for %s has an unrecordable relative URL", targetTuple(t))
+			return nil, nil, fmt.Errorf("the package for %s has an unrecordable relative URL", t.PlatformTuple())
 		}
 		isHost := current.Path != nil && t == host
 		pkg := current

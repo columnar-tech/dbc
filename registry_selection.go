@@ -319,6 +319,11 @@ func registryVersions(drivers []Driver, name string) ([]registryVersion, bool, e
 
 // checkVersionAmbiguity inspects the winning registry only. On an exact miss,
 // duplicate records for the pin must still be distinguished from missing builds.
+//
+// Registries are compared by pointer: fetchIndexes gives each configured
+// registry its own *Registry and every driver of that index shares it. A URL
+// is not a key, because the same URL may be configured twice with different
+// policies.
 func checkVersionAmbiguity(records []registryVersion, winner Selection, exact *semver.Version) error {
 	if winner.record.Version == nil {
 		if exact == nil {

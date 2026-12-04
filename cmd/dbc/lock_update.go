@@ -201,7 +201,7 @@ func (pins artifactPins) reuse(a *lockedArtifact) error {
 		if a.Hash != "" && a.Hash != old.Hash {
 			return fmt.Errorf("driver %s: the published archive hash for %s at %s differs from the lock file (locked %s, published %s); the lock file was not changed. "+
 				"If the publisher confirms the change, see 'Accepting a corrected archive' at https://docs.columnar.tech/dbc/guides/driver_list/",
-				pins.name, targetTuple(a.Target), a.Location.Value, old.Hash, a.Hash)
+				pins.name, a.Target.PlatformTuple(), a.Location.Value, old.Hash, a.Hash)
 		}
 		a.Hash, a.Size = old.Hash, old.Size
 		break
@@ -223,7 +223,7 @@ func (pd *plannedDriver) noteUpgrade(old lockedDriver) {
 			for _, before := range old.Artifacts {
 				if resolution.CanonicalTarget(before.Target) == resolution.CanonicalTarget(a.Target) && before.Location != a.Location {
 					pd.lockNotices = append(pd.lockNotices, fmt.Sprintf("driver %s: archive location for %s changed from %s to %s",
-						pd.Name, targetTuple(a.Target), lockedLocation(old.Source, before), lockedLocation(now.Source, a)))
+						pd.Name, a.Target.PlatformTuple(), lockedLocation(old.Source, before), lockedLocation(now.Source, a)))
 				}
 			}
 		}

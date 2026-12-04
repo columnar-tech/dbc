@@ -209,7 +209,7 @@ func lowerHost(authority string) string {
 func (t urlTemplate) expand(v *semver.Version, target resolution.Target) (*url.URL, error) {
 	s := strings.NewReplacer("{version}", v.String(), "{os}", target.OS, "{arch}", target.Arch).Replace(t.raw)
 	if err := validateLockedURL(s); err != nil {
-		return nil, fmt.Errorf("the URL for %s %s is not valid: %w", targetTuple(target), v, err)
+		return nil, fmt.Errorf("the URL for %s %s is not valid: %w", target.PlatformTuple(), v, err)
 	}
 	return url.Parse(s)
 }

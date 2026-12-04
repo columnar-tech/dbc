@@ -71,6 +71,7 @@ func (c SyncCmd) newModel(base baseModel) syncModel {
 		ctx:                ctx,
 		cancel:             cancel,
 		projectLock:        projectLock,
+		lockWrite:          &lockWriteState{},
 		installPackage:     config.InstallPackage,
 	}
 }
@@ -148,6 +149,8 @@ type syncModel struct {
 	width, height int
 
 	done bool
+	// installFailed is set when an install worker reports an error.
+	installFailed bool
 
 	// ctx is canceled when the user quits. Workers retain their temporary files
 	// and the project lock until they return; cancellation does not interrupt
@@ -155,6 +158,7 @@ type syncModel struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	projectLock    *syncProjectLock
+	lockWrite      *lockWriteState
 	installPackage func(context.Context, config.Config, string, *os.File, config.InstallPackageOptions) (config.Manifest, error)
 
 	// jsonErrorOutput is the JSON error envelope to emit via FinalOutput
@@ -219,6 +223,58 @@ func (p *syncProjectLock) releaseIfIdle() {
 		_ = p.lock.Release()
 		p.lock = nil
 	}
+}
+
+// lockWriteState records whether sync saved the lock file. It is shared by
+// model copies and the preparing worker. After finish, the lock file is no
+// longer written, so the answer of finish is final even if the program stopped
+// while the worker was still preparing.
+type lockWriteState struct {
+	mu       sync.Mutex
+	finished bool
+	written  bool
+}
+
+// write runs fn unless finish was called. A nil state only runs fn.
+func (l *lockWriteState) write(fn func() error) error {
+	if l == nil {
+		return fn()
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.finished {
+		return context.Canceled
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	l.written = true
+	return nil
+}
+
+// finish stops further writes, waits for one in progress and reports whether
+// the lock file was written.
+func (l *lockWriteState) finish() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.finished = true
+	return l.written
+}
+
+// ExitWarning tells the user when the lock file is ahead of the installed
+// drivers because sync saved it but did not finish installing.
+//
+// Call it only after the program has stopped: it waits for a lock file write
+// in progress and then blocks any later write: if sync then tries to save the
+// lock file, the write fails with context.Canceled.
+func (s syncModel) ExitWarning() string {
+	if s.lockWrite == nil || !s.lockWrite.finish() || s.done {
+		return ""
+	}
+	if s.installFailed {
+		return "warning: the lock file has been saved, but installation did not complete. Fix the error and rerun dbc sync."
+	}
+	return "warning: the lock file has been saved, but installation may be incomplete. Rerun dbc sync to finish."
 }
 
 func (s syncModel) Init() tea.Cmd {
@@ -321,6 +377,7 @@ func (s syncModel) prepareWithWarnings() (items []syncItem, warnings []string, e
 		path:                      s.Path,
 		ctx:                       s.ctx,
 		projectLock:               s.projectLock,
+		lockWrite:                 s.lockWrite,
 		base:                      s.baseModel,
 		locked:                    s.Locked,
 		update:                    s.update,
@@ -350,6 +407,9 @@ type driverListResolution struct {
 	ctx  context.Context
 	// projectLock holds the project lock for the lifetime of the command.
 	projectLock *syncProjectLock
+	// lockWrite, if set, guards writing the lock file and records that it was
+	// written.
+	lockWrite *lockWriteState
 	// base provides the registry and download functions.
 	base baseModel
 	// allowSourceChange resolves drivers whose source changed again instead
@@ -494,7 +554,9 @@ func (r driverListResolution) resolve(fetch func(*plannedDriver) (syncItem, erro
 	if r.locked {
 		return items, warnings, nil
 	}
-	if err := writeLockFileV2(lockPath, lockFileV2{Version: lockFileVersionV2, Platforms: planner.platforms, Drivers: entries}); err != nil {
+	if err := r.lockWrite.write(func() error {
+		return writeLockFileV2(lockPath, lockFileV2{Version: lockFileVersionV2, Platforms: planner.platforms, Drivers: entries})
+	}); err != nil {
 		return items, warnings, err
 	}
 	for _, pd := range planned {
@@ -553,7 +615,7 @@ func downloadArchive(ctx context.Context, base baseModel, pd *plannedDriver, tar
 	}
 	f, err := download(pd.Package)
 	if err != nil && pd.http != nil {
-		return nil, fmt.Errorf("failed to download driver %s %s for %s from its HTTP source: %w", pd.Name, pd.Package.Version, targetTuple(target), err)
+		return nil, fmt.Errorf("failed to download driver %s %s for %s from its HTTP source: %w", pd.Name, pd.Package.Version, target.PlatformTuple(), err)
 	}
 	if err != nil {
 		// PkgInfo.DownloadPackage already says that the download failed.
@@ -934,9 +996,7 @@ func (s syncModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.installDriver(s.cfg, s.installItems[s.index]),
 		)
 	case syncInstallFailedMsg:
-		if !s.Locked {
-			fmt.Fprintln(os.Stderr, "warning: the lock file was written, but installation did not complete. Fix the error and rerun dbc sync.")
-		}
+		s.installFailed = true
 		return s.Update(msg.err)
 	case error:
 		msg = redactURLSecrets(msg, nil)
