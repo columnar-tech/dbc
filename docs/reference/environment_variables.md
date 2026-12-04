@@ -27,7 +27,8 @@ URL replacements still apply, and HTTP sources are unaffected.
 `dbc search`, `dbc info`, and `dbc docs` skip `dbc.toml` while the override is set.
 
 Use `[[registries]]` with `exclude_builtin_registries = true` in your user
-`config.toml`, or `network.url_replacements` for a mirror.
+`config.toml`, or `network.url_replacements` for a mirror. Unlike the variable,
+these settings do not remove the registries declared in a project's `dbc.toml`.
 
 ## `DBC_OAUTH_CLIENT_ID`
 

@@ -95,16 +95,14 @@ duplicates. An explicit empty slice (or `nil`) configures zero registries.
 client, err := dbc.NewClient(dbc.WithRegistries([]dbc.Registry{}))
 ```
 
-A nonempty `dbc.WithBaseURL("https://registry.example.com")` replaces the
-registry list with a single registry, taking precedence over `WithRegistries`
-and any configured registries. An empty base URL leaves the list unchanged.
+`dbc.WithBaseURL` is deprecated in v0.4.0. Use `WithRegistries` instead.
+A nonempty base URL replaces the registry list with a single registry and
+takes precedence over `WithRegistries` and configured registries. `NewClient`
+requires an absolute HTTP or HTTPS URL with a host and returns an error for
+invalid input. An empty base URL leaves the list unchanged.
 
-Unlike configuration-file entries, the root Go client's explicit
-`WithRegistries` entries are not URL-validated by `NewClient`. Callers must
-supply valid, non-nil `BaseURL` values. `WithBaseURL` parses its string during
-client construction and panics if URL parsing fails; it does not enforce the
-configuration loaders' host and HTTP(S) checks. Do not assume invalid explicit
-URLs produce a `NewClient` error.
+`NewClient` does not validate URLs passed through `WithRegistries`. Supply
+valid, non-nil `BaseURL` values.
 
 With an explicit registry list or a nonempty base URL, `NewClient` skips
 validation and merging of registry entries from the global and project
