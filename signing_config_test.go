@@ -450,3 +450,49 @@ func TestRegistryPathEscapes(t *testing.T) {
 	}))
 	assert.NoError(t, err)
 }
+
+func TestGlobalConfigSigningPolicy(t *testing.T) {
+	armored := publicArmored(t, generateTestKey(t, "acme"))
+	keyFile := "acme.asc"
+	cfg := &GlobalConfig{
+		SigningKeys: map[string]SigningKeyDefinition{
+			"acme": {Type: SigningKeyTypeOpenPGP, PublicKey: &armored},
+			// "false" is an ordinary name.
+			"false": {Type: SigningKeyTypeOpenPGP, PublicKey: &armored},
+			"file":  {Type: SigningKeyTypeOpenPGP, PublicKeyFile: &keyFile},
+			"bad":   {Type: "minisign", PublicKey: &armored},
+		},
+		Path: filepath.Join(t.TempDir(), "config.toml"),
+	}
+
+	for _, name := range []string{"acme", "false"} {
+		policy, err := cfg.SigningPolicy(name)
+		require.NoError(t, err, name)
+		assert.False(t, policy.IsUnsigned(), name)
+	}
+	policy, err := cfg.SigningPolicy("file")
+	if !keyFilesSupported {
+		assert.ErrorContains(t, err, "not supported in the browser")
+	} else {
+		// The relative key file is resolved against the config file and
+		// read only when the key is resolved, so a missing one fails then.
+		require.NoError(t, err)
+		assert.False(t, policy.IsUnsigned())
+		_, err = policy.ResolveKey()
+		assert.Error(t, err)
+	}
+
+	for name, msg := range map[string]string{
+		"":         "must not be empty",
+		"columnar": "built-in Columnar key",
+		"missing":  "not defined in [signing_keys] of the user config",
+		"bad":      `unsupported type "minisign"`,
+	} {
+		_, err := cfg.SigningPolicy(name)
+		assert.ErrorContains(t, err, msg, name)
+	}
+
+	var none *GlobalConfig
+	_, err = none.SigningPolicy("acme")
+	assert.ErrorContains(t, err, "not defined in [signing_keys] of the user config")
+}

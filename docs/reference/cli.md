@@ -101,9 +101,9 @@ $ dbc install [OPTIONS] <DRIVER>
 
 `DRIVER`
 
-:   Name of the driver to install. This can be a plain driver name like `bigquery`, a driver name with a version constraint like `bigquery=1.0.0` or `bigquery>=1,<2`, or a path to a local driver archive.
+:   Name of the driver to install. This can be a plain driver name like `bigquery`, a driver name with a version constraint like `bigquery=1.0.0` or `bigquery>=1,<2`, or a path to a local driver archive. Starting in v0.4.0, it can also be an HTTP(S) URL to a driver archive.
 
-    For the full version-constraint syntax and more examples, see [Installing Drivers: Version Constraints](../guides/installing.md#version-constraints). For local archives, see [Installing Drivers: From Local Archive](../guides/installing.md#from-local-archive).
+    For the full version-constraint syntax and more examples, see [Installing Drivers: Version Constraints](../guides/installing.md#version-constraints). For local archives, see [Installing Drivers: From Local Archive](../guides/installing.md#from-local-archive), and for URLs, [Installing Drivers: From URL](../guides/installing.md#from-url).
 
 <h3>Options</h3>
 
@@ -118,6 +118,14 @@ $ dbc install [OPTIONS] <DRIVER>
 `--skip-package-signature-check` {{ since_version('v0.4.0') }}
 
 :   Skip package signature verification for this run. dbc still checks the archive against any hash published by the registry. The deprecated alias `--no-verify` still works.
+
+`--signing-key NAME` {{ since_version('v0.4.0') }}
+
+:   Verify a local or URL archive with `NAME` from `[signing_keys]` in the user config.
+
+`--no-signing-key` {{ since_version('v0.4.0') }}
+
+:   Treat a local or URL archive as unsigned. Only one of `--signing-key`, `--no-signing-key`, and `--skip-package-signature-check` can be active.
 
 `--pre` {{ since_version('v0.2.0') }}
 

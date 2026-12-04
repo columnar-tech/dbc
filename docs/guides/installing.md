@@ -290,11 +290,59 @@ Installing from local package: some_driver.tar.gz
 Installed some_driver 1.0.0 to /Users/user/Library/Application Support/ADBC/Drivers
 ```
 
-!!! note
+!!! note "Driver name"
 
-    Make note of the name "some_driver" printed above as this will be the name to use when loading the driver with a [Driver Manager](../concepts/driver_manager.md). i.e., `dbapi.connect(driver="some_driver")`.
+    Make note of the name "some_driver" printed above as this will be the name to use when loading the driver with a [Driver Manager](../concepts/driver_manager.md). i.e., `dbapi.connect(driver="some_driver")`. In v0.4.0, some local archives get a different name than in v0.3.1.
 
-In v0.4.0, `--no-verify` is renamed to `--skip-package-signature-check`. The old flag still works and prints a deprecation warning.
+??? info "Archive naming rules in v0.4.0"
+
+    Local archives follow the [archive URL naming rules](#from-url). After `_<platform>_`, they also accept a version that is not SemVer, such as `latest`, if it contains neither `_` nor `-`. If no rule matches, the name is the file name without its extension.
+
+    v0.3.1 took the part before `_<platform>_` with one exact spelling of the platform, so some names change:
+
+    | Archive | Host | v0.3.1 name | v0.4.0 name |
+    | --- | --- | --- | --- |
+    | `some_driver_linux_amd64-1.0.0.tar.gz` | `linux_amd64` | `some_driver_linux_amd64-1.0.0` | `some_driver` |
+    | `some_driver_darwin_aarch64_v1.0.0.tar.gz` | `macos_arm64` | `some_driver_darwin_aarch64_v1.0.0` | `some_driver` |
+    | `some_driver_linux_amd64_dev-build.tar.gz` | `linux_amd64` | `some_driver` | `some_driver_linux_amd64_dev-build` |
+    | `some_driver_linux_amd64_custom_build.tar.gz` | `linux_amd64` | `some_driver` | `some_driver_linux_amd64_custom_build` |
+
+In v0.4.0, `--no-verify` becomes a deprecated alias for `--skip-package-signature-check` and prints a warning.
+
+{{ since_version('v0.4.0') }}
+
+By default, dbc verifies the package signature with the built-in Columnar key. To use another key, define it under [`[signing_keys]`](../concepts/driver_registry.md#signing-keys) in your user config and pass its name with `--signing-key`:
+
+```console
+$ dbc install --signing-key acme some_driver.tar.gz
+```
+
+`--signing-key` and `--no-signing-key` also work with [archive URLs](#from-url).
+
+??? info "Unsigned archives and skipped verification"
+
+    Use `--no-signing-key` to declare an archive unsigned, like `signing_key = false` in a registry. Use `--skip-package-signature-check` to skip signature verification for one install, including registry installs.
+
+    For local and URL archives, both flags currently have the same effect: dbc does not check the signature and does not record the driver as verified.
+
+## From URL
+
+{{ since_version('v0.4.0') }}
+
+Pass an HTTP(S) URL to a driver archive for your platform. dbc verifies the package signature with the built-in Columnar key by default.
+
+```console
+$ dbc install https://example.com/releases/some_driver_linux_amd64_v1.0.0.tar.gz
+Installing from URL: https://example.com/releases/some_driver_linux_amd64_v1.0.0.tar.gz
+
+[✓] downloading
+[✓] installing
+[✓] verifying signature
+
+Installed some_driver 1.0.0 to /home/user/.config/adbc/drivers
+```
+
+The file name must have the form `<driver>_<platform>_<version>.tar.gz` or, as registries name archives, `<driver>_<platform>-<version>.tar.gz` (or `.tgz`). `<platform>` is your host platform, such as `linux_amd64`; equivalent spellings such as `darwin_aarch64` for `macos_arm64` also work. The file name's `<version>` is a SemVer version with an optional leading `v` and optional build metadata (for example, `1.0.0+build.1` or `1.0.0%2Bbuild.1` in the URL). dbc uses `<driver>` as the driver name and reads the version from the archive's manifest. The URL cannot contain credentials, a query, or a fragment. dbc downloads without registry credentials and warns for plain HTTP. `--registry` and `--pre` apply only to registry installs.
 
 ## GitHub Actions
 

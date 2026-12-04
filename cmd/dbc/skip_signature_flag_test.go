@@ -35,7 +35,7 @@ func TestSkipPackageSignatureCheckFlag(t *testing.T) {
 			name: "install",
 			argv: []string{"install", "--skip-package-signature-check", "drv.tar.gz"},
 			skip: func(a *cmds) bool {
-				return a.Install.GetModelCustom(testBaseModel()).(progressiveInstallModel).skipSignature
+				return a.Install.GetModelCustom(testBaseModel()).(progressiveInstallModel).check.kind == checkSkipped
 			},
 			deprecated: func(a *cmds) bool { return a.Install.NoVerify },
 		},
@@ -43,7 +43,7 @@ func TestSkipPackageSignatureCheckFlag(t *testing.T) {
 			name: "install_deprecated",
 			argv: []string{"install", "--no-verify", "drv.tar.gz"},
 			skip: func(a *cmds) bool {
-				return a.Install.GetModelCustom(testBaseModel()).(progressiveInstallModel).skipSignature
+				return a.Install.GetModelCustom(testBaseModel()).(progressiveInstallModel).check.kind == checkSkipped
 			},
 			deprecated: func(a *cmds) bool { return a.Install.NoVerify },
 		},
