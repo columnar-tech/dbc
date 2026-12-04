@@ -106,15 +106,38 @@ func TestClientConfig(t *testing.T) {
 
 	t.Run("registry signing keys", func(t *testing.T) {
 		cfg, err := clientConfig(
-			[]string{"registry.0.url", "registry.0.signing_key", "registry.1.url", "registry.1.signing_key", "registry.2.url"},
-			[]string{"https://acme.test", "-----BEGIN PGP PUBLIC KEY BLOCK-----\n...", "https://unsigned.test", "false", "https://columnar.test"},
+			[]string{"registry.0.url", "registry.0.openpgp_public_key", "registry.1.url", "registry.1.unsigned", "registry.2.url"},
+			[]string{"https://acme.test", "-----BEGIN PGP PUBLIC KEY BLOCK-----\n...", "https://unsigned.test", "true", "https://columnar.test"},
 		)
 		require.NoError(t, err)
 		assert.Equal(t, []api.Registry{
-			{URL: "https://acme.test", SigningKey: json.RawMessage(`"-----BEGIN PGP PUBLIC KEY BLOCK-----\n..."`)},
+			{URL: "https://acme.test", SigningKey: json.RawMessage(`{"type":"openpgp","publicKey":"-----BEGIN PGP PUBLIC KEY BLOCK-----\n..."}`)},
 			{URL: "https://unsigned.test", SigningKey: json.RawMessage(`false`)},
 			{URL: "https://columnar.test"},
 		}, cfg.Registries)
+	})
+
+	t.Run("invalid signing options", func(t *testing.T) {
+		for _, tc := range []struct {
+			keys, values []string
+			want         string
+		}{
+			{[]string{"unsigned"}, []string{"false"}, `must be the string "true"`},
+			{[]string{"unsigned"}, []string{"TRUE"}, `must be the string "true"`},
+			{[]string{"unsigned"}, []string{""}, `must be the string "true"`},
+			{[]string{"unsigned", "unsigned"}, []string{"true", "true"}, "duplicate client option"},
+			{[]string{"openpgp_public_key", "unsigned"}, []string{"key", "true"}, "mutually exclusive"},
+			{[]string{"unsigned", "openpgp_public_key"}, []string{"true", "key"}, "mutually exclusive"},
+			{[]string{"signing_key"}, []string{"false"}, `unknown client option "registry.0.signing_key"`},
+		} {
+			keys := []string{"registry.0.url"}
+			for _, key := range tc.keys {
+				keys = append(keys, "registry.0."+key)
+			}
+			values := append([]string{"https://registry.test"}, tc.values...)
+			_, err := clientConfig(keys, values)
+			require.ErrorContains(t, err, tc.want, "%v", keys)
+		}
 	})
 
 	t.Run("empty registry url", func(t *testing.T) {
@@ -128,7 +151,7 @@ func TestClientConfig(t *testing.T) {
 	}{
 		{"duplicate url", []string{"registry.0.url", "registry.0.url"}},
 		{"duplicate name", []string{"registry.0.url", "registry.0.name", "registry.0.name"}},
-		{"duplicate signing key", []string{"registry.0.url", "registry.0.signing_key", "registry.0.signing_key"}},
+		{"duplicate public key", []string{"registry.0.url", "registry.0.openpgp_public_key", "registry.0.openpgp_public_key"}},
 		{"gap", []string{"registry.0.url", "registry.2.url"}},
 		{"starts at one", []string{"registry.1.url"}},
 		{"name without url", []string{"registry.0.name"}},

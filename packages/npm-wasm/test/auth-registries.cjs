@@ -125,6 +125,23 @@ async function testAuthRegistries(loadDbc, root, worker) {
       registryConfig: "invalid",
       projectFile: missingProject,
     }, ["fixture-two", "fixture-one"]);
+    await search({ registries: [{ url: one, signingKey: false }] }, ["fixture-one"]);
+    const publicKey = fs.readFileSync(path.join(__dirname, "../../../columnar.pubkey"), "utf8");
+    await search({
+      registries: [{ url: one, signingKey: { type: "openpgp", publicKey } }],
+    }, ["fixture-one"]);
+    for (const signingKey of [
+      null,
+      true,
+      "old armored key form",
+      { type: "minisign", publicKey: "key" },
+      { type: "openpgp" },
+      { type: "openpgp", publicKey: "" },
+      { type: "openpgp", publicKey: "invalid armor" },
+      { type: "openpgp", publicKey: "key", publicKeyFile: "key.asc" },
+    ]) {
+      await rejectsConfig({ registries: [{ url: one, signingKey }] }, /^dbc-wasm:.*invalid registries\[0\]\.signingKey:/);
+    }
     await search({ registries: [], registryConfig: "default", projectFile: missingProject }, []);
     await search({ baseURL: one, registryConfig: "default", projectFile: missingProject }, ["fixture-one"]);
     await rejectsConfig({ baseURL: one, registries: [{ url: two }] }, /^dbc-wasm:.*baseURL/);

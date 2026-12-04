@@ -56,10 +56,10 @@ func clientConfig(keys, values []string) (api.ClientConfig, error) {
 	var cfg api.ClientConfig
 	var cred api.Credential
 	type registryOption struct {
-		registry      api.Registry
-		urlSet        bool
-		nameSet       bool
-		signingKeySet bool
+		registry     api.Registry
+		urlSet       bool
+		nameSet      bool
+		signingField string
 	}
 	var registries map[int]registryOption
 	registryCount := -1
@@ -99,7 +99,7 @@ func clientConfig(keys, values []string) (api.ClientConfig, error) {
 			}
 			number, field, ok := strings.Cut(suffix, ".")
 			index, err := strconv.Atoi(number)
-			if !ok || err != nil || index < 0 || strconv.Itoa(index) != number || (field != "url" && field != "name" && field != "signing_key") {
+			if !ok || err != nil || index < 0 || strconv.Itoa(index) != number {
 				return api.ClientConfig{}, fmt.Errorf("dbc: invalid registry option %q", key)
 			}
 			entry := registries[index]
@@ -114,11 +114,25 @@ func clientConfig(keys, values []string) (api.ClientConfig, error) {
 					return api.ClientConfig{}, fmt.Errorf("dbc: duplicate client option %q", key)
 				}
 				entry.registry.Name, entry.nameSet = value, true
-			default:
-				if entry.signingKeySet {
+			case "openpgp_public_key", "unsigned":
+				switch entry.signingField {
+				case field:
 					return api.ClientConfig{}, fmt.Errorf("dbc: duplicate client option %q", key)
+				case "":
+				default:
+					return api.ClientConfig{}, fmt.Errorf("dbc: registry.%d.openpgp_public_key and registry.%d.unsigned are mutually exclusive", index, index)
 				}
-				entry.registry.SigningKey, entry.signingKeySet = signingKeyOption(value), true
+				entry.signingField = field
+				if field == "openpgp_public_key" {
+					entry.registry.SigningKey = openPGPSigningKeyOption(value)
+				} else {
+					if value != "true" {
+						return api.ClientConfig{}, fmt.Errorf("dbc: client option %q must be the string \"true\"", key)
+					}
+					entry.registry.SigningKey = json.RawMessage("false")
+				}
+			default:
+				return api.ClientConfig{}, fmt.Errorf("dbc: unknown client option %q", key)
 			}
 			if registries == nil {
 				registries = make(map[int]registryOption)
@@ -145,14 +159,12 @@ func clientConfig(keys, values []string) (api.ClientConfig, error) {
 	return cfg, nil
 }
 
-// signingKeyOption maps a registry.<n>.signing_key value onto the JSON form
-// of api.Registry.SigningKey: "false" for an unsigned registry, and anything
-// else as the armored public key text.
-func signingKeyOption(value string) json.RawMessage {
-	if value == "false" {
-		return json.RawMessage("false")
-	}
-	data, _ := json.Marshal(value)
+// openPGPSigningKeyOption wraps the key in the JSON form of api.Registry.SigningKey.
+func openPGPSigningKeyOption(value string) json.RawMessage {
+	data, _ := json.Marshal(struct {
+		Type      string `json:"type"`
+		PublicKey string `json:"publicKey"`
+	}{Type: "openpgp", PublicKey: value})
 	return data
 }
 

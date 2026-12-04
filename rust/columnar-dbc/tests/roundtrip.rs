@@ -235,9 +235,10 @@ fn explicit_registry_signing_key() {
         .credential_store(CredentialStore::None);
     assert!(Client::with_config(&unsigned).is_ok());
     let invalid = ClientConfig::default()
-        .registries(vec![Registry::new(common::serve()).signing_key(SigningKey::PublicKey("not a key".into()))])
+        .registries(vec![Registry::new(common::serve()).signing_key(SigningKey::OpenPgp("not a key".into()))])
         .credential_store(CredentialStore::None);
-    assert!(Client::with_config(&invalid).is_err());
+    let Err(err) = Client::with_config(&invalid) else { panic!("invalid OpenPGP key accepted") };
+    assert!(err.to_string().contains("invalid registries[0].signingKey:"), "{err}");
 }
 
 #[test]
