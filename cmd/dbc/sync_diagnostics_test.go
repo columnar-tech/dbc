@@ -223,9 +223,9 @@ func TestDownloadArchiveReportsRegistryErrorsOnce(t *testing.T) {
 		err  error
 	}{
 		{"request", errors.New("failed to download driver: connection refused")},
-		{"status", errors.New("failed to download driver https://registry.example/a.tar.gz: 404 Not Found")},
+		{"status", errors.New("failed to download driver: registry.example/a.tar.gz: 404 Not Found")},
 		{"too large", tooLarge},
-		{"copy", errors.New("failed to download driver: unexpected EOF")},
+		{"copy", errors.New("failed to download driver: failed to copy package archive: unexpected EOF")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := testBaseModel()
