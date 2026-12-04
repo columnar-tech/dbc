@@ -102,11 +102,11 @@ impl Client {
                     option(cstring(format!("{registry_prefix}{i}.name"))?.into(), name)?;
                 }
                 if let Some(signing_key) = &registry.signing_key {
-                    let value = match signing_key {
-                        SigningKey::PublicKey(key) => key.as_str(),
-                        SigningKey::Unsigned => "false",
+                    let (field, value) = match signing_key {
+                        SigningKey::OpenPgp(key) => ("openpgp_public_key", key.as_str()),
+                        SigningKey::Unsigned => ("unsigned", "true"),
                     };
-                    option(cstring(format!("{registry_prefix}{i}.signing_key"))?.into(), value)?;
+                    option(cstring(format!("{registry_prefix}{i}.{field}"))?.into(), value)?;
                 }
             }
         }

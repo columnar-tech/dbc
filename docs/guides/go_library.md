@@ -132,11 +132,13 @@ client, err := dbc.NewClient(dbc.WithRegistries([]dbc.Registry{
 }))
 ```
 
-The bindings take the same setting as `signingKey` on explicit registries: an
-ASCII-armored public key, or `false` for an unsigned registry. The C API takes
-it as the `registry.<n>.signing_key` option, with the string `"false"` for an
-unsigned registry. The browser build cannot read
-`public_key_file`, so give it the key inline.
+In WASM, set `signingKey` to `{"type":"openpgp","publicKey":"..."}` with an
+ASCII-armored key, or to `false` for an unsigned registry. In Rust, use
+`SigningKey::OpenPgp` or `SigningKey::Unsigned`.
+
+In C, set `registry.<n>.openpgp_public_key` to the armored key or
+`registry.<n>.unsigned` to the string `"true"`. Set at most one per registry.
+In all three bindings, omit the signing option to use Columnar's key.
 
 ## Differences from language bindings
 

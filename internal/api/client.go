@@ -46,10 +46,8 @@ type Registry struct {
 	URL  string `json:"url"`
 	Name string `json:"name,omitempty"`
 	// SigningKey selects how the registry's driver packages are verified:
-	// omitted for the built-in Columnar key, a string holding an
-	// ASCII-armored OpenPGP public key for that key, or false for a registry
-	// whose packages are not signed. Any other value, including null and an
-	// empty string, is an error.
+	// omitted for the built-in Columnar key, false for an unsigned registry,
+	// or {"type":"openpgp","publicKey":"..."} with an ASCII-armored public key.
 	SigningKey json.RawMessage `json:"signingKey,omitempty"`
 }
 
@@ -67,17 +65,26 @@ func (r Registry) signingPolicy() (dbc.SigningPolicy, error) {
 		if !v {
 			return dbc.Unsigned(), nil
 		}
-	case string:
-		if v == "" {
-			return dbc.SigningPolicy{}, fmt.Errorf("must not be empty")
+	case map[string]any:
+		for field := range v {
+			if field != "type" && field != "publicKey" {
+				return dbc.SigningPolicy{}, fmt.Errorf("unknown signing key field %q", field)
+			}
 		}
-		key, err := dbc.NewArmoredSigningKey(v)
+		if v["type"] != "openpgp" {
+			return dbc.SigningPolicy{}, fmt.Errorf("type must be \"openpgp\"")
+		}
+		publicKey, ok := v["publicKey"].(string)
+		if !ok || publicKey == "" {
+			return dbc.SigningPolicy{}, fmt.Errorf("publicKey must be a nonempty string")
+		}
+		key, err := dbc.NewArmoredSigningKey(publicKey)
 		if err != nil {
 			return dbc.SigningPolicy{}, err
 		}
 		return dbc.SignWith(key), nil
 	}
-	return dbc.SigningPolicy{}, fmt.Errorf("must be an ASCII-armored OpenPGP public key or false, not %s", jsonKind(value))
+	return dbc.SigningPolicy{}, fmt.Errorf("must be an OpenPGP signing key object or false, not %s", jsonKind(value))
 }
 
 // jsonKind names the kind of a decoded JSON value, without its content.

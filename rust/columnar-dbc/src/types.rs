@@ -117,7 +117,7 @@ impl Registry {
 #[non_exhaustive]
 pub enum SigningKey {
     /// Verify with this ASCII-armored OpenPGP public key.
-    PublicKey(String),
+    OpenPgp(String),
     /// The registry's packages are not signed and are not verified. The
     /// archive hash that the registry publishes is still checked.
     Unsigned,
