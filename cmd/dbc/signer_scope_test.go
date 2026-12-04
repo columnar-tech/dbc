@@ -405,8 +405,26 @@ func TestPlanResolvesAgainWithinTheLockedSigner(t *testing.T) {
 			assert.Equal(t, "1.1.0", byName["alpha"].Entry.Version)
 			assert.Equal(t, aURL.String(), byName["alpha"].Entry.Source.URL)
 			assert.Equal(t, "1.0.0", byName[newName].Entry.Version)
-			assert.Contains(t, strings.Join(warnings, "\n"), "selected from the registry indexes that could be fetched")
+			assert.Contains(t, byName["alpha"].registryNotice, "selected from the registry indexes that could be fetched")
+			assert.Contains(t, strings.Join(warnings, "\n"), cURL.Host)
 			assert.Equal(t, map[string]int{aURL.String(): 1, bURL.String(): 1, cURL.String(): 1}, f.single)
 		})
 	}
+
+	// The failure of another signer's registry, already in the snapshot of
+	// every registry, does not reach a driver resolved within its signer.
+	t.Run("another signer's failure in the shared cache", func(t *testing.T) {
+		f := newScopeFixture(t, a, b)
+		f.indexes[aURL.String()] = alphaEntries("1.0.0", "1.1.0")
+		f.down[bURL.String()] = true
+		_, err := f.planner.loadIndex()
+		require.NoError(t, err)
+		f.planner.update = lockUpdate{drivers: lockDriverNames{"alpha"}}
+		planned, warnings, err := f.planner.plan(alpha, locked(t))
+		require.NoError(t, err)
+		assert.Equal(t, "1.1.0", planned[0].Entry.Version)
+		assert.Empty(t, planned[0].registryNotice)
+		assert.Empty(t, warnings)
+		assert.Equal(t, map[string]int{aURL.String(): 1, bURL.String(): 1}, f.single)
+	})
 }
