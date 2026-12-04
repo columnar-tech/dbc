@@ -122,8 +122,9 @@ func recordedSignerRegistries(op *dbc.SigningOperation, registries []dbc.Registr
 	return scoped, nil
 }
 
-// registryIndexes fetches the index of each configured registry at most once
-// per operation, remembering failures as well as successes.
+// registryIndexes caches the indexes of registries fetched individually during
+// a plan, remembering failures as well as successes. The merged index of all
+// registries is fetched and cached separately.
 type registryIndexes struct {
 	fetch   func(dbc.Registry) (dbc.Index, error)
 	results map[string]registryIndexResult
