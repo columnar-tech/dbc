@@ -15,10 +15,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
@@ -115,17 +117,42 @@ func (e *signerMismatchError) problem() string {
 }
 
 func (e *signerMismatchError) Error() string {
-	cmd := "dbc lock"
-	name := quoteLockDriverName(e.name)
-	if e.includeUpgrade || (e.needsUpgrade && !e.requireExplicit) {
-		cmd += " --upgrade-driver " + name
-	}
-	cmd += " --allow-signer-change " + name
+	cmd := signerChangeCommand(e.name, e.includeUpgrade || (e.needsUpgrade && !e.requireExplicit))
 	hint := "if the change is intended, run "
 	if e.requireExplicit {
 		hint = "to accept the change, declare the destination registry as the driver's source, then run "
 	}
 	return e.problem() + "; the lock file was not changed; " + hint + "`" + cmd + "`"
+}
+
+// signerChangeCommand returns the dbc lock command that approves a signer
+// change of driver name, also upgrading it when upgrade is set.
+func signerChangeCommand(name string, upgrade bool) string {
+	cmd := "dbc lock"
+	quoted := quoteLockDriverName(name)
+	if upgrade {
+		cmd += " --upgrade-driver " + quoted
+	}
+	return cmd + " --allow-signer-change " + quoted
+}
+
+// withSignerChangeAdvice explains a driver that could not be resolved again
+// within its recorded signer, and how to approve another signer. Registries
+// with other signers were not searched. Other errors are returned as they are.
+func withSignerChangeAdvice(err error, name string, within recordedSigner, upgrade bool) error {
+	advice := "if the driver now comes from another signer, run `" + signerChangeCommand(name, upgrade) + "`"
+	if within.signer.Type == lockSignerNone {
+		// Moving to another unsigned registry needs it declared as the source.
+		advice = "if the driver now comes from another registry, set the driver's source to that registry and run `" +
+			signerChangeCommand(name, false) + "`"
+	}
+	if _, ok := errors.AsType[*noSignerRegistryError](err); ok {
+		return fmt.Errorf("driver %s: %w; the lock file was not changed; %s", name, err, advice)
+	}
+	if errors.Is(err, dbc.ErrPackageMiss) {
+		return fmt.Errorf("%w\nonly the registries with the signer of the lock file (%s) were searched; %s", err, within, advice)
+	}
+	return err
 }
 
 func quoteLockDriverName(name string) string {
