@@ -280,7 +280,8 @@ type progressMsg struct {
 func downloadPkg(p dbc.PkgInfo) (*os.File, error) {
 	// A locked sync can get here without building a registry client.
 	if startupRegistryConfigErr != nil {
-		return nil, startupRegistryConfigErr
+		// Like the errors of DownloadPackage, say that the download failed.
+		return nil, fmt.Errorf("failed to download driver: %w", startupRegistryConfigErr)
 	}
 	return p.DownloadPackage(func(written, total int64) {
 		prog.Send(progressMsg{total: total, written: written})

@@ -351,3 +351,47 @@ func TestClientDownload(t *testing.T) {
 		assert.Contains(t, err.Error(), "package not found in storage backend")
 	})
 }
+
+// TestClientInstallDownloadErrorsSayOnce checks that Install says once that
+// the download of the archive failed, with the cause after it.
+func TestClientInstallDownloadErrorsSayOnce(t *testing.T) {
+	indexData, err := os.ReadFile(filepath.Join("cmd", "dbc", "testdata", "test_index.yaml"))
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name    string
+		archive http.HandlerFunc
+		cause   string
+	}{
+		{"request", func(w http.ResponseWriter, r *http.Request) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				conn.Close()
+			}
+		}, "EOF"},
+		{"status", http.NotFound, ".tar.gz: 404 Not Found"},
+		{"copy", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write([]byte("x"))
+		}, "failed to copy package archive: unexpected EOF"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/index.yaml" {
+					w.Write(indexData)
+					return
+				}
+				tc.archive(w, r)
+			}))
+			t.Cleanup(srv.Close)
+			c := newTestClientForServer(t, srv.URL)
+
+			_, err := c.Install(t.Context(), config.Config{Level: config.ConfigEnv, Location: t.TempDir()}, "test-driver-1")
+			require.Error(t, err)
+			msg := err.Error()
+			assert.True(t, strings.HasPrefix(msg, "failed to download driver test-driver-1: "), msg)
+			assert.Equal(t, 1, strings.Count(msg, "failed to download"), msg)
+			assert.Contains(t, msg, tc.cause)
+		})
+	}
+}
