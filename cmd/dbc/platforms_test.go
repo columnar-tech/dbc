@@ -231,7 +231,8 @@ func TestPlanChangedPlatformsResolveAgain(t *testing.T) {
 	f = newPlanFixture(t)
 	planned, warnings, err := f.planner.plan(listWithPlatforms([]string{"linux_amd64", "windows_amd64"}, map[string]driverSpec{"alpha": {}}), v2Lock(entry))
 	require.NoError(t, err)
-	assert.Equal(t, 1, f.indexCalls)
+	assert.Zero(t, f.indexCalls, "only the registries with the locked signer are searched")
+	assert.Len(t, f.boundIndexed, 1, "the index fetched to complete the entry is reused")
 	assert.Equal(t, "1.1.0", planned[0].Entry.Version)
 	assert.Equal(t, []string{"warning: driver alpha: version 1.0.0 from https://registry.example.com in the lock file has no build for windows_amd64 in platforms, " +
 		"so version 1.1.0 from https://registry.example.com was selected instead"}, warnings)

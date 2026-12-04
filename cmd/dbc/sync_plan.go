@@ -97,9 +97,10 @@ type syncPlanner struct {
 	// nil. Set by plan.
 	platforms []resolution.Target
 
-	// sourceIndexes holds the index of each registry that a driver source
-	// selected, by registry identity.
-	sourceIndexes map[string]dbc.Index
+	// indexes holds the index of each registry fetched on its own: one that
+	// a driver source selects, the registry of a lock entry to complete, or
+	// one with the signer of a driver resolved again.
+	indexes *registryIndexes
 
 	indexLoaded bool
 	mergedIndex dbc.Index
@@ -108,6 +109,14 @@ type syncPlanner struct {
 	// the replay of lock entries and the verification of every package use
 	// the same certificate of a registry.
 	signing *dbc.SigningOperation
+}
+
+// registryIndexes returns the indexes of single registries of this plan.
+func (p *syncPlanner) registryIndexes() *registryIndexes {
+	if p.indexes == nil {
+		p.indexes = &registryIndexes{fetch: p.registryIndex}
+	}
+	return p.indexes
 }
 
 // loadIndex fetches the merged index once, retaining partial failures.
@@ -266,8 +275,19 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 			}
 		}
 
-		pd, err := p.resolve(name, spec, pin, target, oldEntry)
+		// A driver resolved again stays with its recorded signer, unless the
+		// change is approved; a declared source already decides the registry.
+		var within *recordedSigner
+		if oldEntry != nil && target == nil && !slices.Contains(p.update.allowSigners, name) {
+			if s, ok := lockedRecordedSigner(*oldEntry); ok {
+				within = &s
+			}
+		}
+		pd, err := p.resolve(name, spec, pin, target, oldEntry, within)
 		if err != nil {
+			if within != nil {
+				err = withSignerChangeAdvice(err, name, *within, upgrade && wouldKeepPin || p.signerHintIncludesUpgrade)
+			}
 			return nil, nil, err
 		}
 		if oldEntry != nil {
@@ -464,7 +484,7 @@ func (p *syncPlanner) fromLock(name string, d lockedDriver, v *semver.Version) (
 	if bound.HasQuery {
 		return plannedDriver{}, queryCompletionError(name, p.target, d.Source.URL)
 	}
-	drivers, err := registryDrivers(p.registryIndex(bound.Registry))
+	drivers, err := registryDrivers(p.registryIndexes().get(bound.Registry))
 	if err != nil {
 		return plannedDriver{}, fmt.Errorf("could not fetch the index of registry %s to complete the lock entry of driver %s: %w",
 			d.Source.URL, name, redactRegistryError(err, p.registries, bound.BaseURL))
@@ -540,7 +560,7 @@ func (p *syncPlanner) relock(name string, d lockedDriver, v *semver.Version) (pd
 	if bound.HasQuery {
 		return plannedDriver{}, nil, queryCompletionError(name, platformList(missing), d.Source.URL)
 	}
-	drivers, err := registryDrivers(p.registryIndex(bound.Registry))
+	drivers, err := registryDrivers(p.registryIndexes().get(bound.Registry))
 	if err != nil {
 		return plannedDriver{}, nil, fmt.Errorf("could not fetch the index of registry %s to lock driver %s for the platforms of the driver list: %w",
 			d.Source.URL, name, redactRegistryError(err, p.registries, bound.BaseURL))
@@ -745,9 +765,6 @@ func hostBuildMissing(d dbc.Driver, v *semver.Version, platform string) bool {
 // sourceIndex fetches the index of the registry that target selects, once
 // per registry. Unlike the merged index, any failure is an error.
 func (p *syncPlanner) sourceIndex(name string, target sourceTarget) (dbc.Index, error) {
-	if drivers, ok := p.sourceIndexes[target.identity]; ok {
-		return drivers, nil
-	}
 	registries, err := p.registries()
 	if err != nil {
 		return nil, redactURLSecrets(err, registrySecrets(registries))
@@ -756,29 +773,55 @@ func (p *syncPlanner) sourceIndex(name string, target sourceTarget) (dbc.Index, 
 	if err != nil {
 		return nil, fmt.Errorf("driver %s: %w", name, err)
 	}
-	drivers, err := p.registryIndex(reg)
+	drivers, err := p.registryIndexes().get(reg)
 	if err != nil {
 		return nil, fmt.Errorf("could not fetch the index of registry %s, which driver %s is taken from: %w",
 			target.identity, name, redactRegistryError(err, p.registries, reg.BaseURL))
 	}
-	if p.sourceIndexes == nil {
-		p.sourceIndexes = map[string]dbc.Index{}
-	}
-	p.sourceIndexes[target.identity] = drivers
 	return drivers, nil
+}
+
+// signerIndex fetches the indexes of the registries with the recorded signer
+// of a driver resolved again, leaving out every other registry before any
+// index is fetched. Another signer's registry that lists the same driver,
+// even with a newer version, or whose index cannot be fetched, therefore
+// neither stops the resolution nor is selected. Within the signer,
+// dbc.SelectRegistry still checks that the candidates have the same
+// certificate and selects as usual.
+func (p *syncPlanner) signerIndex(want recordedSigner) (dbc.Index, error) {
+	registries, err := p.registries()
+	if err != nil {
+		return nil, redactURLSecrets(err, registrySecrets(registries))
+	}
+	if len(registries) == 0 {
+		return nil, errNoRegistries
+	}
+	scoped, err := recordedSignerRegistries(p.signingOperation(), registries, want)
+	if err != nil {
+		return nil, redactRegistryError(err, p.registries)
+	}
+	index, err := p.registryIndexes().merged(scoped)
+	if err != nil {
+		return nil, fmt.Errorf("error getting driver list: %w", redactRegistryError(err, p.registries))
+	}
+	return index, nil
 }
 
 // resolve picks the package for a driver, keeping pin (a version from a v1
 // lock file) when it is set. A driver with a source is resolved from that
-// registry only; any other driver from the merged registries.
-func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version, target *sourceTarget, old *lockedDriver) (plannedDriver, error) {
+// registry only; one with a recorded signer (within) from the registries
+// with that signer; any other driver from the merged registries.
+func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version, target *sourceTarget, old *lockedDriver, within *recordedSigner) (plannedDriver, error) {
 	var (
 		index dbc.Index
 		err   error
 	)
-	if target != nil {
+	switch {
+	case target != nil:
 		index, err = p.sourceIndex(name, *target)
-	} else {
+	case within != nil:
+		index, err = p.signerIndex(*within)
+	default:
 		index, err = p.loadIndex()
 	}
 	if target == nil && errors.Is(err, errNoRegistries) {
