@@ -374,7 +374,7 @@ func (suite *SubcommandTestSuite) TestSyncInstallFailSig() {
 	suite.assertPersistentDriverLockFile("test-driver-no-sig")
 }
 
-func (suite *SubcommandTestSuite) TestSyncInstallNoVerify() {
+func (suite *SubcommandTestSuite) TestSyncInstallSkipSignatureCheck() {
 	m := InitCmd{Path: filepath.Join(suite.tempdir, "dbc.toml")}.GetModel()
 	suite.runCmd(m)
 
@@ -382,8 +382,8 @@ func (suite *SubcommandTestSuite) TestSyncInstallNoVerify() {
 	suite.runCmd(m)
 
 	m = SyncCmd{
-		Path:     filepath.Join(suite.tempdir, "dbc.toml"),
-		NoVerify: true,
+		Path:                      filepath.Join(suite.tempdir, "dbc.toml"),
+		SkipPackageSignatureCheck: true,
 	}.GetModelCustom(
 		testBaseModel())
 	suite.validateOutput("✓ test-driver-no-sig-1.1.0\r\n\rDone!\r\n", "", suite.runCmd(m))
@@ -391,8 +391,8 @@ func (suite *SubcommandTestSuite) TestSyncInstallNoVerify() {
 	// The locked version matches the installed package, so it is reused.
 	var counters syncCounters
 	m = SyncCmd{
-		Path:     filepath.Join(suite.tempdir, "dbc.toml"),
-		NoVerify: true,
+		Path:                      filepath.Join(suite.tempdir, "dbc.toml"),
+		SkipPackageSignatureCheck: true,
 	}.GetModelCustom(counters.counted(testBaseModel()))
 	suite.validateOutput("✓ test-driver-no-sig-1.1.0 already installed\r\n\rDone!\r\n", "", suite.runCmd(m))
 	suite.Zero(counters.downloads)

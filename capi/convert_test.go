@@ -206,13 +206,13 @@ func TestClientConfigRegistryCount(t *testing.T) {
 func TestInstallOptions(t *testing.T) {
 	opts, err := installOptions(0)
 	require.NoError(t, err)
-	assert.False(t, opts.AllowUnsigned, "signatures are verified by default")
+	assert.False(t, opts.SkipPackageSignatureCheck, "signatures are verified by default")
 
-	opts, err = installOptions(installAllowUnsigned)
+	opts, err = installOptions(installSkipPackageSignatureCheck)
 	require.NoError(t, err)
-	assert.True(t, opts.AllowUnsigned)
+	assert.True(t, opts.SkipPackageSignatureCheck)
 
-	_, err = installOptions(installAllowUnsigned | 0x4)
+	_, err = installOptions(installSkipPackageSignatureCheck | 0x4)
 	require.EqualError(t, err, "dbc: unknown install flags 0x4")
 }
 

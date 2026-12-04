@@ -325,23 +325,25 @@ func (c *Client) Download(ctx context.Context, pkg PkgInfo) (io.ReadCloser, erro
 // InstallOption configures Client.Install.
 type InstallOption func(*installOptions)
 
-type installOptions struct{ allowUnsigned bool }
+type installOptions struct{ skipPackageSignatureCheck bool }
 
-// AllowUnsigned makes Client.Install skip signature verification, like the
-// CLI's --no-verify. Use it only for drivers from a trusted private registry.
-func AllowUnsigned() InstallOption {
-	return func(o *installOptions) { o.allowUnsigned = true }
+// SkipPackageSignatureCheck makes Client.Install skip package signature
+// verification, like the CLI's --skip-package-signature-check: an unsigned
+// package, or one whose signature does not verify, is installed. Use it only
+// for drivers from a trusted private registry.
+func SkipPackageSignatureCheck() InstallOption {
+	return func(o *installOptions) { o.skipPackageSignatureCheck = true }
 }
 
 // Install installs a driver with the given name to the specified
 // configuration, verifying the driver library's signature with the key that
 // the registry of the selected package uses (the Columnar key unless the
-// registry's Signing says otherwise) unless AllowUnsigned is given or the
-// registry is Unsigned. When the registry publishes a SHA-256 for the
-// package, the downloaded archive must match it even with AllowUnsigned.
-// Verification runs on the staged package before it is
-// published, so a driver that fails it leaves any existing install in place.
-// An archive larger than 512 MiB is refused.
+// registry's Signing says otherwise) unless SkipPackageSignatureCheck is
+// given or the registry is Unsigned. When the registry publishes a SHA-256
+// for the package, the downloaded archive must match it even with
+// SkipPackageSignatureCheck. Verification runs on the staged package before
+// it is published, so a driver that fails it leaves any existing install in
+// place. An archive larger than 512 MiB is refused.
 func (c *Client) Install(ctx context.Context, cfg config.Config, driverName string, opts ...InstallOption) (*config.Manifest, error) {
 	var o installOptions
 	for _, opt := range opts {
@@ -368,7 +370,7 @@ func (c *Client) Install(ctx context.Context, cfg config.Config, driverName stri
 	}
 
 	installOpts := config.InstallPackageOptions{ExpectedArchiveSHA256: pkg.ArchiveSHA256, ExpectedVersion: pkg.Version}
-	if !o.allowUnsigned {
+	if !o.skipPackageSignatureCheck {
 		// The key is selected before the download, so a key that cannot be
 		// loaded fails without fetching the package.
 		key, err := signing.registryKey(pkg.Driver.Registry)

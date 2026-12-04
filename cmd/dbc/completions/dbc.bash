@@ -94,7 +94,7 @@ _dbc_install_completions() {
     esac
 
     if [[ "$cur" == -* ]]; then
-        COMPREPLY=($(compgen -W "--json --json-stream-progress --no-verify --level -l --pre" -- "$cur"))
+        COMPREPLY=($(compgen -W "--json --json-stream-progress --skip-package-signature-check --level -l --pre" -- "$cur"))
         return 0
     fi
 
@@ -207,7 +207,7 @@ _dbc_sync_completions() {
     esac
 
     if [[ "$cur" == -* ]]; then
-        COMPREPLY=($(compgen -W "-h --level -l --path -p --no-verify --locked --json --json-stream-progress" -- "$cur"))
+        COMPREPLY=($(compgen -W "-h --level -l --path -p --skip-package-signature-check --locked --json --json-stream-progress" -- "$cur"))
         return 0
     fi
 

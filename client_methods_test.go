@@ -180,9 +180,9 @@ func TestClientInstallVerifiesSignature(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(cfg.Location, "test-driver-tampered.toml"))
 	})
 
-	t.Run("AllowUnsigned installs it anyway", func(t *testing.T) {
+	t.Run("SkipPackageSignatureCheck installs it anyway", func(t *testing.T) {
 		cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
-		m, err := c.Install(t.Context(), cfg, "test-driver-tampered", dbc.AllowUnsigned())
+		m, err := c.Install(t.Context(), cfg, "test-driver-tampered", dbc.SkipPackageSignatureCheck())
 		require.NoError(t, err)
 		assert.FileExists(t, m.Driver.Shared.Get(config.PlatformTuple()))
 	})

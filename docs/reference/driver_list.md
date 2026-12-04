@@ -211,8 +211,8 @@ if set. Otherwise, it pins the first download by recording its SHA-256 hash
 and size. dbc extracts archives during installation or to check an applicable
 v1 library checksum for the current platform. For signed packages, `dbc sync`
 verifies the driver library's signature during installation and reuse unless
-you pass `--no-verify`. dbc warns when a new hash comes from a plain HTTP URL
-declared in the driver list.
+you pass `--skip-package-signature-check`. dbc warns when a new hash comes from
+a plain HTTP URL declared in the driver list.
 
 Archive and checksum downloads use no registry credentials.
 [URL replacements](../concepts/driver_registry.md#mirrors) from the user

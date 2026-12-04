@@ -57,9 +57,9 @@ type InstallStatus struct {
 	Conflict string `json:"conflict,omitempty"`
 	// Checksum is the hex-encoded checksum of the installed artifact (added for T7).
 	Checksum string `json:"checksum,omitempty"`
-	// SignatureVerified reports whether the signature of the installed
-	// package was verified: false with --no-verify and for a registry declared
-	// unsigned. It is omitted when nothing was installed.
+	// SignatureVerified reports whether dbc verified the driver library's
+	// signature: false when signature verification was skipped or the source
+	// was configured as unsigned. It is omitted when nothing was installed.
 	SignatureVerified *bool `json:"signature_verified,omitempty"`
 }
 
@@ -255,9 +255,10 @@ type SyncedDriver struct {
 	Name string `json:"name"`
 	// Version is the version that was installed or already present.
 	Version string `json:"version"`
-	// SignatureVerified reports, for a newly installed driver, whether the
-	// signature of its package was verified: false with --no-verify and for a
-	// registry declared unsigned. It is omitted for a skipped driver.
+	// SignatureVerified reports, for a newly installed driver, whether dbc
+	// verified the driver library's signature: false when signature
+	// verification was skipped or the source was configured as unsigned. It
+	// is omitted for a skipped driver.
 	SignatureVerified *bool `json:"signature_verified,omitempty"`
 }
 

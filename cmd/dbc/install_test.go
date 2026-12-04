@@ -319,7 +319,7 @@ func (suite *SubcommandTestSuite) TestInstallCondaPrefix() {
 }
 
 func (suite *SubcommandTestSuite) TestInstallRejectsManifestOnlyDriverEvenWithSharedPath() {
-	m := InstallCmd{Driver: "test-driver-manifest-only", Level: suite.configLevel, NoVerify: true}.
+	m := InstallCmd{Driver: "test-driver-manifest-only", Level: suite.configLevel, SkipPackageSignatureCheck: true}.
 		GetModelCustom(testBaseModel())
 
 	output := suite.runCmdErr(m)
@@ -360,7 +360,7 @@ func (suite *SubcommandTestSuite) TestInstallDriverNoSignature() {
 
 	// Note: The UI output (first parameter) serves as documentation but isn't verified
 	// by validateOutput due to tea.WithoutRenderer() mode. Manual verification needed.
-	m = InstallCmd{Driver: "test-driver-no-sig", NoVerify: true}.
+	m = InstallCmd{Driver: "test-driver-no-sig", SkipPackageSignatureCheck: true}.
 		GetModelCustom(base)
 	suite.validateOutput("\r[✓] searching\r\n[✓] downloading\r\n[✓] installing\r\n[-] verifying signature\r\n",
 		"\nInstalled test-driver-no-sig 1.1.0 to "+suite.tempdir, suite.runCmd(m))
@@ -505,7 +505,7 @@ func (suite *SubcommandTestSuite) TestInstallLocalPackageNoSignature() {
 	suite.assertPersistentDriverLockFile("test-driver-no-sig")
 	suite.NoDirExists(filepath.Join(suite.tempdir, "test-driver-no-sig"))
 
-	m = InstallCmd{Driver: packagePath, NoVerify: true}.
+	m = InstallCmd{Driver: packagePath, SkipPackageSignatureCheck: true}.
 		GetModelCustom(testBaseModel())
 	suite.validateOutput("Installing from local package: "+packagePath+"\r\n\r\n\r"+
 		"[✓] installing\r\n[-] verifying signature\r\n",
@@ -650,7 +650,7 @@ func (suite *SubcommandTestSuite) TestInstallDriverWithSubdirectories() {
 	suite.Require().NoError(f.Close())
 
 	// Should fail
-	m := InstallCmd{Driver: packagePath, NoVerify: true}.
+	m := InstallCmd{Driver: packagePath, SkipPackageSignatureCheck: true}.
 		GetModelCustom(testBaseModel())
 	out := suite.runCmdErr(m)
 
@@ -756,8 +756,8 @@ func (suite *SubcommandTestSuite) TestInstall_JSONProgressStream() {
 // Without a signature check, the JSON progress has no verify.start or
 // verify.complete event, and the result says that the signature was not
 // verified.
-func (suite *SubcommandTestSuite) TestInstall_NoVerifyJSONHasNoVerificationEvents() {
-	m := InstallCmd{Driver: "test-driver-no-sig", Level: suite.configLevel, NoVerify: true, JsonStreamProgress: true}.
+func (suite *SubcommandTestSuite) TestInstall_SkipSignatureCheckJSONHasNoVerificationEvents() {
+	m := InstallCmd{Driver: "test-driver-no-sig", Level: suite.configLevel, SkipPackageSignatureCheck: true, JsonStreamProgress: true}.
 		GetModelCustom(testBaseModel())
 	out := suite.runCmd(m)
 
@@ -991,13 +991,13 @@ func (suite *SubcommandTestSuite) TestInstallUsesTheKeyOfTheRegistry() {
 }
 
 func (suite *SubcommandTestSuite) TestInstallFromUnsignedRegistry() {
-	// With the Columnar key, a package without a signature needs --no-verify.
+	// With the Columnar key, a package without a signature needs --skip-package-signature-check.
 	m := InstallCmd{Driver: "test-driver-no-sig", Level: suite.configLevel}.
 		GetModelCustom(withRegistries(baseModel{getDriverRegistry: testIndexFetcher(registryWithSigning(dbc.SigningPolicy{})), downloadPkg: downloadTestPkg}))
 	suite.Contains(suite.runCmdErr(m), "signature file")
 	suite.driverIsNotInstalled("test-driver-no-sig")
 
-	// The same package installs without --no-verify when its registry is
+	// The same package installs without --skip-package-signature-check when its registry is
 	// declared unsigned.
 	m = InstallCmd{Driver: "test-driver-no-sig", Level: suite.configLevel}.
 		GetModelCustom(withRegistries(baseModel{getDriverRegistry: testIndexFetcher(registryWithSigning(dbc.Unsigned())), downloadPkg: downloadTestPkg}))
@@ -1031,7 +1031,7 @@ func (suite *SubcommandTestSuite) TestInstallSigningKeyFailsBeforeDownload() {
 	suite.Zero(downloads)
 	suite.driverIsNotInstalled("test-driver-1")
 
-	// --no-verify does not need the key.
-	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, NoVerify: true}.GetModelCustom(base))
+	// --skip-package-signature-check does not need the key.
+	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, SkipPackageSignatureCheck: true}.GetModelCustom(base))
 	suite.Equal(1, downloads)
 }

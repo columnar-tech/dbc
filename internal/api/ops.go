@@ -181,20 +181,20 @@ func Resolve(ctx context.Context, c *dbc.Client, name, platform string) (Resolve
 
 // InstallOptions adjusts Install. The zero value verifies signatures.
 type InstallOptions struct {
-	// AllowUnsigned skips signature verification, like the CLI's --no-verify.
-	AllowUnsigned bool `json:"allowUnsigned"`
+	// SkipPackageSignatureCheck skips signature verification, like the CLI's --skip-package-signature-check.
+	SkipPackageSignatureCheck bool `json:"skipPackageSignatureCheck"`
 }
 
 // Install installs driver name at t, verifying its signature unless
-// opts.AllowUnsigned is set.
+// opts.SkipPackageSignatureCheck is set.
 func Install(ctx context.Context, c *dbc.Client, name string, t Target, opts InstallOptions) (Manifest, error) {
 	cfg, err := t.Config()
 	if err != nil {
 		return Manifest{}, err
 	}
 	var installOpts []dbc.InstallOption
-	if opts.AllowUnsigned {
-		installOpts = append(installOpts, dbc.AllowUnsigned())
+	if opts.SkipPackageSignatureCheck {
+		installOpts = append(installOpts, dbc.SkipPackageSignatureCheck())
 	}
 	m, err := c.Install(ctx, cfg, name, installOpts...)
 	if err != nil {

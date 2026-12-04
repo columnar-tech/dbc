@@ -30,11 +30,13 @@ assert_eq!(list_installed(&dir)?.len(), 1);
 # Ok::<(), columnar_dbc::Error>(())
 ```
 
-`install` verifies each driver's signature with Columnar's public signing key
-and cleans up a driver that fails verification. For drivers from a trusted
-private registry,
-`install_with(name, &location, &InstallOptions::default().allow_unsigned(true))`
-skips that, like the CLI's `--no-verify`. `InstallLocation::User` and
+`install` verifies each driver's signature with the signing key of the
+selected package's registry (Columnar's key unless it names another), or not
+at all for a registry declared unsigned. Verification runs before the driver
+is installed, so a driver that fails it leaves any existing install in place.
+For drivers from a trusted private registry,
+`install_with(name, &location, &InstallOptions::default().skip_package_signature_check(true))`
+skips that, like the CLI's `--skip-package-signature-check`. `InstallLocation::User` and
 `InstallLocation::System` match `dbc install -l user|system`; the system level
 usually needs elevated privileges. dbc reads `ADBC_DRIVER_PATH`,
 `VIRTUAL_ENV`, and `CONDA_PREFIX` at each call, so changes made with

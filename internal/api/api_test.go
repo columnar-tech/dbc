@@ -260,10 +260,10 @@ func TestInstallListUninstall(t *testing.T) {
 	assert.Empty(t, listed)
 }
 
-// The bindings expose AllowUnsigned as their --no-verify. Without it an
+// The bindings expose SkipPackageSignatureCheck to skip package signature verification. Without it an
 // unsigned driver must be refused and leave nothing behind; with it, the
 // same driver installs.
-func TestInstallAllowUnsigned(t *testing.T) {
+func TestInstallSkipPackageSignatureCheck(t *testing.T) {
 	c := newClient(t)
 	target := api.Target{Location: t.TempDir()}
 
@@ -273,7 +273,7 @@ func TestInstallAllowUnsigned(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, listed)
 
-	m, err := api.Install(t.Context(), c, "test-driver-no-sig", target, api.InstallOptions{AllowUnsigned: true})
+	m, err := api.Install(t.Context(), c, "test-driver-no-sig", target, api.InstallOptions{SkipPackageSignatureCheck: true})
 	require.NoError(t, err)
 	assert.Equal(t, "test-driver-no-sig", m.ID)
 	assert.FileExists(t, m.DriverPath)

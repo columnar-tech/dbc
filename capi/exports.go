@@ -137,11 +137,15 @@ typedef int32_t dbc_target_kind;
 #define DBC_TARGET_DIRECTORY 3
 
 // dbc_install flags (bitwise OR; 0 for none). By default dbc_install verifies
-// the driver's signature with Columnar's key and removes it on failure.
+// the driver's signature as the selected package's registry configures: with
+// its signing key (Columnar's key unless it names another), or not at all for
+// a registry declared unsigned. Verification runs before the driver is
+// installed, so a driver that fails it leaves any existing install in place.
 typedef int32_t dbc_install_flags;
-// Skip signature verification, like the CLI's --no-verify. Only for drivers
-// from a trusted private registry.
-#define DBC_INSTALL_ALLOW_UNSIGNED 1
+// Skip signature verification, like the CLI's
+// --skip-package-signature-check. Only for drivers from a trusted private
+// registry.
+#define DBC_INSTALL_SKIP_PACKAGE_SIGNATURE_CHECK 1
 
 // dbc_install_license flags (bitwise OR; 0 preserves an existing license).
 typedef int32_t dbc_license_flags;
@@ -184,8 +188,8 @@ const (
 	targetUser      = int32(C.DBC_TARGET_USER)
 	targetDirectory = int32(C.DBC_TARGET_DIRECTORY)
 
-	installAllowUnsigned = int32(C.DBC_INSTALL_ALLOW_UNSIGNED)
-	licenseForce         = int32(C.DBC_LICENSE_FORCE)
+	installSkipPackageSignatureCheck = int32(C.DBC_INSTALL_SKIP_PACKAGE_SIGNATURE_CHECK)
+	licenseForce                     = int32(C.DBC_LICENSE_FORCE)
 
 	optBaseURL                = C.DBC_OPTION_BASE_URL
 	optUserAgentSuffix        = C.DBC_OPTION_USER_AGENT_SUFFIX
@@ -335,7 +339,7 @@ func dbc_resolve(client *C.dbc_client, name, platform *C.char, out **C.dbc_list,
 }
 
 // dbc_install installs driver name at the target and verifies its signature
-// unless flags has DBC_INSTALL_ALLOW_UNSIGNED.
+// unless flags has DBC_INSTALL_SKIP_PACKAGE_SIGNATURE_CHECK.
 //
 //export dbc_install
 func dbc_install(client *C.dbc_client, name *C.char, kind C.dbc_target_kind, directory *C.char, flags C.dbc_install_flags, out **C.dbc_list, err_out **C.dbc_error) (status C.dbc_status) {

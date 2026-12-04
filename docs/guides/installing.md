@@ -270,7 +270,7 @@ Installed mysql 0.1.0 to /opt/homebrew/Caskroom/miniforge/base/envs/my-adbc-proj
 
 {{ since_version('v0.4.0') }}
 
-When the registry publishes a SHA-256 hash for a package, dbc checks the downloaded archive against it before installing anything. If the hash does not match, the installation is aborted and any existing installation of the driver is left in place. The `--no-verify` flag skips only signature verification; it does not skip this archive hash check. Packages from registries that don't publish a hash are not checked this way.
+When the registry publishes a SHA-256 hash for a package, dbc checks the downloaded archive against it before installing anything. If the hash does not match, the installation is aborted and any existing installation of the driver is left in place. The `--skip-package-signature-check` flag skips only signature verification; it does not skip this archive hash check. Packages from registries that don't publish a hash are not checked this way.
 
 dbc rejects package archive downloads larger than 512 MiB, whether they come from a registry or an HTTP source.
 
@@ -293,6 +293,8 @@ Installed some_driver 1.0.0 to /Users/user/Library/Application Support/ADBC/Driv
 !!! note
 
     Make note of the name "some_driver" printed above as this will be the name to use when loading the driver with a [Driver Manager](../concepts/driver_manager.md). i.e., `dbapi.connect(driver="some_driver")`.
+
+In v0.4.0, `--no-verify` is renamed to `--skip-package-signature-check`. The old flag still works and prints a deprecation warning.
 
 ## GitHub Actions
 

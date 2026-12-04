@@ -466,7 +466,7 @@ func (suite *SubcommandTestSuite) TestSyncLockedChecksumMismatch() {
 // assertSignedLockedSync locks test-driver-no-sig from a registry with
 // policy and installs it with dbc sync --locked without any index. Once the
 // registry is configured with changed, dbc sync --locked fails before any
-// download, also with --no-verify, and reports a trust problem.
+// download, also with --skip-package-signature-check, and reports a trust problem.
 func (suite *SubcommandTestSuite) assertSignedLockedSync(policy, changed dbc.SigningPolicy, archive string) {
 	listPath := suite.writeDriverList("test-driver-no-sig")
 	suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(signedBase(policy, archive)))
@@ -481,14 +481,14 @@ func (suite *SubcommandTestSuite) assertSignedLockedSync(policy, changed dbc.Sig
 	suite.Equal(lock, suite.readLockBytes())
 
 	suite.Require().NoError(config.UninstallDriver(getConfig(suite.configLevel), suite.getInstalledDriver("test-driver-no-sig")))
-	for _, noVerify := range []bool{false, true} {
+	for _, skipSignature := range []bool{false, true} {
 		var rejected syncCounters
-		cmd := SyncCmd{Path: listPath, Level: suite.configLevel, Locked: true, NoVerify: noVerify}
+		cmd := SyncCmd{Path: listPath, Level: suite.configLevel, Locked: true, SkipPackageSignatureCheck: skipSignature}
 		out := suite.runCmdErr(cmd.GetModelCustom(rejected.counted(signedBase(changed, archive))))
-		suite.Contains(out, "check the registries and signing keys", "noVerify=%t", noVerify)
-		suite.Zero(rejected.downloads, "noVerify=%t", noVerify)
-		suite.Zero(rejected.index, "noVerify=%t", noVerify)
-		suite.Zero(rejected.boundIndex, "noVerify=%t", noVerify)
+		suite.Contains(out, "check the registries and signing keys", "skipSignature=%t", skipSignature)
+		suite.Zero(rejected.downloads, "skipSignature=%t", skipSignature)
+		suite.Zero(rejected.index, "skipSignature=%t", skipSignature)
+		suite.Zero(rejected.boundIndex, "skipSignature=%t", skipSignature)
 		suite.Equal(lock, suite.readLockBytes(), "the lock file must stay untouched")
 		suite.driverIsNotInstalled("test-driver-no-sig")
 	}

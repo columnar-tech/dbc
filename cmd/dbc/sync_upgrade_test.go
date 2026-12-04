@@ -58,7 +58,7 @@ func (suite *SubcommandTestSuite) TestSyncUpgradeInstallsSelectedVersion() {
 		}
 		suite.Run(name, func() {
 			path := suite.writeList("[drivers." + driver + "]\nversion = '=1.0.0'\n[drivers." + other + "]\n")
-			cmd := SyncCmd{Path: path, Level: suite.configLevel, NoVerify: true}
+			cmd := SyncCmd{Path: path, Level: suite.configLevel, SkipPackageSignatureCheck: true}
 			base := testBaseModel()
 			suite.runCmd(cmd.GetModelCustom(base))
 			suite.driverIsInstalledWithVersion(driver, "1.0.0", true)
@@ -149,7 +149,7 @@ func (suite *SubcommandTestSuite) TestSyncUpgradeRejectsSignerChangeBeforeDownlo
 	suite.writeList("[drivers." + driver + "]\nversion = '>=1.1.0'\n")
 
 	var counters syncCounters
-	cmd := SyncCmd{Path: path, Level: suite.configLevel, NoVerify: true, UpgradeDriver: lockDriverNames{driver}, Json: true}
+	cmd := SyncCmd{Path: path, Level: suite.configLevel, SkipPackageSignatureCheck: true, UpgradeDriver: lockDriverNames{driver}, Json: true}
 	out := suite.runCmdErr(cmd.GetModelCustom(counters.counted(testBaseModel())))
 	suite.assertJSONErrorEnvelope(out, "sync_failed",
 		"dbc lock --upgrade-driver "+driver+" --allow-signer-change "+driver,

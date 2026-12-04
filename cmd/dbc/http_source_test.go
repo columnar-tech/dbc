@@ -341,11 +341,11 @@ func (suite *SubcommandTestSuite) TestLockHTTPSourceSigned() {
 		})
 	}
 
-	suite.Run("sync --no-verify skips only the signature", func() {
+	suite.Run("sync --skip-package-signature-check skips only the signature", func() {
 		f := newHTTPFiles(suite.T())
 		f.files[hostArchive] = httpArchive(suite.T(), "1.0.0", generateHTTPTestKey(suite.T(), "other"))
 		listPath := suite.httpList(f, keys, "signing_key = 'acme'\n")
-		out := suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, NoVerify: true, Json: true}.GetModelCustom(httpBase()))
+		out := suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: true, Json: true}.GetModelCustom(httpBase()))
 		suite.Contains(out, `"signature_verified":false`)
 		suite.Equal(lockedSigner{Type: lockSignerOpenPGP, Fingerprint: key.GetFingerprint()}, suite.lockedDriverEntry("httpdrv").Signer)
 		suite.driverIsInstalled("httpdrv", false)

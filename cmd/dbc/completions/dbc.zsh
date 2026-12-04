@@ -83,7 +83,7 @@ function _dbc_install_completions {
     _arguments \
         '(--help)-h[Help]' \
         '(-h)--help[Help]' \
-        '--no-verify[do not verify the driver after installation]' \
+        '--skip-package-signature-check[skip package signature verification]' \
         '--json[Print output as JSON instead of plaintext]' \
         '--json-stream-progress[Stream progress events as JSON lines (implies --json)]' \
         '--pre[Allow implicit installation of pre-release versions]' \
@@ -136,7 +136,7 @@ function _dbc_sync_completions {
         '(--level)-l[installation level]: :(user system)' \
         '(-p)--path[driver list to add to]: :_files -g \*.toml' \
         '(--path)-p[driver list to add to]: :_files -g \*.toml' \
-        '--no-verify[do not verify the driver after installation]' \
+        '--skip-package-signature-check[skip package signature verification]' \
         '--locked[install what the lock file records without updating it]' \
         '--json[Print output as JSON instead of plaintext]' \
         '--json-stream-progress[Stream progress events as JSON lines (implies --json)]'

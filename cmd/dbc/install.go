@@ -71,10 +71,13 @@ type InstallCmd struct {
 	Level              config.ConfigLevel `arg:"-l" help:"Config level to install to (user, system)"`
 	Json               bool               `arg:"--json" help:"Print output as JSON instead of plaintext"`
 	JsonStreamProgress bool               `arg:"--json-stream-progress" help:"Stream progress events as JSON lines (implies --json)"`
-	NoVerify           bool               `arg:"--no-verify" help:"Allow installation of drivers without a signature file"`
 	Pre                bool               `arg:"--pre" help:"Allow implicit installation of pre-release versions"`
 	InsecureNoChecksum bool               `arg:"--insecure-no-checksum" help:"Skip sha256 checksum recording (not recommended)"`
 	Registry           string             `arg:"--registry" placeholder:"NAME|URL" help:"Install the driver only from this registry: the name of a [[registries]] entry in the user config, or the URL of a configured registry"`
+
+	SkipPackageSignatureCheck bool `arg:"--skip-package-signature-check" help:"Skip package signature verification. The archive hash is still checked when the registry publishes one"`
+	// NoVerify is the deprecated former name of --skip-package-signature-check.
+	NoVerify bool `arg:"--no-verify,hidden"`
 }
 
 func (InstallCmd) Description() string {
@@ -93,7 +96,7 @@ func (c InstallCmd) GetModelCustom(baseModel baseModel) tea.Model {
 	}
 	return progressiveInstallModel{
 		Driver:             c.Driver,
-		NoVerify:           c.NoVerify,
+		skipSignature:      c.SkipPackageSignatureCheck || c.NoVerify,
 		jsonOutput:         c.Json || c.JsonStreamProgress,
 		jsonStreamProgress: c.JsonStreamProgress,
 		Pre:                c.Pre,
@@ -114,6 +117,7 @@ func (c InstallCmd) GetModelCustom(baseModel baseModel) tea.Model {
 }
 
 func (c InstallCmd) GetModel() tea.Model {
+	warnNoVerifyDeprecated(os.Stderr, c.NoVerify)
 	return c.GetModelCustom(defaultBaseModel())
 }
 
@@ -192,7 +196,7 @@ type progressiveInstallModel struct {
 
 	Driver             string
 	VersionInput       *semver.Version
-	NoVerify           bool
+	skipSignature      bool
 	jsonOutput         bool
 	jsonStreamProgress bool
 	Pre                bool
@@ -527,9 +531,9 @@ func (m progressiveInstallModel) searchForDriver(index dbc.Index) (tea.Model, te
 }
 
 // skipsVerification reports whether the package signature is not checked:
-// with --no-verify, or for a registry declared unsigned.
+// with --skip-package-signature-check, or for a registry declared unsigned.
 func (m progressiveInstallModel) skipsVerification() bool {
-	return m.NoVerify || m.signer.unsigned
+	return m.skipSignature || m.signer.unsigned
 }
 
 // registrySigner returns how a package from registry is verified, as its
@@ -574,7 +578,7 @@ func (m progressiveInstallModel) startDownloading() (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 
-	if !m.NoVerify {
+	if !m.skipSignature {
 		// A key that cannot be loaded fails before the package is fetched,
 		// and never falls back to another key or to no verification.
 		signer, err := registrySigner(m.signing, m.DriverPackage.Driver.Registry)
