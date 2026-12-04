@@ -294,7 +294,16 @@ Installed some_driver 1.0.0 to /Users/user/Library/Application Support/ADBC/Driv
 
     Make note of the name "some_driver" printed above as this will be the name to use when loading the driver with a [Driver Manager](../concepts/driver_manager.md). i.e., `dbapi.connect(driver="some_driver")`.
 
-In v0.4.0, `--no-verify` is renamed to `--skip-package-signature-check`. The old flag still works and prints a deprecation warning. To treat an archive as unsigned, use the new `--no-signing-key` flag.
+In v0.4.0, local archives follow the [archive URL naming rules](#from-url), including the other spellings of the host platform and both version separators. They also accept a version that is not SemVer, such as `latest`, after `_<platform>_` if it contains neither `_` nor `-`. If no rule matches, the name is the file name without its extension. v0.3.1 took the part before `_<platform>_` with one exact spelling of the platform, so some names change:
+
+| Archive | Host | v0.3.1 name | v0.4.0 name |
+| --- | --- | --- | --- |
+| `some_driver_linux_amd64-1.0.0.tar.gz` | `linux_amd64` | `some_driver_linux_amd64-1.0.0` | `some_driver` |
+| `some_driver_darwin_aarch64_v1.0.0.tar.gz` | `macos_arm64` | `some_driver_darwin_aarch64_v1.0.0` | `some_driver` |
+| `some_driver_linux_amd64_dev-build.tar.gz` | `linux_amd64` | `some_driver` | `some_driver_linux_amd64_dev-build` |
+| `some_driver_linux_amd64_custom_build.tar.gz` | `linux_amd64` | `some_driver` | `some_driver_linux_amd64_custom_build` |
+
+In v0.4.0, `--no-verify` is renamed to `--skip-package-signature-check`. The old flag still works and prints a deprecation warning. To declare an archive unsigned, like a registry with `signing_key = false`, use the new `--no-signing-key` flag. `--skip-package-signature-check` instead skips verification for one install and also works for registry installs, which take their signing key from the registry. For a local or URL archive the two currently have the same effect: dbc does not check the signature and does not record the driver as verified.
 
 {{ since_version('v0.4.0') }}
 
