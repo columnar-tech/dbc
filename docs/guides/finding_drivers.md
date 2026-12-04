@@ -54,7 +54,7 @@ teradata   [private] An ADBC driver for Teradata developed by Columnar
 ## Finding a Specific Driver
 
 You can filter the list of drivers by a pattern.
-The pattern is treated as a regular expression using Go's [regexp/syntax](https://pkg.go.dev/regexp/syntax) syntax and is tested against both the name and the description of the driver.
+The pattern is treated as a regular expression using Go's [regexp/syntax](https://pkg.go.dev/regexp/syntax) syntax and is tested against the name, title, and description of the driver.
 
 For example, you can find drivers with 'sql' in their name by running,
 

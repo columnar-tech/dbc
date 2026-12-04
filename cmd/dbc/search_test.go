@@ -32,12 +32,12 @@ func (suite *SubcommandTestSuite) TestSearchCmd() {
 	m := SearchCmd{}.GetModelCustom(
 		testBaseModel())
 	suite.validateOutput("\r ",
-		"test-driver-1                This is a test driver                                                                             \n"+
-			"test-driver-2                This is another test driver                                                                       \n"+
-			"test-driver-manifest-only    This is manifest-only driver                                                                      \n"+
-			"test-driver-no-sig           Driver manifest missing Files.signature entry                                                     \n"+
-			"test-driver-invalid-manifest This is test driver with an invalid manifest. See https://github.com/columnar-tech/dbc/issues/37. \n"+
-			"test-driver-docs-url         This is manifest-only with its docs_url key set                                                   ", suite.runCmd(m))
+		"test-driver-1                Test Driver 1                 \n"+
+			"test-driver-2                Test Driver 2                 \n"+
+			"test-driver-manifest-only    Test Driver Manifest Only     \n"+
+			"test-driver-no-sig           Test Driver No Signature      \n"+
+			"test-driver-invalid-manifest Test Driver Invalid Manifest  \n"+
+			"test-driver-docs-url         Test Driver With Docs URL Set ", suite.runCmd(m))
 }
 
 func (suite *SubcommandTestSuite) TestSearchCmdWithInstalled() {
@@ -48,12 +48,12 @@ func (suite *SubcommandTestSuite) TestSearchCmdWithInstalled() {
 	m = SearchCmd{}.GetModelCustom(
 		testBaseModel())
 	suite.validateOutput("\r ",
-		"test-driver-1                This is a test driver                                                                              [installed: env=>1.1.0]\n"+
-			"test-driver-2                This is another test driver                                                                                               \n"+
-			"test-driver-manifest-only    This is manifest-only driver                                                                                              \n"+
-			"test-driver-no-sig           Driver manifest missing Files.signature entry                                                                             \n"+
-			"test-driver-invalid-manifest This is test driver with an invalid manifest. See https://github.com/columnar-tech/dbc/issues/37.                         \n"+
-			"test-driver-docs-url         This is manifest-only with its docs_url key set                                                                           ", suite.runCmd(m))
+		"test-driver-1                Test Driver 1                  [installed: env=>1.1.0]\n"+
+			"test-driver-2                Test Driver 2                                         \n"+
+			"test-driver-manifest-only    Test Driver Manifest Only                             \n"+
+			"test-driver-no-sig           Test Driver No Signature                              \n"+
+			"test-driver-invalid-manifest Test Driver Invalid Manifest                          \n"+
+			"test-driver-docs-url         Test Driver With Docs URL Set                         ", suite.runCmd(m))
 }
 
 func (suite *SubcommandTestSuite) TestSearchCmdVerbose() {
@@ -153,13 +153,13 @@ func (suite *SubcommandTestSuite) TestSearchCmdWithPre() {
 	m := SearchCmd{Pre: true}.GetModelCustom(
 		testBaseModel())
 	suite.validateOutput("\r ",
-		"test-driver-1                This is a test driver                                                                             \n"+
-			"test-driver-2                This is another test driver                                                                       \n"+
-			"test-driver-only-pre         This driver only has prerelease versions                                                          \n"+
-			"test-driver-manifest-only    This is manifest-only driver                                                                      \n"+
-			"test-driver-no-sig           Driver manifest missing Files.signature entry                                                     \n"+
-			"test-driver-invalid-manifest This is test driver with an invalid manifest. See https://github.com/columnar-tech/dbc/issues/37. \n"+
-			"test-driver-docs-url         This is manifest-only with its docs_url key set                                                   ", suite.runCmd(m))
+		"test-driver-1                Test Driver 1                 \n"+
+			"test-driver-2                Test Driver 2                 \n"+
+			"test-driver-only-pre         Test Driver Only Prerelease   \n"+
+			"test-driver-manifest-only    Test Driver Manifest Only     \n"+
+			"test-driver-no-sig           Test Driver No Signature      \n"+
+			"test-driver-invalid-manifest Test Driver Invalid Manifest  \n"+
+			"test-driver-docs-url         Test Driver With Docs URL Set ", suite.runCmd(m))
 }
 
 func (suite *SubcommandTestSuite) TestSearchCmdVerboseWithPre() {
@@ -196,13 +196,13 @@ func (suite *SubcommandTestSuite) TestSearchCmdWithInstalledPre() {
 	m = SearchCmd{}.GetModelCustom(
 		testBaseModel())
 	suite.validateOutput("\r ",
-		"test-driver-1                This is a test driver                                                                                                             \n"+
-			"test-driver-2                This is another test driver                                                                                                       \n"+
-			"test-driver-only-pre         This driver only has prerelease versions                                                           [installed: env=>0.9.0-alpha.1]\n"+
-			"test-driver-manifest-only    This is manifest-only driver                                                                                                      \n"+
-			"test-driver-no-sig           Driver manifest missing Files.signature entry                                                                                     \n"+
-			"test-driver-invalid-manifest This is test driver with an invalid manifest. See https://github.com/columnar-tech/dbc/issues/37.                                 \n"+
-			"test-driver-docs-url         This is manifest-only with its docs_url key set                                                                                   ", suite.runCmd(m))
+		"test-driver-1                Test Driver 1                                                 \n"+
+			"test-driver-2                Test Driver 2                                                 \n"+
+			"test-driver-only-pre         Test Driver Only Prerelease    [installed: env=>0.9.0-alpha.1]\n"+
+			"test-driver-manifest-only    Test Driver Manifest Only                                     \n"+
+			"test-driver-no-sig           Test Driver No Signature                                      \n"+
+			"test-driver-invalid-manifest Test Driver Invalid Manifest                                  \n"+
+			"test-driver-docs-url         Test Driver With Docs URL Set                                 ", suite.runCmd(m))
 }
 
 func (suite *SubcommandTestSuite) TestSearchCmdVerboseWithInstalledPre() {
@@ -394,6 +394,28 @@ func (suite *SubcommandTestSuite) TestSearchCmdRegistryNameTruncation() {
 	suite.NotContains(out, "[my-very-long-registry-name]")
 }
 
+func (suite *SubcommandTestSuite) TestSearchCmdListsDescriptionWithoutTitle() {
+	registryWithoutTitle := func() ([]dbc.Driver, error) {
+		drivers, err := getTestDriverRegistry()
+		if err != nil {
+			return nil, err
+		}
+		for i := range drivers {
+			if drivers[i].Path == "test-driver-2" {
+				drivers[i].Title = ""
+			}
+		}
+		return drivers, nil
+	}
+
+	m := SearchCmd{}.GetModelCustom(
+		baseModel{getDriverRegistry: testIndexFetcher(registryWithoutTitle), downloadPkg: downloadTestPkg})
+	out := suite.runCmd(m)
+
+	suite.Regexp(`(?m)^test-driver-1 +Test Driver 1 *$`, out)
+	suite.Regexp(`(?m)^test-driver-2 +This is another test driver *$`, out)
+}
+
 func (suite *SubcommandTestSuite) TestSearch_JSON() {
 	m := SearchCmd{Json: true}.GetModelCustom(
 		baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
@@ -411,6 +433,8 @@ func (suite *SubcommandTestSuite) TestSearch_JSON() {
 	suite.Require().NoError(json.Unmarshal(env.Payload, &result))
 	suite.NotEmpty(result.Drivers)
 	suite.Equal("test-driver-1", result.Drivers[0].Driver)
+	suite.Equal("Test Driver 1", result.Drivers[0].Title)
+	suite.Equal("This is a test driver", result.Drivers[0].Description)
 }
 
 func (suite *SubcommandTestSuite) TestSearch_JSON_Verbose() {
@@ -431,6 +455,7 @@ func (suite *SubcommandTestSuite) TestSearch_JSON_Verbose() {
 	suite.NotEmpty(result.Drivers)
 	suite.Equal("test-driver-1", result.Drivers[0].Driver)
 	suite.NotEmpty(result.Drivers[0].License)
+	suite.Equal("Test Driver 1", result.Drivers[0].Title)
 }
 
 func (suite *SubcommandTestSuite) TestSearch_JSON_CompleteRegistryFailure() {

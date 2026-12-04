@@ -173,10 +173,10 @@ func viewDrivers(d []dbc.Driver, verbose bool, allowPre bool) string {
 		if !verbose {
 			if hasRegistryTags {
 				t.Row(nameStyle.Render(driver.Path), regTag,
-					descStyle.Render(driver.Desc), suffix)
+					descStyle.Render(searchTitle(driver)), suffix)
 			} else {
 				t.Row(nameStyle.Render(driver.Path),
-					descStyle.Render(driver.Desc), suffix)
+					descStyle.Render(searchTitle(driver)), suffix)
 			}
 			continue
 		}
@@ -223,6 +223,15 @@ func viewDrivers(d []dbc.Driver, verbose bool, allowPre bool) string {
 	return l.String()
 }
 
+// searchTitle is the short name that dbc search lists a driver with: the name
+// that its index gives it, or the description for an entry without a name.
+func searchTitle(d dbc.Driver) string {
+	if d.Title != "" {
+		return d.Title
+	}
+	return d.Desc
+}
+
 func viewDriversJSON(d []dbc.Driver, verbose bool, allowPre bool, registryErrors error) string {
 	current := config.Get()
 
@@ -236,6 +245,7 @@ func viewDriversJSON(d []dbc.Driver, verbose bool, allowPre bool, registryErrors
 
 			driverList = append(driverList, jsonschema.SearchDriverBasic{
 				Driver:      driver.Path,
+				Title:       driver.Title,
 				Description: driver.Desc,
 				Installed:   installed,
 				Registry:    driver.Registry.Name,
@@ -283,6 +293,7 @@ func viewDriversJSON(d []dbc.Driver, verbose bool, allowPre bool, registryErrors
 
 		driverList = append(driverList, jsonschema.SearchDriverVerbose{
 			Driver:            driver.Path,
+			Title:             driver.Title,
 			Description:       driver.Desc,
 			License:           driver.License,
 			Registry:          driver.Registry.Name,
