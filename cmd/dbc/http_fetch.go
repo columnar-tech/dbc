@@ -55,7 +55,7 @@ func downloadHTTPPkgLimited(ctx context.Context, p dbc.PkgInfo, limit int64) (*o
 	}
 	dir, err := os.MkdirTemp("", "adbc-drivers-*")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create temp dir: %w", err)
 	}
 	// A fixed name: the URL path need not be a usable file name.
 	f, err := os.Create(filepath.Join(dir, "archive.tar.gz"))

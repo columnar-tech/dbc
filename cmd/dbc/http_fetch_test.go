@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -107,4 +108,19 @@ func TestDownloadHTTPPkgLimit(t *testing.T) {
 			assert.Equal(t, strings.Repeat("x", 8), string(data), "the file is rewound")
 		})
 	}
+
+	t.Run("temp_dir", func(t *testing.T) {
+		// A regular file as the temporary directory.
+		notDir := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(notDir, nil, 0o600))
+		for _, v := range []string{"TMPDIR", "TMP", "TEMP"} {
+			t.Setenv(v, notDir)
+		}
+		u, err := url.Parse(srv.URL + "/8.tar.gz")
+		require.NoError(t, err)
+		f, err := downloadHTTPPkgLimited(context.Background(), dbc.PkgInfo{Driver: dbc.Driver{Title: "drv"}, Path: u}, 8)
+		require.Error(t, err)
+		assert.Nil(t, f)
+		assert.True(t, strings.HasPrefix(err.Error(), "failed to create temp dir: "), err.Error())
+	})
 }
