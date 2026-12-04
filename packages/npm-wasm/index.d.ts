@@ -170,8 +170,11 @@ export interface Dbc {
   /**
    * Node-only (requires a filesystem).
    *
-   * The selected registry's signing policy controls signature verification.
-   * The call rejects if verification fails.
+   * `install` verifies the driver's signature as the selected package's
+   * registry configures: with its signing key (Columnar's key unless it
+   * names another), or not at all for a registry declared unsigned.
+   * Verification runs before the driver is installed, so a driver that fails
+   * it leaves any existing install in place and the call rejects.
    * `skipPackageSignatureCheck` skips verification (like the CLI's
    * `--skip-package-signature-check`); use it only for drivers from a trusted
    * private registry.

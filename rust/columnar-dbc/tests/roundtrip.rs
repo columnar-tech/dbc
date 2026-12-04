@@ -234,6 +234,11 @@ fn explicit_registry_signing_key() {
         .registries(vec![Registry::new(common::serve()).signing_key(SigningKey::Unsigned)])
         .credential_store(CredentialStore::None);
     assert!(Client::with_config(&unsigned).is_ok());
+    let key = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../columnar.pubkey")).unwrap();
+    let openpgp = ClientConfig::default()
+        .registries(vec![Registry::new(common::serve()).signing_key(SigningKey::OpenPgp(key))])
+        .credential_store(CredentialStore::None);
+    assert!(Client::with_config(&openpgp).is_ok());
     let invalid = ClientConfig::default()
         .registries(vec![Registry::new(common::serve()).signing_key(SigningKey::OpenPgp("not a key".into()))])
         .credential_store(CredentialStore::None);
