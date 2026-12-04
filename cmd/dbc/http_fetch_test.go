@@ -40,6 +40,12 @@ func TestDownloadHTTPPkgLimit(t *testing.T) {
 			_, _ = io.WriteString(w, strings.Repeat("x", 8))
 			return
 		}
+		if r.URL.Path == "/truncated.tar.gz" {
+			// Declares more than it sends, within the limit.
+			w.Header().Set("Content-Length", "5")
+			_, _ = io.WriteString(w, "x")
+			return
+		}
 		p, chunked := strings.CutPrefix(r.URL.Path, "/chunked")
 		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(p, "/"), ".tar.gz"))
 		if err != nil {
@@ -59,12 +65,15 @@ func TestDownloadHTTPPkgLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name, path string
 		tooBig     bool
+		// err is the error of a download that fails for another reason.
+		err string
 	}{
 		{name: "at_limit", path: "/8.tar.gz"},
 		{name: "at_limit_chunked", path: "/chunked/8.tar.gz"},
 		{name: "declared_over_limit", path: "/9.tar.gz", tooBig: true},
 		{name: "declared_over_limit_before_reading", path: "/short/9.tar.gz", tooBig: true},
 		{name: "chunked_over_limit", path: "/chunked/9.tar.gz", tooBig: true},
+		{name: "truncated", path: "/truncated.tar.gz", err: "failed to save package archive: unexpected EOF"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := t.TempDir()
@@ -77,6 +86,14 @@ func TestDownloadHTTPPkgLimit(t *testing.T) {
 			if tc.tooBig {
 				require.ErrorIs(t, err, download.ErrArchiveTooLarge)
 				assert.EqualError(t, err, "package archive exceeds the download limit of 8 bytes", "the caller names the driver")
+				assert.Nil(t, f)
+				entries, err := os.ReadDir(tmp)
+				require.NoError(t, err)
+				assert.Empty(t, entries, "a failed download leaves no temporary files")
+				return
+			}
+			if tc.err != "" {
+				assert.EqualError(t, err, tc.err)
 				assert.Nil(t, f)
 				entries, err := os.ReadDir(tmp)
 				require.NoError(t, err)

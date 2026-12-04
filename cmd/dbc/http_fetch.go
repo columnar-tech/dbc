@@ -73,7 +73,7 @@ func downloadHTTPPkgLimited(ctx context.Context, p dbc.PkgInfo, limit int64) (*o
 		if errors.Is(err, download.ErrArchiveTooLarge) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("failed to write driver file: %w", err)
+		return nil, fmt.Errorf("failed to save package archive: %w", err)
 	}
 	return f, nil
 }
