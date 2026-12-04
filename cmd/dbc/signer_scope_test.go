@@ -343,6 +343,51 @@ func TestPlanResolvesAgainWithinTheLockedSigner(t *testing.T) {
 		assert.Zero(t, f.indexCalls)
 	})
 
+	t.Run("an unsigned registry that is now signed follows the advice", func(t *testing.T) {
+		unsigned := dbc.Registry{BaseURL: aURL, Signing: dbc.Unsigned()}
+		lockF := newScopeFixture(t, unsigned)
+		lockF.indexes[aURL.String()] = alphaEntries("1.0.0")
+		planned, _, err := lockF.planner.plan(alpha, parsedLockFile{})
+		require.NoError(t, err)
+		lock := v2Lock(planned[0].Entry)
+
+		// The locked version is still wanted, so the advice upgrades it; the
+		// same registry needs no declared source.
+		f := newScopeFixture(t, a)
+		f.indexes[aURL.String()] = alphaEntries("1.0.0", "1.1.0")
+		f.planner.update = lockUpdate{drivers: lockDriverNames{"alpha"}}
+		_, _, err = f.planner.plan(alpha, lock)
+		require.ErrorContains(t, err, "registry "+aURL.String()+" of the lock file is now configured with openpgp "+acme.Fingerprint())
+		assert.Contains(t, err.Error(), "run `dbc lock --upgrade-driver alpha --allow-signer-change alpha`; to move it to another unsigned registry")
+
+		f = newScopeFixture(t, a)
+		f.indexes[aURL.String()] = alphaEntries("1.0.0", "1.1.0")
+		f.planner.update = lockUpdate{drivers: lockDriverNames{"alpha"}, allowSigners: lockDriverNames{"alpha"}}
+		planned, _, err = f.planner.plan(alpha, lock)
+		require.NoError(t, err)
+		assert.Equal(t, acme.Fingerprint(), planned[0].Entry.Signer.Fingerprint)
+		assert.NotNil(t, planned[0].signerChange)
+	})
+
+	t.Run("an unsigned driver moves to another unsigned registry by its source", func(t *testing.T) {
+		unsigned := dbc.Registry{BaseURL: aURL, Signing: dbc.Unsigned()}
+		other := dbc.Registry{BaseURL: cURL, Signing: dbc.Unsigned()}
+		lockF := newScopeFixture(t, unsigned)
+		lockF.indexes[aURL.String()] = alphaEntries("1.0.0")
+		planned, _, err := lockF.planner.plan(alpha, parsedLockFile{})
+		require.NoError(t, err)
+
+		f := newScopeFixture(t, unsigned, other)
+		f.indexes[cURL.String()] = alphaEntries("1.0.0")
+		f.planner.allowSourceChange = true
+		f.planner.update = lockUpdate{allowSigners: lockDriverNames{"alpha"}}
+		source := cURL.String()
+		planned, _, err = f.planner.plan(listOf(map[string]driverSpec{"alpha": {Source: &driverSource{Type: sourceTypeRegistry, URL: &source}}}), v2Lock(planned[0].Entry))
+		require.NoError(t, err)
+		assert.Equal(t, cURL.String(), planned[0].Entry.Source.URL)
+		assert.NotNil(t, planned[0].signerChange)
+	})
+
 	t.Run("an unsigned signer needs no key", func(t *testing.T) {
 		unsigned := dbc.Registry{BaseURL: aURL, Signing: dbc.Unsigned()}
 		broken := dbc.Registry{BaseURL: cURL, Signing: unloadableKey(t)}

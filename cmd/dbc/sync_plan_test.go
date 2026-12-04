@@ -1143,7 +1143,8 @@ func TestPlanKeepsTheUnsignedRegistryOfALockEntry(t *testing.T) {
 	_, _, err := f.planner.plan(upgrade(nil), v2Lock(unsignedEntry))
 	require.ErrorIs(t, err, dbc.ErrPackageMiss)
 	assert.Contains(t, err.Error(), "only the registries with the signer of the lock file (the unsigned registry "+planRegistryURL.String()+") were searched")
-	assert.Contains(t, err.Error(), "set the driver's source to that registry and run `dbc lock --allow-signer-change alpha`")
+	// The constraint already resolves the driver again, so no upgrade option.
+	assert.Contains(t, err.Error(), "run `dbc lock --allow-signer-change alpha`; to move it to another unsigned registry, first set the driver's source to that registry")
 	assert.Equal(t, []*url.URL{planRegistryURL}, f.boundIndexed)
 
 	// Approving the change searches every registry, but moving between

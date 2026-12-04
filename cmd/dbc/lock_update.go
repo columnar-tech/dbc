@@ -142,9 +142,9 @@ func signerChangeCommand(name string, upgrade bool) string {
 func withSignerChangeAdvice(err error, name string, within recordedSigner, upgrade bool) error {
 	advice := "if the driver now comes from another signer, run `" + signerChangeCommand(name, upgrade) + "`"
 	if within.signer.Type == lockSignerNone {
-		// Moving to another unsigned registry needs it declared as the source.
-		advice = "if the driver now comes from another registry, set the driver's source to that registry and run `" +
-			signerChangeCommand(name, false) + "`"
+		// Moving to another unsigned registry needs it declared as the source;
+		// the same registry, now signed, does not.
+		advice += "; to move it to another unsigned registry, first set the driver's source to that registry"
 	}
 	if _, ok := errors.AsType[*noSignerRegistryError](err); ok {
 		return fmt.Errorf("driver %s: %w; the lock file was not changed; %s", name, err, advice)
