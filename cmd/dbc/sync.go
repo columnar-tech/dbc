@@ -259,6 +259,10 @@ func (l *lockWriteState) finish() bool {
 
 // ExitWarning tells the user when the lock file is ahead of the installed
 // drivers because sync saved it but did not finish installing.
+//
+// Call it only after the program has stopped: it waits for a lock file write
+// in progress and then blocks any later write, so a sync still running would
+// fail with context.Canceled.
 func (s syncModel) ExitWarning() string {
 	if s.lockWrite == nil || !s.lockWrite.finish() || s.done {
 		return ""
