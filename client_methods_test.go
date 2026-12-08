@@ -357,9 +357,9 @@ func TestClientDownload(t *testing.T) {
 // registry URL from the cause and the response body. The uid that the
 // request adds is left out too.
 func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
-	var uid atomic.Value
+	var query atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		uid.Store(r.URL.Query().Get("uid"))
+		query.Store(r.URL.Query())
 		switch r.URL.Path {
 		case "/r/reset.tar.gz":
 			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
@@ -378,7 +378,7 @@ func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 
 	for _, tc := range []struct{ name, file, cause string }{
 		{"request", "reset.tar.gz", "EOF"},
-		{"status", "broken.tar.gz", "500 Internal Server Error: failed: /r/broken.tar.gz?mid=&token=REDACTED&uid=REDACTED token REDACTED"},
+		{"status", "broken.tar.gz", "500 Internal Server Error: failed: /r/broken.tar.gz?"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pkg := dbc.PkgInfo{
@@ -390,10 +390,13 @@ func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 			msg := err.Error()
 			assert.Contains(t, msg, "failed to download "+srv.Listener.Addr().String()+"/r/"+tc.file+": ")
 			assert.Contains(t, msg, tc.cause)
-			got, _ := uid.Load().(string)
-			require.NotEmpty(t, got)
-			for _, secret := range []string{"REGSECRETTOKEN", got} {
-				assert.NotContains(t, msg, secret)
+			q, ok := query.Load().(url.Values)
+			require.True(t, ok, "the package was not requested")
+			require.NotEmpty(t, q.Get("uid"))
+			for _, secret := range []string{"REGSECRETTOKEN", q.Get("mid"), q.Get("uid")} {
+				if secret != "" { // mid is empty without a machine ID
+					assert.NotContains(t, msg, secret)
+				}
 			}
 		})
 	}
