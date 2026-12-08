@@ -91,10 +91,13 @@ _dbc_install_completions() {
             COMPREPLY=($(compgen -W "user system" -- "$cur"))
             return 0
             ;;
+        --signing-key)
+            return 0
+            ;;
     esac
 
     if [[ "$cur" == -* ]]; then
-        COMPREPLY=($(compgen -W "--json --json-stream-progress --skip-package-signature-check --level -l --pre" -- "$cur"))
+        COMPREPLY=($(compgen -W "--json --json-stream-progress --skip-package-signature-check --signing-key --no-signing-key --level -l --pre" -- "$cur"))
         return 0
     fi
 

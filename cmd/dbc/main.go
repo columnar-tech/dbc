@@ -298,16 +298,20 @@ func getConfig(c config.ConfigLevel) config.Config {
 
 type baseModel struct {
 	getDriverRegistry func() (dbc.Index, error)
-	downloadPkg       func(p dbc.PkgInfo) (*os.File, error)
+	// downloadPkg downloads a registry archive into a temporary directory of
+	// its own and returns the file. The caller removes the whole directory.
+	downloadPkg func(p dbc.PkgInfo) (*os.File, error)
 	// getRegistries lists the configured registries without fetching an index.
 	getRegistries func() ([]dbc.Registry, error)
 	// getRegistryIndex fetches the index of a single registry.
 	getRegistryIndex func(dbc.Registry) (dbc.Index, error)
-	// downloadHTTP downloads the archive of a driver with an HTTP source and
-	// fetchHTTP reads a small file of one, such as a checksum file, both
-	// without registry credentials.
+	// downloadHTTP downloads an archive without registry credentials into a
+	// temporary directory of its own and returns the file. The caller removes
+	// the whole directory.
 	downloadHTTP func(context.Context, dbc.PkgInfo) (*os.File, error)
-	fetchHTTP    func(context.Context, *url.URL) ([]byte, error)
+	// fetchHTTP reads a small file, such as a checksum file, without registry
+	// credentials.
+	fetchHTTP func(context.Context, *url.URL) ([]byte, error)
 	// projectSigningPolicy looks up a [signing_keys] definition of the
 	// project's dbc.toml.
 	projectSigningPolicy func(string) (dbc.SigningPolicy, error)

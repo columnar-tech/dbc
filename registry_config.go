@@ -74,6 +74,33 @@ type GlobalConfig struct {
 	Path string `toml:"-"`
 }
 
+// SigningPolicy returns the policy of the [signing_keys] definition name of
+// the global config, for a source that the user names on the command line,
+// such as the archive of dbc install --signing-key. A key file is read only
+// when the key is resolved. "columnar" is reserved for the built-in key,
+// which is the default anyway. A nil config defines no keys.
+func (c *GlobalConfig) SigningPolicy(name string) (SigningPolicy, error) {
+	switch {
+	case name == "":
+		return SigningPolicy{}, errors.New("signing key name must not be empty")
+	case name == reservedSigningKeyName:
+		return SigningPolicy{}, fmt.Errorf("signing key %q is the built-in Columnar key, which is used by default", name)
+	}
+	var def SigningKeyDefinition
+	var ok bool
+	if c != nil {
+		def, ok = c.SigningKeys[name]
+	}
+	if !ok {
+		return SigningPolicy{}, fmt.Errorf("signing key %q is not defined in [signing_keys] of the user config", name)
+	}
+	policy, err := signingPolicyFromDefinition(name, def, c.Path, false)
+	if err != nil {
+		return SigningPolicy{}, fmt.Errorf("signing key %q: %w", name, err)
+	}
+	return policy, nil
+}
+
 // ProjectConfig is the registry configuration of a project's dbc.toml.
 type ProjectConfig struct {
 	Registries []RegistryEntry

@@ -241,14 +241,14 @@ const (
 	maxChecksumLine = 4096
 )
 
+// checksumFormatHint tells which format of checksum file dbc reads.
+const checksumFormatHint = `dbc reads the output of GNU sha256sum ("<hash>  <file name>"), not the BSD tag format`
+
 // checksumFor returns the SHA-256 that a checksum file gives for the archive
 // at archive. The file is either a single hash, when it serves only this
 // archive, or lines of a hash and a file name as sha256sum writes them
 // ("<hash>  <name>" or "<hash> *<name>"), matched against the last segment
 // of the archive URL.
-// checksumFormatHint tells which format of checksum file dbc reads.
-const checksumFormatHint = `dbc reads the output of GNU sha256sum ("<hash>  <file name>"), not the BSD tag format`
-
 func checksumFor(body []byte, archive *url.URL, single bool) (string, error) {
 	if len(body) > maxChecksumFile {
 		return "", fmt.Errorf("the checksum file is larger than %d bytes", maxChecksumFile)
