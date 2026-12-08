@@ -283,8 +283,8 @@ type PkgInfo struct {
 }
 
 // DownloadPackage saves the package archive to a file in a private temporary
-// directory. An archive larger than 512 MiB is refused. A failed request or
-// transfer returns an error that starts with "failed to download driver".
+// directory. An archive larger than 512 MiB is refused. Every error starts
+// with "failed to download driver".
 //
 // Deprecated: Use Client.Download instead.
 func (p PkgInfo) DownloadPackage(prog ProgressFunc) (*os.File, error) {
@@ -294,23 +294,34 @@ func (p PkgInfo) DownloadPackage(prog ProgressFunc) (*os.File, error) {
 // downloadPackage is DownloadPackage with the archive size limit as an
 // argument, so tests can use a small one.
 func (p PkgInfo) downloadPackage(prog ProgressFunc, limit int64) (*os.File, error) {
+	f, err := saveArchive(p, makereq, limit, prog)
+	if err != nil {
+		return nil, fmt.Errorf("failed to download driver: %w", err)
+	}
+	return f, nil
+}
+
+// saveArchive requests the archive of p with get and saves it to a file in a
+// private temporary directory, which the caller removes. It fails without
+// keeping a file when the archive is larger than limit bytes. Its errors do
+// not say that the download failed: the exported caller adds that once.
+func saveArchive(p PkgInfo, get func(string) (*http.Response, error), limit int64, prog ProgressFunc) (*os.File, error) {
 	if p.Path == nil {
 		return nil, fmt.Errorf("cannot download package for %s: no url set", p.Driver.Title)
 	}
 
-	location := p.Path.String()
-	rsp, err := makereq(location)
+	rsp, err := get(p.Path.String())
 	if err != nil {
-		return nil, fmt.Errorf("failed to download driver: %w", err)
-	}
-
-	if rsp.StatusCode != http.StatusOK {
-		rsp.Body.Close()
-		return nil, fmt.Errorf("failed to download driver %s: %s", location, rsp.Status)
+		return nil, err
 	}
 	defer rsp.Body.Close()
+
+	if rsp.StatusCode != http.StatusOK {
+		// Leave out the query, which may hold a registry token.
+		return nil, fmt.Errorf("%s%s: %s", p.Path.Host, p.Path.EscapedPath(), rsp.Status)
+	}
 	if err := download.CheckLength(rsp.ContentLength, limit); err != nil {
-		return nil, fmt.Errorf("failed to download driver: %w", err)
+		return nil, err
 	}
 
 	// Name the file after the escaped URL path only: a query (for example a
@@ -322,23 +333,20 @@ func (p PkgInfo) downloadPackage(prog ProgressFunc, limit int64) (*os.File, erro
 		return nil, fmt.Errorf("failed to create temp dir: %w", err)
 	}
 
-	output, err := os.Create(path.Join(tmpdir, fname))
+	output, err := os.Create(filepath.Join(tmpdir, fname))
 	if err != nil {
 		os.RemoveAll(tmpdir)
 		return nil, fmt.Errorf("failed to create temp file to download to: %w", err)
 	}
 
-	pw := &progressWriter{
-		w:     output,
-		total: rsp.ContentLength,
-		fn:    prog,
-	}
-
-	_, err = download.CopyLimited(pw, rsp.Body, limit)
-	if err != nil {
+	pw := &progressWriter{w: output, total: rsp.ContentLength, fn: prog}
+	if _, err := download.CopyLimited(pw, rsp.Body, limit); err != nil {
 		output.Close()
 		os.RemoveAll(tmpdir)
-		return nil, fmt.Errorf("failed to download driver: %w", err)
+		if errors.Is(err, download.ErrArchiveTooLarge) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("failed to copy package archive: %w", err)
 	}
 	return output, nil
 }

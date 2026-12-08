@@ -281,6 +281,7 @@ url = "not a registry URL"
 
 			_, err = downloadPkg(dbc.PkgInfo{Path: parseTestURL(t, server.URL+"/x.tar.gz")})
 			require.ErrorIs(t, err, startupRegistryConfigErr)
+			assert.True(t, strings.HasPrefix(err.Error(), "failed to download driver: "), err.Error())
 			assert.Zero(t, hits.Load(), "registry configuration failures stop requests before HTTP")
 		})
 	}

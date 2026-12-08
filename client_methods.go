@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -241,60 +240,10 @@ func (c *Client) Search(ctx context.Context, pattern string) ([]Driver, error) {
 }
 
 // downloadPackage saves the archive of pkg to a file in a private temporary
-// directory. It fails without keeping a file when the archive is larger than
-// limit bytes.
+// directory, as saveArchive does, with the client's credentials.
 func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo, limit int64) (*os.File, error) {
-	if pkg.Path == nil {
-		return nil, fmt.Errorf("cannot download package for %s: no url set", pkg.Driver.Title)
-	}
-
-	location := pkg.Path.String()
-	rsp, err := c.makeRequest(ctx, location)
-	if err != nil {
-		return nil, fmt.Errorf("failed to download driver: %w", err)
-	}
-
-	if rsp.StatusCode != http.StatusOK {
-		rsp.Body.Close()
-		return nil, fmt.Errorf("failed to download driver %s: %s", location, rsp.Status)
-	}
-	defer rsp.Body.Close()
-	// The caller names the driver, so a too large archive is reported as is.
-	if err := download.CheckLength(rsp.ContentLength, limit); err != nil {
-		return nil, err
-	}
-
-	// Name the file after the escaped URL path only: a query (for example a
-	// registry token) must not end up in the file name, and decoding could
-	// turn %5C into a Windows path separator.
-	fname := path.Base(pkg.Path.EscapedPath())
-	tmpdir, err := os.MkdirTemp(os.TempDir(), "adbc-drivers-*")
-	if err != nil {
-		return nil, fmt.Errorf("failed to create temp dir: %w", err)
-	}
-
-	var output *os.File
-	defer func() {
-		if output == nil {
-			os.RemoveAll(tmpdir)
-		}
-	}()
-
-	output, err = os.Create(path.Join(tmpdir, fname))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create temp file to download to: %w", err)
-	}
-
-	if _, err = download.CopyLimited(output, rsp.Body, limit); err != nil {
-		output.Close()
-		output = nil
-		if errors.Is(err, download.ErrArchiveTooLarge) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("failed to write driver file: %w", err)
-	}
-
-	return output, nil
+	get := func(u string) (*http.Response, error) { return c.makeRequest(ctx, u) }
+	return saveArchive(pkg, get, limit, nil)
 }
 
 // Download fetches the tarball for pkg and returns its contents as an

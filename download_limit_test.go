@@ -126,7 +126,6 @@ func TestDownloadPackageLimit(t *testing.T) {
 						return
 					}
 					require.NoError(t, err)
-					defer os.RemoveAll(tmp)
 					defer f.Close()
 					_, err = f.Seek(0, io.SeekStart)
 					require.NoError(t, err)
