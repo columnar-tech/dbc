@@ -15,8 +15,6 @@
 package config
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,7 +23,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/columnar-tech/dbc/internal/resolution"
 )
@@ -206,13 +203,11 @@ func validateInstallationRegistryURL(s string) error {
 }
 
 // Equal reports whether r and other ask for the same thing. Version
-// constraints compare in their parsed form, so spacing differences do not
-// count.
+// constraints compare as the strings their parsed forms print, so spacing
+// does not count; constraints that are equivalent but written differently,
+// such as ">=1, <2" and "<2, >=1", are not equal.
 func (r InstallationRequest) Equal(other InstallationRequest) bool {
-	return sameInstallationRequest(r, other)
-}
-
-func sameInstallationRequest(a, b InstallationRequest) bool {
+	a, b := r, other
 	if a.ManagedBy != b.ManagedBy || a.AllowPrerelease != b.AllowPrerelease ||
 		(a.Source == nil) != (b.Source == nil) || (a.Signer == nil) != (b.Signer == nil) {
 		return false
@@ -250,11 +245,13 @@ func encodeInstallationRequest(r InstallationRequest) (rawInstallationRequest, e
 	return rawInstallationRequest(data), nil
 }
 
-// decodeInstallationRequest parses the request of a receipt. dbc writes it
-// with encoding/json, so anything else, such as an explicit null, an unknown
-// field, a value that encoding/json leaves out, or another spelling of the
-// same value, is invalid.
+// decodeInstallationRequest parses the request of a receipt. Besides fields
+// it does not know and invalid combinations, it rejects an explicit null and
+// a repeated key, which encoding/json would otherwise accept silently.
 func decodeInstallationRequest(raw rawInstallationRequest) (InstallationRequest, error) {
+	if err := checkPlainJSONObject(json.NewDecoder(strings.NewReader(string(raw)))); err != nil {
+		return InstallationRequest{}, fmt.Errorf("decode installation request: %w", err)
+	}
 	var r InstallationRequest
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
 	decoder.DisallowUnknownFields()
@@ -267,11 +264,61 @@ func decodeInstallationRequest(raw rawInstallationRequest) (InstallationRequest,
 	if err := r.validate(); err != nil {
 		return InstallationRequest{}, fmt.Errorf("invalid installation request: %w", err)
 	}
-	canonical, err := json.Marshal(r)
-	if err != nil || !bytes.Equal(canonical, []byte(raw)) {
-		return InstallationRequest{}, errors.New("installation request is not in the form dbc writes")
-	}
 	return r, nil
+}
+
+// checkPlainJSONObject reads one JSON object from decoder and rejects a null
+// anywhere in it and a key repeated within one object.
+func checkPlainJSONObject(decoder *json.Decoder) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	if token != json.Delim('{') {
+		return errors.New("not a JSON object")
+	}
+	return checkPlainJSONValue(decoder, token)
+}
+
+func checkPlainJSONValue(decoder *json.Decoder, token json.Token) error {
+	switch token {
+	case nil:
+		return errors.New("null is not allowed")
+	case json.Delim('{'):
+		keys := map[string]bool{}
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := keyToken.(string)
+			if keys[key] {
+				return fmt.Errorf("key %q is repeated", key)
+			}
+			keys[key] = true
+			if err := checkNextPlainJSONValue(decoder); err != nil {
+				return err
+			}
+		}
+	case json.Delim('['):
+		for decoder.More() {
+			if err := checkNextPlainJSONValue(decoder); err != nil {
+				return err
+			}
+		}
+	default:
+		return nil
+	}
+	_, err := decoder.Token()
+	return err
+}
+
+func checkNextPlainJSONValue(decoder *json.Decoder) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	return checkPlainJSONValue(decoder, token)
 }
 
 // rawInstallationRequest is the encoded request of a receipt. It is kept as
@@ -287,124 +334,4 @@ func (r rawInstallationRequest) MarshalJSON() ([]byte, error) {
 func (r *rawInstallationRequest) UnmarshalJSON(data []byte) error {
 	*r = rawInstallationRequest(data)
 	return nil
-}
-
-// InstallationRequestStatus says what ReadInstallationRequest found for a
-// driver. The zero value means nothing was determined.
-type InstallationRequestStatus int
-
-const (
-	// InstallationRequestNoRegistration: the driver has no primary
-	// registration at the level, or it cannot be read.
-	InstallationRequestNoRegistration InstallationRequestStatus = iota + 1
-	// InstallationRequestNotOwned: the primary registration is not a
-	// package that dbc installed.
-	InstallationRequestNotOwned
-	// InstallationRequestUnusableReceipt: the primary registration says dbc
-	// installed it, but no current install receipt confirms that, for
-	// example because the receipt is corrupt, belongs to another
-	// generation, or the driver was installed by a dbc version without
-	// install receipts.
-	InstallationRequestUnusableReceipt
-	// InstallationRequestMissing: the current install receipt records no
-	// request.
-	InstallationRequestMissing
-	// InstallationRequestInvalid: the current install receipt records a
-	// request that dbc cannot interpret.
-	InstallationRequestInvalid
-	// InstallationRequestRecorded: the current install receipt records a
-	// valid request.
-	InstallationRequestRecorded
-)
-
-// InstalledInstallationRequest is the installation request of an installed
-// driver and the receipt it was read from.
-type InstalledInstallationRequest struct {
-	Status InstallationRequestStatus
-	// RuntimeID is the runtime ID as the receipt spells it, and Version the
-	// installed driver version. Both are set from InstallationRequestMissing
-	// on.
-	RuntimeID string
-	Version   *semver.Version
-	// SignatureVerified is whether the signature of the installed package
-	// was verified when it was installed. It says nothing about whether it
-	// would verify now.
-	SignatureVerified bool
-	// Request is set for InstallationRequestRecorded.
-	Request *InstallationRequest
-	// Err says why, for InstallationRequestUnusableReceipt and
-	// InstallationRequestInvalid.
-	Err error
-}
-
-// ErrInstallationRequestUnsupported is returned by ReadInstallationRequest on
-// platforms where install receipts cannot be read safely.
-var ErrInstallationRequestUnsupported = errors.New("reading installation requests is not supported on this platform")
-
-// ReadInstallationRequest reads the installation request of runtimeID from
-// the install receipt of the generation that its primary registration at
-// cfg's level points to. It takes the driver and registration namespace
-// locks, and returns an error when it cannot or cannot inspect the install
-// location, as well as for invalid input and cancellation; what it finds about the driver is in the status. It
-// never modifies installation state.
-func ReadInstallationRequest(ctx context.Context, cfg Config, runtimeID string) (result InstalledInstallationRequest, err error) {
-	if ctx == nil {
-		return InstalledInstallationRequest{}, errors.New("read context is nil")
-	}
-	if err := validatePackageFilename(runtimeID); err != nil {
-		return InstalledInstallationRequest{}, fmt.Errorf("invalid runtime ID: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return InstalledInstallationRequest{}, err
-	}
-	if !supportsPinnedCleanup() {
-		return InstalledInstallationRequest{}, ErrInstallationRequestUnsupported
-	}
-	locks, found, err := lockInstalledPackage(ctx, cfg, runtimeID, installedPackageLockMode{})
-	if err != nil {
-		return InstalledInstallationRequest{}, err
-	}
-	if !found {
-		return InstalledInstallationRequest{Status: InstallationRequestNoRegistration}, nil
-	}
-	defer func() {
-		if releaseErr := locks.release(); releaseErr != nil {
-			result, err = InstalledInstallationRequest{}, releaseErr
-		}
-	}()
-
-	registered, ok := readPrimaryRuntimeRegistration(cfg, locks.registrationLocation, runtimeID)
-	if !ok {
-		return InstalledInstallationRequest{Status: InstallationRequestNoRegistration}, nil
-	}
-	if !sameRuntimeID(registered.ID, runtimeID) || registered.Source != "dbc" {
-		return InstalledInstallationRequest{Status: InstallationRequestNotOwned}, nil
-	}
-	current, err := openCurrentPackageGeneration(cfg, locks.location, runtimeID, registered)
-	if err != nil {
-		return InstalledInstallationRequest{Status: InstallationRequestUnusableReceipt, Err: err}, nil
-	}
-	defer current.close()
-	// The receipt validated its driver version.
-	version, err := semver.NewVersion(current.receipt.DriverVersion)
-	if err != nil {
-		return InstalledInstallationRequest{Status: InstallationRequestUnusableReceipt, Err: err}, nil
-	}
-	result = InstalledInstallationRequest{
-		Status:            InstallationRequestMissing,
-		RuntimeID:         current.receipt.RuntimeID,
-		Version:           version,
-		SignatureVerified: current.receipt.SignatureVerified,
-	}
-	request, err := current.request()
-	switch {
-	case err != nil:
-		result.Status, result.Err = InstallationRequestInvalid, err
-	case request != nil:
-		result.Status, result.Request = InstallationRequestRecorded, request
-	}
-	if err := ctx.Err(); err != nil {
-		return InstalledInstallationRequest{}, err
-	}
-	return result, nil
 }

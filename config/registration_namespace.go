@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -243,11 +244,16 @@ func resolveRegistrationSharedPath(root, sharedPath string) (string, error) {
 
 // readRegistrationManifest reads a regular manifest file and verifies that it
 // is the file that was inspected and that its ID matches id.
+// errRegistrationNotRegularFile marks a registration path that exists but is
+// not a regular file, such as the symlink dbc creates in the parent directory
+// of an install location for older driver managers. dbc never owns one.
+var errRegistrationNotRegularFile = errors.New("registration is not a regular file")
+
 func readRegistrationManifest(path, id string) (Manifest, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		if err == nil {
-			err = fmt.Errorf("registration is not a regular file")
+			err = errRegistrationNotRegularFile
 		}
 		return Manifest{}, fmt.Errorf("inspect registration %s: %w", path, err)
 	}
@@ -276,13 +282,23 @@ func readRegistrationManifest(path, id string) (Manifest, error) {
 }
 
 func readFileRuntimeRegistration(location, runtimeID string) (DriverInfo, bool) {
-	if validatePackageFilename(runtimeID) != nil {
-		return DriverInfo{}, false
+	info, found, err := lookupFileRuntimeRegistration(location, runtimeID)
+	return info, found && err == nil
+}
+
+// lookupFileRuntimeRegistration reads the registration of runtimeID in
+// location. found is false, without an error, only when it does not exist.
+func lookupFileRuntimeRegistration(location, runtimeID string) (info DriverInfo, found bool, err error) {
+	if err := validatePackageFilename(runtimeID); err != nil {
+		return DriverInfo{}, false, fmt.Errorf("invalid runtime ID: %w", err)
 	}
 	manifest, err := readRegistrationManifest(hostpath.Join(location, runtimeID+".toml"), runtimeID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return DriverInfo{}, false, nil
+	}
 	if err != nil {
-		return DriverInfo{}, false
+		return DriverInfo{}, false, err
 	}
 	manifest.FilePath = location
-	return manifest.DriverInfo, true
+	return manifest.DriverInfo, true, nil
 }

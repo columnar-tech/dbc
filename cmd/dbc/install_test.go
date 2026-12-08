@@ -369,12 +369,14 @@ func (suite *SubcommandTestSuite) TestInstallDriverNoSignature() {
 	// Without the flag, the package that was installed unverified is
 	// installed again to verify it, which fails, and the installed driver
 	// stays.
+	installedLibrary := suite.getInstalledDriver("test-driver-no-sig").Driver.Shared.Get(config.PlatformTuple())
 	downloads = 0
 	m = InstallCmd{Driver: "test-driver-no-sig"}.GetModelCustom(base)
 	out = suite.runCmdErr(m)
 	suite.Contains(out, "signature file 'test-driver-1-not-valid.so.sig' for driver is missing")
 	suite.Equal(1, downloads, "an unverified install is not kept by an install that verifies")
 	suite.driverIsInstalledWithVersion("test-driver-no-sig", "1.1.0", true)
+	suite.Equal(installedLibrary, suite.getInstalledDriver("test-driver-no-sig").Driver.Shared.Get(config.PlatformTuple()))
 
 	// The same install with the flag again keeps it.
 	downloads = 0
@@ -917,18 +919,25 @@ func (suite *SubcommandTestSuite) TestInstallVerificationPhaseIsReportedBeforeVe
 // the checksum computation fails, the model exits with status 1, and
 // FinalOutput() must not emit an install.status success envelope.
 func (suite *SubcommandTestSuite) TestInstallJSON_AlreadyInstalledChecksumFailure() {
-	// First install the driver normally.
+	if suite.configLevel != config.ConfigEnv {
+		suite.T().Skip("a driver outside the install location needs ADBC_DRIVER_PATH")
+	}
+	// First install the driver to another directory of ADBC_DRIVER_PATH,
+	// which an install leaves in place without checking a receipt.
+	secondary := filepath.Join(suite.tempdir, "secondary")
+	suite.Require().NoError(os.MkdirAll(secondary, 0o755))
+	suite.T().Setenv("ADBC_DRIVER_PATH", secondary)
 	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.
 		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	suite.runCmd(m)
 
 	// Locate and delete the shared library so checksum() will fail.
-	cfg := config.Get()[suite.configLevel]
-	driver, err := config.GetDriver(cfg, "test-driver-1")
+	driver, err := config.GetDriver(config.Get()[suite.configLevel], "test-driver-1")
 	suite.Require().NoError(err)
 	sharedPath := driver.Driver.Shared.Get(config.PlatformTuple())
 	suite.Require().NotEmpty(sharedPath, "shared library path should not be empty")
 	suite.Require().NoError(os.Remove(sharedPath))
+	suite.T().Setenv("ADBC_DRIVER_PATH", suite.tempdir+string(os.PathListSeparator)+secondary)
 
 	// Reinstall with --json. The already-installed path fires, but checksum
 	// fails because the file is gone. runCmdErr now appends FinalOutput() so

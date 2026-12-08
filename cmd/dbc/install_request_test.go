@@ -16,14 +16,10 @@ package main
 
 import (
 	"context"
-	"os"
-	"path/filepath"
-	"testing"
-
-	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
-	"github.com/stretchr/testify/assert"
+	"os"
+	"path/filepath"
 )
 
 // installedRequest returns the installation request that the receipt of an
@@ -125,30 +121,4 @@ func (suite *SubcommandTestSuite) TestInstallSameVersionWithAnotherRequest() {
 	suite.NotContains(install("test-driver-1=1.0.0"), "already installed")
 	suite.Equal(2, downloads)
 	suite.Equal("=1.0.0", suite.installedRequest("test-driver-1").Request.VersionConstraint)
-}
-
-func TestKeepsInstalledDriver(t *testing.T) {
-	version := semver.MustParse("1.0.0")
-	request := &config.InstallationRequest{ManagedBy: config.ManagedByInstall, Source: &config.InstallationSource{Type: config.InstallationSourceLocal}}
-	recorded := config.InstalledInstallationRequest{Status: config.InstallationRequestRecorded, Version: version, Request: request, SignatureVerified: true}
-
-	assert.True(t, keepsInstalledDriver(recorded, version, request, true))
-	assert.True(t, keepsInstalledDriver(config.InstalledInstallationRequest{Status: config.InstallationRequestNoRegistration}, version, request, true))
-	assert.True(t, keepsInstalledDriver(config.InstalledInstallationRequest{Status: config.InstallationRequestNotOwned}, version, request, true))
-
-	for name, installed := range map[string]config.InstalledInstallationRequest{
-		"unusable receipt": {Status: config.InstallationRequestUnusableReceipt},
-		"no request":       {Status: config.InstallationRequestMissing, Version: version},
-		"invalid request":  {Status: config.InstallationRequestInvalid, Version: version},
-		"undetermined":     {},
-		"other build":      {Status: config.InstallationRequestRecorded, Version: semver.MustParse("1.0.0+other"), Request: request, SignatureVerified: true},
-		"unverified":       {Status: config.InstallationRequestRecorded, Version: version, Request: request},
-		"other request": {Status: config.InstallationRequestRecorded, Version: version, SignatureVerified: true,
-			Request: &config.InstallationRequest{ManagedBy: config.ManagedBySync}},
-	} {
-		assert.False(t, keepsInstalledDriver(installed, version, request, true), name)
-	}
-	assert.True(t, keepsInstalledDriver(config.InstalledInstallationRequest{Status: config.InstallationRequestRecorded, Version: version, Request: request}, version, request, false),
-		"an install that does not verify keeps an unverified driver")
-	assert.False(t, keepsInstalledDriver(recorded, version, nil, true), "an install without a request replaces the driver")
 }

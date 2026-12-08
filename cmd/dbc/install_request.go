@@ -15,7 +15,9 @@
 package main
 
 import (
-	"github.com/Masterminds/semver/v3"
+	"context"
+	"errors"
+
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 )
@@ -77,31 +79,46 @@ func (m progressiveInstallModel) directInstallationRequest() *config.Installatio
 	return request
 }
 
-// keepsInstalledDriver decides, for a driver found with the version that
-// dbc install selected, whether to leave it in place. A driver that dbc did
-// not install at the install level, such as one in another directory of
-// ADBC_DRIVER_PATH or one registered by hand, is left in place, as dbc always
-// did. A driver that dbc installed there is kept only if the receipt of its
-// current generation records the same version, build metadata included, and
-// an equal request, and its signature was verified if this install verifies
-// one. Otherwise it is installed again, which records the request of this
-// install.
-func keepsInstalledDriver(installed config.InstalledInstallationRequest, version *semver.Version, request *config.InstallationRequest, verifies bool) bool {
+// sameVersionDecision is whether dbc install leaves a driver that has the
+// selected version in place.
+type sameVersionDecision struct {
+	keep bool
+	// installed, when set, is the package that the check confirmed: its
+	// registration and the digest of its library.
+	installed *config.InstalledPackage
+}
+
+// decideSameVersion decides, for a driver found with the version of pkg,
+// whether to leave it in place. A driver that dbc did not install at the
+// install level, such as one in another directory of ADBC_DRIVER_PATH or
+// one registered by hand, is left in place, as dbc always did. A driver that
+// dbc installed there is kept only if its current generation is pkg,
+// installed with an equal request, as config.CheckInstalledRequest checks
+// with verifier; otherwise it is installed again, which records the request
+// of this install.
+func decideSameVersion(ctx context.Context, cfg config.Config, driver string, pkg dbc.PkgInfo, request *config.InstallationRequest, verifier config.PackageVerifier) (sameVersionDecision, error) {
+	installed, err := config.ReadInstallationRequest(ctx, cfg, driver)
+	if errors.Is(err, config.ErrInstallationRequestUnsupported) {
+		return sameVersionDecision{keep: true}, nil
+	}
+	if err != nil {
+		return sameVersionDecision{}, err
+	}
 	switch installed.Status {
 	case config.InstallationRequestNoRegistration, config.InstallationRequestNotOwned:
-		return true
-	case config.InstallationRequestRecorded:
-	default:
-		return false
+		return sameVersionDecision{keep: true}, nil
 	}
-	if installed.Request == nil || request == nil {
-		return false
+	if request == nil {
+		return sameVersionDecision{}, nil
 	}
-	if version == nil || installed.Version == nil || installed.Version.String() != version.String() {
-		return false
+	pkgInstalled, ok, err := config.CheckInstalledRequest(ctx, cfg, driver, config.InstalledPackageExpectation{
+		Version:           pkg.Version,
+		ArchiveSHA256:     pkg.ArchiveSHA256,
+		SignatureVerifier: verifier,
+		Request:           request,
+	})
+	if err != nil || !ok {
+		return sameVersionDecision{}, err
 	}
-	if verifies && !installed.SignatureVerified {
-		return false
-	}
-	return installed.Request.Equal(*request)
+	return sameVersionDecision{keep: true, installed: &pkgInstalled}, nil
 }

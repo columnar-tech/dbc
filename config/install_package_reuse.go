@@ -38,7 +38,8 @@ type InstalledPackageExpectation struct {
 	// Version is the driver version the registration must have. Required.
 	Version *semver.Version
 	// ArchiveSHA256 is the lowercase hex SHA-256 (64 characters) of the archive
-	// the package must have been installed from. Required.
+	// the package must have been installed from. Required by
+	// CheckInstalledPackage; optional for CheckInstalledRequest.
 	ArchiveSHA256 string
 	// SignatureVerifier, when set, re-verifies the installed library and
 	// signature before reuse using private copies from the verified generation.
@@ -49,8 +50,7 @@ type InstalledPackageExpectation struct {
 	// driver library must have (for example a v1 lockfile checksum).
 	LibrarySHA256 string
 	// Request, when set, is the installation request the install receipt
-	// must record. Requests compare as a later install would record them,
-	// with version constraints in their parsed form.
+	// must record, compared with InstallationRequest.Equal.
 	Request *InstallationRequest
 }
 
@@ -86,28 +86,80 @@ func CheckInstalledPackage(ctx context.Context, cfg Config, runtimeID string, ex
 	if err := ctx.Err(); err != nil {
 		return DriverInfo{}, false, err
 	}
+	installed, ok, err := checkInstalledPackage(ctx, cfg, runtimeID, expect)
+	return installed.Info, ok, err
+}
+
+// InstalledPackage is an installed package that a check matched.
+type InstalledPackage struct {
+	// Info is its primary registration.
+	Info DriverInfo
+	// LibrarySHA256 is the lowercase hex SHA-256 of its driver library,
+	// which the check confirmed.
+	LibrarySHA256 string
+}
+
+// CheckInstalledRequest is CheckInstalledPackage for an install that would
+// replace a driver with the package of expect.Version: it reports whether
+// the current generation already is that package, installed with an equal
+// expect.Request. expect.Request is required. expect.ArchiveSHA256 is
+// optional, since a registry may publish no archive hash; without it, the
+// version, the integrity of the installed library and, when
+// expect.SignatureVerifier is set, a new verification of its signature
+// decide.
+func CheckInstalledRequest(ctx context.Context, cfg Config, runtimeID string, expect InstalledPackageExpectation) (installed InstalledPackage, ok bool, err error) {
+	if ctx == nil {
+		return InstalledPackage{}, false, errors.New("check context is nil")
+	}
+	if err := validatePackageFilename(runtimeID); err != nil {
+		return InstalledPackage{}, false, fmt.Errorf("invalid runtime ID: %w", err)
+	}
+	if expect.Version == nil {
+		return InstalledPackage{}, false, errors.New("expected package version is nil")
+	}
+	if expect.Request == nil {
+		return InstalledPackage{}, false, errors.New("expected installation request is nil")
+	}
+	if expect.ArchiveSHA256 != "" && !validArchiveSHA256(expect.ArchiveSHA256) {
+		return InstalledPackage{}, false, fmt.Errorf("invalid expected archive SHA-256 %q: want 64 lowercase hex characters", expect.ArchiveSHA256)
+	}
+	if expect.LibrarySHA256 != "" && !validArchiveSHA256(expect.LibrarySHA256) {
+		return InstalledPackage{}, false, fmt.Errorf("invalid expected library SHA-256 %q: want 64 lowercase hex characters", expect.LibrarySHA256)
+	}
+	if err := ctx.Err(); err != nil {
+		return InstalledPackage{}, false, err
+	}
+	return checkInstalledPackage(ctx, cfg, runtimeID, expect)
+}
+
+// checkInstalledPackage applies the reuse conditions to validated input.
+func checkInstalledPackage(ctx context.Context, cfg Config, runtimeID string, expect InstalledPackageExpectation) (installed InstalledPackage, matched bool, err error) {
 	if !supportsPinnedCleanup() {
-		return DriverInfo{}, false, nil
+		return InstalledPackage{}, false, nil
 	}
 
 	locks, found, err := lockInstalledPackage(ctx, cfg, runtimeID, installedPackageLockMode{allowOptimistic: true, inaccessibleAsMissing: true})
 	if err != nil || !found {
-		return DriverInfo{}, false, err
+		return InstalledPackage{}, false, err
 	}
 	defer func() { err = errors.Join(err, locks.release()) }()
 	location, registrationLocation, optimistic := locks.location, locks.registrationLocation, locks.optimistic
 
 	registered, ok := readPrimaryRuntimeRegistration(cfg, registrationLocation, runtimeID)
-	if !ok || !installedPackageMatches(cfg, location, registrationLocation, runtimeID, registered, expect, optimistic) {
+	var librarySHA256 string
+	if ok {
+		librarySHA256, ok = installedPackageMatches(cfg, location, registrationLocation, runtimeID, registered, expect, optimistic)
+	}
+	if !ok {
 		if err := ctx.Err(); err != nil {
-			return DriverInfo{}, false, err
+			return InstalledPackage{}, false, err
 		}
-		return DriverInfo{}, false, nil
+		return InstalledPackage{}, false, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return DriverInfo{}, false, err
+		return InstalledPackage{}, false, err
 	}
-	return registered, true, nil
+	return InstalledPackage{Info: registered, LibrarySHA256: librarySHA256}, true, nil
 }
 
 // installedPackageLocks holds the driver and registration namespace locks of
@@ -220,45 +272,46 @@ func readOnlyLockOpenError(err error) bool {
 
 // installedPackageMatches applies the strict reuse conditions to a
 // registration read under the driver and namespace locks.
-func installedPackageMatches(cfg Config, root, registrationLocation, runtimeID string, registered DriverInfo, expect InstalledPackageExpectation, optimistic bool) bool {
+func installedPackageMatches(cfg Config, root, registrationLocation, runtimeID string, registered DriverInfo, expect InstalledPackageExpectation, optimistic bool) (librarySHA256 string, ok bool) {
 	if !sameRuntimeID(registered.ID, runtimeID) || registered.Source != "dbc" || !sameVersion(registered.Version, expect.Version) {
-		return false
+		return "", false
 	}
 	current, err := openCurrentPackageGeneration(cfg, root, runtimeID, registered)
 	if err != nil {
-		return false
+		return "", false
 	}
 	defer current.close()
 	rootHandle, generationRoot, generation, receipt := current.root, current.generationRoot, current.name, current.receipt
 	if expect.Request != nil {
 		recorded, err := current.request()
-		if err != nil || recorded == nil || !sameInstallationRequest(*recorded, *expect.Request) {
-			return false
+		if err != nil || recorded == nil || !recorded.Equal(*expect.Request) {
+			return "", false
 		}
 	}
-	if receipt.ArchiveSHA256 == "" || receipt.ArchiveSHA256 != expect.ArchiveSHA256 {
-		return false
+	// An empty expectation is allowed only through CheckInstalledRequest.
+	if expect.ArchiveSHA256 != "" && receipt.ArchiveSHA256 != expect.ArchiveSHA256 {
+		return "", false
 	}
 	if expect.SignatureVerifier != nil && !receipt.SignatureVerified {
-		return false
+		return "", false
 	}
 	if expect.LibrarySHA256 != "" && receipt.OwnedLibrarySHA256 != expect.LibrarySHA256 {
-		return false
+		return "", false
 	}
 	// The integrity check tolerates a removed library for cleanup; reuse needs
 	// the registered library to be present.
 	if _, err := generationRoot.Lstat(receipt.OwnedLibraryFilename); err != nil {
-		return false
+		return "", false
 	}
 	if verifyPackageOwnedLibraryIntegrityAtRoot(generationRoot, receipt, nil) != nil {
-		return false
+		return "", false
 	}
 	if expect.SignatureVerifier != nil {
 		if receipt.SignatureFilename == "" || validatePackageFilename(receipt.SignatureFilename) != nil || receipt.SignatureFilename == receipt.OwnedLibraryFilename {
-			return false
+			return "", false
 		}
 		if !verifyInstalledPackageSignature(generationRoot, receipt, registered, expect.SignatureVerifier, optimistic) {
-			return false
+			return "", false
 		}
 	}
 	if optimistic {
@@ -272,28 +325,28 @@ func installedPackageMatches(cfg Config, root, registrationLocation, runtimeID s
 		if rootErr != nil || currentRootErr != nil || !os.SameFile(openedRoot, currentRoot) ||
 			generationErr != nil || currentGenerationErr != nil || !currentGeneration.IsDir() ||
 			!os.SameFile(openedGeneration, currentGeneration) {
-			return false
+			return "", false
 		}
 		currentReceipt, ok := readPackageInstallReceiptAtRoot(generationRoot, generation)
 		if !ok || currentReceipt != receipt {
-			return false
+			return "", false
 		}
 		library, ok := openVerifiedGenerationFile(generationRoot, receipt.OwnedLibraryFilename)
 		if !ok {
-			return false
+			return "", false
 		}
 		digest, hashErr := hashSHA256(library)
 		closeErr := library.Close()
 		if hashErr != nil || closeErr != nil || hex.EncodeToString(digest) != receipt.OwnedLibrarySHA256 {
-			return false
+			return "", false
 		}
 		currentRegistration, ok := readPrimaryRuntimeRegistration(cfg, registrationLocation, runtimeID)
 		if !ok || !sameDriverRegistration(registered, currentRegistration) ||
 			!receiptMatchesRegistration(cfg, root, hostpath.Join(root, generation), receipt, currentRegistration) {
-			return false
+			return "", false
 		}
 	}
-	return true
+	return receipt.OwnedLibrarySHA256, true
 }
 
 // currentPackageGeneration is the dbc-owned generation that a primary

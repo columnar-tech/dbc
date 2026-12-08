@@ -146,20 +146,35 @@ func TestInstallationRequestEncoding(t *testing.T) {
 	_, err = encodeInstallationRequest(InstallationRequest{ManagedBy: ManagedByInstall})
 	assert.Error(t, err)
 
+	// The encoding/json spelling is not required: order, spacing and
+	// zero values that it leaves out do not matter.
+	for name, raw := range map[string]string{
+		"other key order": `{"source":{"type":"local"},"managed_by":"install"}`,
+		"whitespace":      ` { "managed_by" : "sync" } `,
+		"explicit false":  `{"managed_by":"sync","allow_prerelease":false}`,
+		"explicit empty":  `{"managed_by":"sync","version_constraint":""}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := decodeInstallationRequest(rawInstallationRequest(raw))
+			assert.NoError(t, err)
+		})
+	}
+
 	for name, raw := range map[string]string{
 		"null":            `null`,
 		"null source":     `{"managed_by":"install","source":null}`,
 		"null signer":     `{"managed_by":"sync","signer":null}`,
+		"null nested":     `{"managed_by":"install","source":{"type":"local","url":null}}`,
+		"repeated key":    `{"managed_by":"sync","managed_by":"sync"}`,
+		"repeated nested": `{"managed_by":"install","source":{"type":"http","type":"local"}}`,
 		"unknown field":   `{"managed_by":"sync","pinned":true}`,
 		"unknown nested":  `{"managed_by":"install","source":{"type":"local","path":"/tmp/a.tar.gz"}}`,
-		"explicit false":  `{"managed_by":"sync","allow_prerelease":false}`,
-		"explicit empty":  `{"managed_by":"sync","version_constraint":""}`,
-		"other key order": `{"source":{"type":"local"},"managed_by":"install"}`,
-		"whitespace":      `{"managed_by": "sync"}`,
 		"wrong type":      `{"managed_by":1}`,
 		"invalid":         `{"managed_by":"install"}`,
 		"trailing":        `{"managed_by":"sync"}{}`,
 		"array":           `[]`,
+		"string":          `"sync"`,
+		"truncated":       `{"managed_by":"sync"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := decodeInstallationRequest(rawInstallationRequest(raw))
@@ -172,7 +187,7 @@ func TestSameInstallationRequest(t *testing.T) {
 	base := testRegistryRequest()
 	same := testRegistryRequest()
 	same.VersionConstraint = ">=1.0.0,<2.0.0"
-	assert.True(t, sameInstallationRequest(base, same), "spacing in a constraint does not count")
+	assert.True(t, base.Equal(same), "spacing in a constraint does not count")
 
 	for name, mutate := range map[string]func(*InstallationRequest){
 		"manager":    func(r *InstallationRequest) { r.ManagedBy = ManagedBySync },
@@ -189,8 +204,8 @@ func TestSameInstallationRequest(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			other := testRegistryRequest()
 			mutate(&other)
-			assert.False(t, sameInstallationRequest(base, other))
-			assert.False(t, sameInstallationRequest(other, base))
+			assert.False(t, base.Equal(other))
+			assert.False(t, other.Equal(base))
 		})
 	}
 }
@@ -370,4 +385,64 @@ func TestCheckInstalledPackageComparesRequest(t *testing.T) {
 	_, ok, err = CheckInstalledPackage(context.Background(), cfg, "driver", expect)
 	require.NoError(t, err)
 	assert.True(t, ok)
+}
+
+func TestCheckInstalledRequest(t *testing.T) {
+	requireReuseSupported(t)
+	cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
+	request := testRegistryRequest()
+	digest := installReusePackage(t, cfg, InstallPackageOptions{InstallationRequest: &request})
+	registered, err := GetDriver(cfg, "driver")
+	require.NoError(t, err)
+
+	expect := InstalledPackageExpectation{Version: semver.MustParse("1.0.0"), Request: &request}
+	installed, ok, err := CheckInstalledRequest(context.Background(), cfg, "driver", expect)
+	require.NoError(t, err)
+	require.True(t, ok, "the archive hash is optional")
+	assertSameResolvedRegistration(t, registered, installed.Info)
+	library, err := os.Open(registered.Driver.Shared.Get(PlatformTuple()))
+	require.NoError(t, err)
+	assert.Equal(t, fileSHA256(t, library), installed.LibrarySHA256)
+	require.NoError(t, library.Close())
+
+	expect.ArchiveSHA256 = digest
+	_, ok, err = CheckInstalledRequest(context.Background(), cfg, "driver", expect)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	expect.ArchiveSHA256 = testRegistryArchiveDigest
+	_, ok, err = CheckInstalledRequest(context.Background(), cfg, "driver", expect)
+	require.NoError(t, err)
+	assert.False(t, ok, "a published hash must match")
+
+	expect.ArchiveSHA256 = ""
+	expect.SignatureVerifier = func(string, Manifest) error { return nil }
+	_, ok, err = CheckInstalledRequest(context.Background(), cfg, "driver", expect)
+	require.NoError(t, err)
+	assert.False(t, ok, "a package installed unverified does not satisfy a verifying install")
+
+	expect.SignatureVerifier = nil
+	require.NoError(t, os.Remove(registered.Driver.Shared.Get(PlatformTuple())))
+	_, ok, err = CheckInstalledRequest(context.Background(), cfg, "driver", expect)
+	require.NoError(t, err)
+	assert.False(t, ok, "a missing library does not match")
+
+	_, _, err = CheckInstalledRequest(context.Background(), cfg, "driver", InstalledPackageExpectation{Version: semver.MustParse("1.0.0")})
+	assert.ErrorContains(t, err, "request")
+	_, _, err = CheckInstalledRequest(context.Background(), cfg, "driver", InstalledPackageExpectation{Version: semver.MustParse("1.0.0"), Request: &request, ArchiveSHA256: "abc"})
+	assert.Error(t, err)
+}
+
+func TestReadInstallationRequestRegistrationErrors(t *testing.T) {
+	requireReuseSupported(t)
+	t.Run("unreadable registration", func(t *testing.T) {
+		cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
+		require.NoError(t, os.WriteFile(filepath.Join(cfg.Location, "driver.toml"), []byte("not toml ["), 0o644))
+		_, err := ReadInstallationRequest(context.Background(), cfg, "driver")
+		assert.Error(t, err, "a registration that cannot be read is not a missing one")
+	})
+	t.Run("registration that is not a regular file", func(t *testing.T) {
+		cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
+		require.NoError(t, os.Mkdir(filepath.Join(cfg.Location, "driver.toml"), 0o755))
+		assert.Equal(t, InstallationRequestNotOwned, readTestInstallationRequest(t, cfg).Status)
+	})
 }

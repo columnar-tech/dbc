@@ -279,11 +279,9 @@ type progressiveInstallModel struct {
 	alreadyInstalled bool
 }
 
-// installedRequestMsg carries the installation request of the driver's
-// current registration at the install level.
-type installedRequestMsg struct {
-	installed config.InstalledInstallationRequest
-}
+// sameVersionDecisionMsg carries whether to leave a driver with the
+// selected version in place.
+type sameVersionDecisionMsg sameVersionDecision
 
 func (m progressiveInstallModel) Init() tea.Cmd {
 	if m.inputErr != nil {
@@ -622,10 +620,18 @@ func policySigner(signing *dbc.SigningOperation, policy dbc.SigningPolicy) (pack
 }
 
 // finishAlreadyInstalled ends an install that leaves the installed driver
-// in place.
-func (m progressiveInstallModel) finishAlreadyInstalled() (tea.Model, tea.Cmd) {
+// in place. installed, when set, is the package that the check confirmed,
+// which the output then describes.
+func (m progressiveInstallModel) finishAlreadyInstalled(installed *config.InstalledPackage) (tea.Model, tea.Cmd) {
 	m.state = stDone
 	m.alreadyInstalled = true
+	if installed != nil {
+		m.conflictingInfo = installed.Info
+		if m.jsonOutput && !m.insecureNoChecksum {
+			m.alreadyInstalledChecksum = installed.LibrarySHA256
+		}
+		return m, tea.Quit
+	}
 	if m.jsonOutput && !m.insecureNoChecksum && m.conflictingInfo.Driver.Shared.Get(config.PlatformTuple()) != "" {
 		driverPath := m.conflictingInfo.Driver.Shared.Get(config.PlatformTuple())
 		return m, func() tea.Msg {
@@ -655,13 +661,13 @@ func (m progressiveInstallModel) startDownloading() (tea.Model, tea.Cmd) {
 	m.request = m.registryInstallationRequest(m.DriverPackage.Driver.Registry)
 
 	if m.sameVersionFound() {
-		cfg, driver := m.cfg, m.Driver
+		cfg, driver, pkg, request, verifier := m.cfg, m.Driver, m.DriverPackage, m.request, m.packageVerifier()
 		return m, func() tea.Msg {
-			installed, err := config.ReadInstallationRequest(context.Background(), cfg, driver)
+			decision, err := decideSameVersion(context.Background(), cfg, driver, pkg, request, verifier)
 			if err != nil {
-				return fmt.Errorf("could not read the install receipt of driver %s: %w", driver, err)
+				return fmt.Errorf("could not check the installed driver %s: %w", driver, err)
 			}
-			return installedRequestMsg{installed: installed}
+			return sameVersionDecisionMsg(decision)
 		}
 	}
 	return m.download()
@@ -677,6 +683,17 @@ func (m progressiveInstallModel) download() (tea.Model, tea.Cmd) {
 		}
 		return downloadedArchive(output)
 	}
+}
+
+// packageVerifier returns how this install verifies the package signature,
+// or nil when it does not. As in sync, a signer without a key fails the
+// verification rather than falling back to another key or to none.
+func (m progressiveInstallModel) packageVerifier() config.PackageVerifier {
+	verifier := signatureVerifier(m.signer, m.check.kind == checkSkipped)
+	if verifier != nil && m.verifyStagedPackage != nil {
+		verifier = m.verifyStagedPackage
+	}
+	return verifier
 }
 
 // resolveDirectSigner resolves the key that checks an archive file or URL,
@@ -728,12 +745,7 @@ func (m progressiveInstallModel) startInstalling(archive fetchedArchive) (tea.Mo
 	m.state = stInstalling
 
 	program := prog
-	// As in sync, a signer without a key fails the verification rather than
-	// falling back to another key or to none.
-	verifier := signatureVerifier(m.signer, m.check.kind == checkSkipped)
-	if verifier != nil && m.verifyStagedPackage != nil {
-		verifier = m.verifyStagedPackage
-	}
+	verifier := m.packageVerifier()
 	return m, func() tea.Msg {
 		// InstallPackage closes the file on every return; the directory
 		// that holds a download goes afterwards.
@@ -770,10 +782,9 @@ func (m progressiveInstallModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case alreadyInstalledChecksumMsg:
 		m.alreadyInstalledChecksum = string(msg)
 		return m, tea.Quit
-	case installedRequestMsg:
-		verifies := signatureVerifier(m.signer, m.check.kind == checkSkipped) != nil
-		if keepsInstalledDriver(msg.installed, m.DriverPackage.Version, m.request, verifies) {
-			return m.finishAlreadyInstalled()
+	case sameVersionDecisionMsg:
+		if msg.keep {
+			return m.finishAlreadyInstalled(msg.installed)
 		}
 		return m.download()
 	case tea.WindowSizeMsg:
