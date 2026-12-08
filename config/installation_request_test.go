@@ -29,7 +29,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testSignerFingerprint = "0123456789abcdef0123456789abcdef01234567"
+const (
+	testSignerFingerprint      = "0123456789abcdef0123456789abcdef01234567"
+	testRegistryArchiveDigest = "0000000000000000000000000000000000000000000000000000000000000000"
+)
 
 func testRegistryRequest() InstallationRequest {
 	return InstallationRequest{

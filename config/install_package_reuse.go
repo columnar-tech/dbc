@@ -90,7 +90,7 @@ func CheckInstalledPackage(ctx context.Context, cfg Config, runtimeID string, ex
 		return DriverInfo{}, false, nil
 	}
 
-	locks, found, err := lockInstalledPackage(ctx, cfg, runtimeID, true)
+	locks, found, err := lockInstalledPackage(ctx, cfg, runtimeID, installedPackageLockMode{allowOptimistic: true, inaccessibleAsMissing: true})
 	if err != nil || !found {
 		return DriverInfo{}, false, err
 	}
@@ -115,8 +115,8 @@ func CheckInstalledPackage(ctx context.Context, cfg Config, runtimeID string, ex
 type installedPackageLocks struct {
 	location             string
 	registrationLocation string
-	// optimistic is set when a lock could not be opened for writing and
-	// allowOptimistic permitted reading without it.
+	// optimistic is set when a lock could not be opened for writing and the
+	// mode permitted reading without it.
 	optimistic bool
 	releases   []func() error
 }
@@ -130,13 +130,22 @@ func (l *installedPackageLocks) release() error {
 	return err
 }
 
+// installedPackageLockMode says how lockInstalledPackage handles what it
+// cannot access.
+type installedPackageLockMode struct {
+	// allowOptimistic skips a lock that cannot be opened for writing due to
+	// permissions or a read-only filesystem; the result is then optimistic.
+	allowOptimistic bool
+	// inaccessibleAsMissing treats a location that cannot be inspected like
+	// one that does not exist instead of returning the error.
+	inaccessibleAsMissing bool
+}
+
 // lockInstalledPackage takes the driver lock of runtimeID and the
 // registration namespace lock of cfg's primary location without creating
-// either location; found is false when one does not exist. With
-// allowOptimistic, a lock that cannot be opened for writing due to
-// permissions or a read-only filesystem is skipped and the result is
-// optimistic. The caller releases the locks when found.
-func lockInstalledPackage(ctx context.Context, cfg Config, runtimeID string, allowOptimistic bool) (locks installedPackageLocks, found bool, err error) {
+// either location; found is false when one does not exist. The caller
+// releases the locks when found.
+func lockInstalledPackage(ctx context.Context, cfg Config, runtimeID string, mode installedPackageLockMode) (locks installedPackageLocks, found bool, err error) {
 	location := cfg.PrimaryLocation()
 	if location == "" {
 		return installedPackageLocks{}, false, nil
@@ -154,7 +163,10 @@ func lockInstalledPackage(ctx context.Context, cfg Config, runtimeID string, all
 	// them just to take locks.
 	for _, path := range []string{location, lockLocation} {
 		if _, statErr := os.Stat(path); statErr != nil {
-			return installedPackageLocks{}, false, nil
+			if mode.inaccessibleAsMissing || errors.Is(statErr, fs.ErrNotExist) {
+				return installedPackageLocks{}, false, nil
+			}
+			return installedPackageLocks{}, false, fmt.Errorf("inspect install location: %w", statErr)
 		}
 	}
 
@@ -166,7 +178,7 @@ func lockInstalledPackage(ctx context.Context, cfg Config, runtimeID string, all
 	}()
 	lock, err := acquireDriverInstallLockWith(ctx, lockLocation, runtimeID, 10*time.Second)
 	if err != nil {
-		if !allowOptimistic || !readOnlyLockOpenError(err) {
+		if !mode.allowOptimistic || !readOnlyLockOpenError(err) {
 			return locks, false, fmt.Errorf("acquire driver install lock: %w", err)
 		}
 		locks.optimistic = true
@@ -181,7 +193,7 @@ func lockInstalledPackage(ctx context.Context, cfg Config, runtimeID string, all
 	if !locks.optimistic {
 		namespaceLock, lockErr := acquireDriverInstallLock(ctx, namespacePath, 10*time.Second)
 		if lockErr != nil {
-			if !allowOptimistic || !readOnlyLockOpenError(lockErr) {
+			if !mode.allowOptimistic || !readOnlyLockOpenError(lockErr) {
 				return locks, false, fmt.Errorf("acquire registration namespace lock: %w", lockErr)
 			}
 			locks.optimistic = true

@@ -205,9 +205,13 @@ func validateInstallationRegistryURL(s string) error {
 	return nil
 }
 
-// sameInstallationRequest reports whether a and b ask for the same thing.
-// Version constraints compare in their parsed form, so spacing differences
-// do not count.
+// Equal reports whether r and other ask for the same thing. Version
+// constraints compare in their parsed form, so spacing differences do not
+// count.
+func (r InstallationRequest) Equal(other InstallationRequest) bool {
+	return sameInstallationRequest(r, other)
+}
+
 func sameInstallationRequest(a, b InstallationRequest) bool {
 	if a.ManagedBy != b.ManagedBy || a.AllowPrerelease != b.AllowPrerelease ||
 		(a.Source == nil) != (b.Source == nil) || (a.Signer == nil) != (b.Signer == nil) {
@@ -340,8 +344,8 @@ var ErrInstallationRequestUnsupported = errors.New("reading installation request
 // ReadInstallationRequest reads the installation request of runtimeID from
 // the install receipt of the generation that its primary registration at
 // cfg's level points to. It takes the driver and registration namespace
-// locks, and returns an error when it cannot, as well as for invalid input
-// and cancellation; what it finds about the driver is in the status. It
+// locks, and returns an error when it cannot or cannot inspect the install
+// location, as well as for invalid input and cancellation; what it finds about the driver is in the status. It
 // never modifies installation state.
 func ReadInstallationRequest(ctx context.Context, cfg Config, runtimeID string) (result InstalledInstallationRequest, err error) {
 	if ctx == nil {
@@ -356,7 +360,7 @@ func ReadInstallationRequest(ctx context.Context, cfg Config, runtimeID string) 
 	if !supportsPinnedCleanup() {
 		return InstalledInstallationRequest{}, ErrInstallationRequestUnsupported
 	}
-	locks, found, err := lockInstalledPackage(ctx, cfg, runtimeID, false)
+	locks, found, err := lockInstalledPackage(ctx, cfg, runtimeID, installedPackageLockMode{})
 	if err != nil {
 		return InstalledInstallationRequest{}, err
 	}
