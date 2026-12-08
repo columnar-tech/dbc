@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	testSignerFingerprint      = "0123456789abcdef0123456789abcdef01234567"
+	testSignerFingerprint     = "0123456789abcdef0123456789abcdef01234567"
 	testRegistryArchiveDigest = "0000000000000000000000000000000000000000000000000000000000000000"
 )
 

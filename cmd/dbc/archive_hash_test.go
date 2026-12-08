@@ -107,7 +107,7 @@ func (suite *SubcommandTestSuite) TestInstallRegistryHashMismatchWithSkipSignatu
 }
 
 func (suite *SubcommandTestSuite) TestInstallAlreadyInstalledSkipsHashCheck() {
-	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, SkipPackageSignatureCheck: true}.
+	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.
 		GetModelCustom(hashedBaseModel(testArchiveSHA256(suite, "test-driver-1.tar.gz"))))
 	old := suite.getInstalledDriver("test-driver-1")
 

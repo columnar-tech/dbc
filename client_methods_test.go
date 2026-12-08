@@ -15,6 +15,7 @@
 package dbc_test
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -133,6 +134,27 @@ func TestClientInstall(t *testing.T) {
 		require.NotNil(t, manifest)
 		assert.Equal(t, "test-driver-1", manifest.ID)
 		assert.NotNil(t, manifest.Version)
+	})
+
+	t.Run("records the installation request", func(t *testing.T) {
+		installed, err := config.ReadInstallationRequest(t.Context(), cfg, "test-driver-1")
+		if errors.Is(err, config.ErrInstallationRequestUnsupported) {
+			t.Skip(err)
+		}
+		require.NoError(t, err)
+		key, err := dbc.ColumnarSigningKey()
+		require.NoError(t, err)
+		source, err := url.Parse(srv.URL)
+		require.NoError(t, err)
+		wantSource, err := config.NewRegistryInstallationSource(source)
+		require.NoError(t, err)
+		assert.Equal(t, config.InstallationRequestRecorded, installed.Status)
+		assert.True(t, installed.SignatureVerified)
+		assert.Equal(t, &config.InstallationRequest{
+			ManagedBy: config.ManagedByInstall,
+			Source:    wantSource,
+			Signer:    &config.InstallationSigner{Type: config.InstallationSignerOpenPGP, Fingerprint: key.Fingerprint()},
+		}, installed.Request)
 	})
 
 	t.Run("returns error for nonexistent driver", func(t *testing.T) {

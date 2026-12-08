@@ -793,6 +793,8 @@ func (s syncModel) installDriver(cfg config.Config, item syncItem) tea.Cmd {
 			options := config.InstallPackageOptions{
 				ExpectedArchiveSHA256: item.Package.ArchiveSHA256,
 				ExpectedVersion:       item.Package.Version,
+				// The project's lock file keeps the source and signer.
+				InstallationRequest: &config.InstallationRequest{ManagedBy: config.ManagedBySync},
 			}
 			if item.LibrarySHA256 != "" {
 				options.Verifier = func(stagingDir string, manifest config.Manifest) error {

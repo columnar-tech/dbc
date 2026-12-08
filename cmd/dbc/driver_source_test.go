@@ -424,9 +424,13 @@ func (suite *SubcommandTestSuite) TestInstallFromARegistryReplacesTheSameVersion
 	suite.Equal([]string{firstRegistryURL, secondRegistryURL}, downloads)
 	suite.driverIsInstalledWithVersion("test-driver-1", "1.0.0", true)
 
-	// Without --registry an installed version is still kept.
+	// Without --registry, the first registry is selected. The installed
+	// package came from the second, so it is installed again to record
+	// where it comes from; after that it is kept.
 	suite.runCmd(InstallCmd{Driver: "test-driver-1=1.0.0", Level: suite.configLevel}.GetModelCustom(base))
-	suite.Len(downloads, 2)
+	suite.Equal([]string{firstRegistryURL, secondRegistryURL, firstRegistryURL}, downloads)
+	suite.Contains(suite.runCmd(InstallCmd{Driver: "test-driver-1=1.0.0", Level: suite.configLevel}.GetModelCustom(base)), "already installed")
+	suite.Len(downloads, 3)
 }
 
 // TestIsSelectionError covers the hint for an error that only an explicit
