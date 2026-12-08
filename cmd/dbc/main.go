@@ -151,6 +151,19 @@ func setUserAgentSuffix(suffix string) {
 // Callers pass nil for process-wide operations (search, info, install);
 // project commands (add, sync, remove) pass the one parsed from dbc.toml.
 func newDBCClient(project *dbc.ProjectConfig) (*dbc.Client, error) {
+	// Check DBC_BASE_URL first, so that its error isn't hidden behind a
+	// global config error.
+	var baseURL *url.URL
+	if val := os.Getenv("DBC_BASE_URL"); val != "" {
+		u, err := registryurl.Parse(val)
+		if err != nil {
+			// Warn now because client setup failed. The parse error may
+			// expose credentials, so it's left out.
+			warnBaseURLOverride()
+			return nil, errors.New("invalid DBC_BASE_URL: expected an absolute HTTP or HTTPS URL with a host")
+		}
+		baseURL = u
+	}
 	if startupRegistryConfigErr != nil {
 		return nil, startupRegistryConfigErr
 	}
@@ -166,15 +179,8 @@ func newDBCClient(project *dbc.ProjectConfig) (*dbc.Client, error) {
 	if project != nil {
 		opts = append(opts, dbc.WithProjectConfig(project))
 	}
-	if val := os.Getenv("DBC_BASE_URL"); val != "" {
-		u, err := registryurl.Parse(val)
-		if err != nil {
-			// Warn now because client setup failed. The parse error may
-			// expose credentials, so it's left out.
-			warnBaseURLOverride()
-			return nil, errors.New("invalid DBC_BASE_URL: expected an absolute HTTP or HTTPS URL with a host")
-		}
-		opts = append(opts, dbc.WithRegistries([]dbc.Registry{{BaseURL: u}}))
+	if baseURL != nil {
+		opts = append(opts, dbc.WithRegistries([]dbc.Registry{{BaseURL: baseURL}}))
 	}
 
 	if userAgentSuffix != "" {

@@ -1319,6 +1319,13 @@ func (suite *SubcommandTestSuite) TestInvalidBaseURLNamesTheVariable() {
 		require.NotContains(t, clientErr.Error(), secret)
 		require.NotContains(t, stderr, secret)
 	}
+
+	// A global config error doesn't hide it.
+	savedStartupErr := startupRegistryConfigErr
+	t.Cleanup(func() { startupRegistryConfigErr = savedStartupErr })
+	startupRegistryConfigErr = errors.New("broken global config")
+	_, clientErr = newDBCClient(nil)
+	require.ErrorContains(t, clientErr, "invalid DBC_BASE_URL")
 }
 
 // TestInstallCmdDBCBaseURLOverridesGlobalConfig pins the documented
