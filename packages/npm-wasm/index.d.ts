@@ -54,6 +54,11 @@ export interface InstalledDriver {
 export interface Registry {
   url: string;
   name?: string;
+  /**
+   * Omit to use Columnar's key. Use false for an unsigned registry.
+   * publicKey must be ASCII-armored.
+   */
+  signingKey?: false | { type: "openpgp"; publicKey: string };
 }
 
 export interface OAuthCredential {

@@ -1103,7 +1103,7 @@ func TestNewClientExplicitRegistrySigningKey(t *testing.T) {
 	var cfg api.ClientConfig
 	require.NoError(t, json.Unmarshal([]byte(`{"registries": [
 		{"url": "https://columnar.test"},
-		{"url": "https://acme.test", "signingKey": `+string(quoted)+`},
+		{"url": "https://acme.test", "signingKey": {"type": "openpgp", "publicKey": `+string(quoted)+`}},
 		{"url": "https://unsigned.test", "signingKey": false}
 	]}`), &cfg))
 	c, err := api.NewClient(cfg, nil)
@@ -1120,11 +1120,34 @@ func TestNewClientExplicitRegistrySigningKey(t *testing.T) {
 	assert.Equal(t, fingerprint, key.Fingerprint())
 	assert.True(t, regs[2].Signing.IsUnsigned())
 
-	for _, value := range []string{`true`, `null`, `""`, `1`, `{"secret": "do not echo"}`, `"not a key"`} {
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{`true`, "not true"},
+		{`null`, "not null"},
+		{`1`, "not a number"},
+		{`[]`, "not an array"},
+		{string(quoted), "not a string"},
+		{`{}`, "signing key type is required"},
+		{`{"publicKey":"do not echo","publicKeyFile":"do not echo"}`, "signing key type is required"},
+		{`{"type":null}`, "signing key type must be a string"},
+		{`{"type":1,"fingerprint":"do not echo"}`, "signing key type must be a string"},
+		{`{"type":""}`, `unsupported signing key type (supported: "openpgp")`},
+		{`{"type":"minisign","publicKey":"do not echo"}`, `unsupported signing key type (supported: "openpgp")`},
+		{`{"type":"minisign","fingerprint":"do not echo"}`, `unsupported signing key type (supported: "openpgp")`},
+		{`{"type":"openpgp"}`, "publicKey must be a nonempty string"},
+		{`{"type":"openpgp","publicKey":""}`, "publicKey must be a nonempty string"},
+		{`{"type":"openpgp","publicKey":null}`, "publicKey must be a nonempty string"},
+		{`{"type":"openpgp","publicKey":false}`, "publicKey must be a nonempty string"},
+		{`{"type":"openpgp","publicKey":"do not echo","publicKeyFile":"do not echo"}`, `unknown signing key field "publicKeyFile"`},
+		{`{"type":"openpgp","publicKey":"do not echo"}`, "signing key must be an armored PGP PUBLIC KEY BLOCK"},
+	} {
 		_, err := api.NewClient(api.ClientConfig{Registries: []api.Registry{
-			{URL: "https://acme.test", SigningKey: json.RawMessage(value)},
+			{URL: "https://acme.test", SigningKey: json.RawMessage(tc.value)},
 		}}, nil)
-		assert.ErrorContains(t, err, "registries[0].signingKey", value)
+		require.ErrorContains(t, err, "invalid registries[0].signingKey:", tc.value)
+		assert.ErrorContains(t, err, tc.want, tc.value)
 		assert.NotContains(t, err.Error(), "do not echo")
 	}
 }
