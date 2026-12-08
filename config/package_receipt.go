@@ -56,7 +56,10 @@ const (
 // signature verifier succeeded before publication and which detached
 // signature file it used; config itself does not guarantee the verification
 // method, key, source trust, or provenance. Reuse must invoke a verifier again.
-// The receipt deliberately contains no source identity.
+// InstallationRequest, when present, is the encoded InstallationRequest the
+// installer passed: what a later update should keep, not evidence. It is read
+// separately, so a request dbc cannot interpret does not invalidate the
+// ownership evidence.
 type packageInstallReceipt struct {
 	SchemaVersion                int                      `json:"schema_version"`
 	RegistrationScope            packageRegistrationScope `json:"registration_scope"`
@@ -72,6 +75,7 @@ type packageInstallReceipt struct {
 	RegistrationFingerprintAlgo  string                   `json:"registration_fingerprint_algorithm"`
 	RegistrationFingerprintVer   int                      `json:"registration_fingerprint_version"`
 	RegistrationFingerprintValue string                   `json:"registration_fingerprint"`
+	InstallationRequest          rawInstallationRequest   `json:"installation_request,omitempty"`
 }
 
 type registrationFingerprintDTO struct {

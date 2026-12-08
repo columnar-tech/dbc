@@ -135,3 +135,25 @@ func Endpoint(u *url.URL) *url.URL {
 	cp.Fragment, cp.RawFragment = "", ""
 	return &cp
 }
+
+// Identity returns the credential-free identity of a registry base URL: the
+// scheme and host as Authority gives them, the path as EscapedPath gives it,
+// no userinfo, query or fragment, and no trailing slash. Errors never include
+// the URL, which can hold credentials.
+func Identity(u *url.URL) (string, error) {
+	if u == nil {
+		return "", errors.New("registry URL is missing")
+	}
+	scheme, host := Authority(u)
+	if (scheme != "http" && scheme != "https") || u.Host == "" || u.Opaque != "" {
+		return "", errors.New("registry URL must be an absolute http or https URL with a host")
+	}
+	p := strings.TrimRight(EscapedPath(u), "/")
+	return scheme + "://" + host + p, nil
+}
+
+// HasUserinfoOrQuery reports whether u has user information or a query,
+// including an empty one, which Identity drops.
+func HasUserinfoOrQuery(u *url.URL) bool {
+	return u.User != nil || u.RawQuery != "" || u.ForceQuery
+}

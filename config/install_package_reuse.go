@@ -24,6 +24,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"syscall"
 	"time"
 
@@ -47,6 +48,10 @@ type InstalledPackageExpectation struct {
 	// LibrarySHA256, when set, is the lowercase hex SHA-256 the installed
 	// driver library must have (for example a v1 lockfile checksum).
 	LibrarySHA256 string
+	// Request, when set, is the installation request the install receipt
+	// must record. Requests compare as a later install would record them,
+	// with version constraints in their parsed form.
+	Request *InstallationRequest
 }
 
 // CheckInstalledPackage reports whether runtimeID's current registration at
@@ -85,53 +90,12 @@ func CheckInstalledPackage(ctx context.Context, cfg Config, runtimeID string, ex
 		return DriverInfo{}, false, nil
 	}
 
-	location := cfg.PrimaryLocation()
-	if location == "" {
-		return DriverInfo{}, false, nil
-	}
-	location, err = hostpath.Abs(location)
-	if err != nil {
-		return DriverInfo{}, false, fmt.Errorf("resolve config location: %w", err)
-	}
-	location = hostpath.Clean(location)
-	lockLocation, err := packageInstallLockLocation(cfg, location)
-	if err != nil {
-		return DriverInfo{}, false, fmt.Errorf("resolve driver install lock location: %w", err)
-	}
-	// Nothing can be installed if the locations do not exist; do not create
-	// them just to take locks.
-	for _, path := range []string{location, lockLocation} {
-		if _, statErr := os.Stat(path); statErr != nil {
-			return DriverInfo{}, false, nil
-		}
-	}
-
-	lock, err := acquireDriverInstallLockWith(ctx, lockLocation, runtimeID, 10*time.Second)
-	if err != nil {
-		if !readOnlyLockOpenError(err) {
-			return DriverInfo{}, false, fmt.Errorf("acquire driver install lock: %w", err)
-		}
-	}
-	optimistic := err != nil
-	defer func() { err = errors.Join(err, lock.release()) }()
-	namespacePath, registrationLocation, err := registrationNamespaceLockPath(cfg, lockLocation)
-	if err != nil {
+	locks, found, err := lockInstalledPackage(ctx, cfg, runtimeID, true)
+	if err != nil || !found {
 		return DriverInfo{}, false, err
 	}
-	if !optimistic {
-		namespaceLock, lockErr := acquireDriverInstallLock(ctx, namespacePath, 10*time.Second)
-		if lockErr != nil {
-			if !readOnlyLockOpenError(lockErr) {
-				return DriverInfo{}, false, fmt.Errorf("acquire registration namespace lock: %w", lockErr)
-			}
-			optimistic = true
-		} else {
-			defer func() { err = errors.Join(err, namespaceLock.release()) }()
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return DriverInfo{}, false, err
-	}
+	defer func() { err = errors.Join(err, locks.release()) }()
+	location, registrationLocation, optimistic := locks.location, locks.registrationLocation, locks.optimistic
 
 	registered, ok := readPrimaryRuntimeRegistration(cfg, registrationLocation, runtimeID)
 	if !ok || !installedPackageMatches(cfg, location, registrationLocation, runtimeID, registered, expect, optimistic) {
@@ -144,6 +108,91 @@ func CheckInstalledPackage(ctx context.Context, cfg Config, runtimeID string, ex
 		return DriverInfo{}, false, err
 	}
 	return registered, true, nil
+}
+
+// installedPackageLocks holds the driver and registration namespace locks of
+// an installed package that is only read.
+type installedPackageLocks struct {
+	location             string
+	registrationLocation string
+	// optimistic is set when a lock could not be opened for writing and
+	// allowOptimistic permitted reading without it.
+	optimistic bool
+	releases   []func() error
+}
+
+func (l *installedPackageLocks) release() error {
+	var err error
+	for _, release := range slices.Backward(l.releases) {
+		err = errors.Join(err, release())
+	}
+	l.releases = nil
+	return err
+}
+
+// lockInstalledPackage takes the driver lock of runtimeID and the
+// registration namespace lock of cfg's primary location without creating
+// either location; found is false when one does not exist. With
+// allowOptimistic, a lock that cannot be opened for writing due to
+// permissions or a read-only filesystem is skipped and the result is
+// optimistic. The caller releases the locks when found.
+func lockInstalledPackage(ctx context.Context, cfg Config, runtimeID string, allowOptimistic bool) (locks installedPackageLocks, found bool, err error) {
+	location := cfg.PrimaryLocation()
+	if location == "" {
+		return installedPackageLocks{}, false, nil
+	}
+	location, err = hostpath.Abs(location)
+	if err != nil {
+		return installedPackageLocks{}, false, fmt.Errorf("resolve config location: %w", err)
+	}
+	location = hostpath.Clean(location)
+	lockLocation, err := packageInstallLockLocation(cfg, location)
+	if err != nil {
+		return installedPackageLocks{}, false, fmt.Errorf("resolve driver install lock location: %w", err)
+	}
+	// Nothing can be installed if the locations do not exist; do not create
+	// them just to take locks.
+	for _, path := range []string{location, lockLocation} {
+		if _, statErr := os.Stat(path); statErr != nil {
+			return installedPackageLocks{}, false, nil
+		}
+	}
+
+	locks.location = location
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, locks.release())
+		}
+	}()
+	lock, err := acquireDriverInstallLockWith(ctx, lockLocation, runtimeID, 10*time.Second)
+	if err != nil {
+		if !allowOptimistic || !readOnlyLockOpenError(err) {
+			return locks, false, fmt.Errorf("acquire driver install lock: %w", err)
+		}
+		locks.optimistic = true
+	} else {
+		locks.releases = append(locks.releases, lock.release)
+	}
+	namespacePath, registrationLocation, err := registrationNamespaceLockPath(cfg, lockLocation)
+	if err != nil {
+		return locks, false, err
+	}
+	locks.registrationLocation = registrationLocation
+	if !locks.optimistic {
+		namespaceLock, lockErr := acquireDriverInstallLock(ctx, namespacePath, 10*time.Second)
+		if lockErr != nil {
+			if !allowOptimistic || !readOnlyLockOpenError(lockErr) {
+				return locks, false, fmt.Errorf("acquire registration namespace lock: %w", lockErr)
+			}
+			locks.optimistic = true
+		} else {
+			locks.releases = append(locks.releases, namespaceLock.release)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return locks, false, err
+	}
+	return locks, true, nil
 }
 
 // Only failure to open a writable lock permits optimistic reuse. Contention,
@@ -163,34 +212,17 @@ func installedPackageMatches(cfg Config, root, registrationLocation, runtimeID s
 	if !sameRuntimeID(registered.ID, runtimeID) || registered.Source != "dbc" || !sameVersion(registered.Version, expect.Version) {
 		return false
 	}
-	scope, err := packageRegistrationScopeForConfig(cfg)
+	current, err := openCurrentPackageGeneration(cfg, root, runtimeID, registered)
 	if err != nil {
 		return false
 	}
-	shared := registered.Driver.Shared.Get(PlatformTuple())
-	if shared == "" || hasParentTraversal(shared) {
-		return false
-	}
-	// The generation is the directory holding the registered library. It must
-	// be a direct child of the root; receiptMatchesRegistration below confirms
-	// that the registered path really is that generation's owned library.
-	generation := hostpath.Base(hostpath.Dir(resolvePackagePath(root, shared)))
-	rootHandle, err := os.OpenRoot(root)
-	if err != nil {
-		return false
-	}
-	defer rootHandle.Close()
-	generationRoot, ok := openVerifiedGeneration(rootHandle, generation, root, packageCleanupOperations{})
-	if !ok {
-		return false
-	}
-	defer generationRoot.Close()
-	receipt, ok := readPackageInstallReceiptAtRoot(generationRoot, generation)
-	if !ok || !sameRuntimeID(receipt.RuntimeID, runtimeID) || receipt.Platform != PlatformTuple() || receipt.RegistrationScope != scope {
-		return false
-	}
-	if !receiptMatchesRegistration(cfg, root, hostpath.Join(root, generation), receipt, registered) {
-		return false
+	defer current.close()
+	rootHandle, generationRoot, generation, receipt := current.root, current.generationRoot, current.name, current.receipt
+	if expect.Request != nil {
+		recorded, err := current.request()
+		if err != nil || recorded == nil || !sameInstallationRequest(*recorded, *expect.Request) {
+			return false
+		}
 	}
 	if receipt.ArchiveSHA256 == "" || receipt.ArchiveSHA256 != expect.ArchiveSHA256 {
 		return false
@@ -250,6 +282,79 @@ func installedPackageMatches(cfg Config, root, registrationLocation, runtimeID s
 		}
 	}
 	return true
+}
+
+// currentPackageGeneration is the dbc-owned generation that a primary
+// registration points to, with the receipt read through its pinned handle.
+type currentPackageGeneration struct {
+	root           *os.Root
+	generationRoot *os.Root
+	name           string
+	receipt        packageInstallReceipt
+}
+
+func (g *currentPackageGeneration) close() {
+	_ = g.generationRoot.Close()
+	_ = g.root.Close()
+}
+
+// request returns the installation request of the receipt, nil when it has
+// none, or why it cannot be interpreted.
+func (g *currentPackageGeneration) request() (*InstallationRequest, error) {
+	if g.receipt.InstallationRequest == "" {
+		return nil, nil
+	}
+	request, err := decodeInstallationRequest(g.receipt.InstallationRequest)
+	if err != nil {
+		return nil, err
+	}
+	return &request, nil
+}
+
+// openCurrentPackageGeneration opens the generation under root that
+// registered, the primary registration of runtimeID, points to, and checks
+// that its receipt is for this runtime ID, platform and registration scope
+// and matches the registration. The error says why it is not such a
+// generation. Callers hold the driver and namespace locks or recheck what
+// they observed.
+func openCurrentPackageGeneration(cfg Config, root, runtimeID string, registered DriverInfo) (*currentPackageGeneration, error) {
+	scope, err := packageRegistrationScopeForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("resolve package registration scope: %w", err)
+	}
+	shared := registered.Driver.Shared.Get(PlatformTuple())
+	if shared == "" || hasParentTraversal(shared) {
+		return nil, errors.New("the registration has no usable library path for this platform")
+	}
+	// The generation is the directory holding the registered library. It must
+	// be a direct child of the root; receiptMatchesRegistration below confirms
+	// that the registered path really is that generation's owned library.
+	generation := hostpath.Base(hostpath.Dir(resolvePackagePath(root, shared)))
+	rootHandle, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("open install location: %w", err)
+	}
+	generationRoot, ok := openVerifiedGeneration(rootHandle, generation, root, packageCleanupOperations{})
+	if !ok {
+		_ = rootHandle.Close()
+		return nil, errors.New("the registered library is not in a package generation of the install location")
+	}
+	current := &currentPackageGeneration{root: rootHandle, generationRoot: generationRoot, name: generation}
+	receipt, ok := readPackageInstallReceiptAtRoot(generationRoot, generation)
+	if !ok {
+		current.close()
+		return nil, errors.New("the package generation has no valid install receipt")
+	}
+	if !sameRuntimeID(receipt.RuntimeID, runtimeID) || receipt.Platform != PlatformTuple() || receipt.RegistrationScope != scope {
+		current.close()
+		return nil, errors.New("the install receipt is for another driver, platform or registration scope")
+	}
+	if !receiptMatchesRegistration(cfg, root, hostpath.Join(root, generation), receipt, registered) {
+		current.close()
+		return nil, errors.New("the install receipt does not match the registration")
+	}
+	current.receipt = receipt
+	return current, nil
 }
 
 // verifyInstalledPackageSignature copies files opened relative to the pinned
