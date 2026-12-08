@@ -352,6 +352,53 @@ func TestClientDownload(t *testing.T) {
 	})
 }
 
+// TestClientDownloadErrorsHideURLSecrets checks that Download names the
+// package URL without its query, and removes a token of the package or
+// registry URL from the cause and the response body. The uid that the
+// request adds is left out too.
+func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
+	var uid atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uid.Store(r.URL.Query().Get("uid"))
+		switch r.URL.Path {
+		case "/r/reset.tar.gz":
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				conn.Close()
+			}
+		default:
+			// A server that echoes the request in its error page.
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprintf(w, "failed: %s token REGSECRETTOKEN", r.URL.String())
+		}
+	}))
+	t.Cleanup(srv.Close)
+	registry, err := url.Parse(srv.URL + "/r?token=REGSECRETTOKEN")
+	require.NoError(t, err)
+	c := newTestClientForServer(t, registry.String())
+
+	for _, tc := range []struct{ name, file, cause string }{
+		{"request", "reset.tar.gz", "EOF"},
+		{"status", "broken.tar.gz", "500 Internal Server Error: failed: /r/broken.tar.gz?mid=&token=REDACTED&uid=REDACTED token REDACTED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := dbc.PkgInfo{
+				Driver: dbc.Driver{Title: "foo", Registry: &dbc.Registry{BaseURL: registry}},
+				Path:   registry.JoinPath(tc.file),
+			}
+			_, err := c.Download(t.Context(), pkg)
+			require.Error(t, err)
+			msg := err.Error()
+			assert.Contains(t, msg, "failed to download "+srv.Listener.Addr().String()+"/r/"+tc.file+": ")
+			assert.Contains(t, msg, tc.cause)
+			got, _ := uid.Load().(string)
+			require.NotEmpty(t, got)
+			for _, secret := range []string{"REGSECRETTOKEN", got} {
+				assert.NotContains(t, msg, secret)
+			}
+		})
+	}
+}
+
 // TestClientInstallDownloadErrorsSayOnce checks that Install says once that
 // the download of the archive failed, with the cause after it.
 func TestClientInstallDownloadErrorsSayOnce(t *testing.T) {

@@ -30,6 +30,7 @@ import (
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/download"
 	"github.com/columnar-tech/dbc/internal/registryindex"
+	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/go-faster/yaml"
 )
 
@@ -256,17 +257,26 @@ func (c *Client) Download(ctx context.Context, pkg PkgInfo) (io.ReadCloser, erro
 	if pkg.Path == nil {
 		return nil, fmt.Errorf("cannot download package for %s: no url set", pkg.Driver.Title)
 	}
+	// Errors name the package URL without its userinfo and query. The cause
+	// and the response body, which may echo the request, lose the URL
+	// secrets and the mid and uid that the request adds.
+	secrets := pkg.urlSecrets()
+	for _, id := range []string{c.mid, c.uid.String()} {
+		if id != "" {
+			secrets = append(secrets, id)
+		}
+	}
 	rsp, err := c.makeRequest(ctx, pkg.Path.String())
 	if err != nil {
-		return nil, fmt.Errorf("failed to download %s: %w", pkg.Path, err)
+		return nil, fmt.Errorf("failed to download %s: %w", pkg.location(), registryurl.RedactError(err, secrets))
 	}
 	if rsp.StatusCode != http.StatusOK {
 		defer rsp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(rsp.Body, 1024))
 		if len(body) > 0 {
-			return nil, fmt.Errorf("failed to download %s: %s: %s", pkg.Path, rsp.Status, body)
+			return nil, fmt.Errorf("failed to download %s: %s: %s", pkg.location(), rsp.Status, registryurl.Redact(string(body), secrets))
 		}
-		return nil, fmt.Errorf("failed to download %s: %s", pkg.Path, rsp.Status)
+		return nil, fmt.Errorf("failed to download %s: %s", pkg.location(), rsp.Status)
 	}
 	return rsp.Body, nil
 }

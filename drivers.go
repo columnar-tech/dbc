@@ -301,6 +301,22 @@ func (p PkgInfo) downloadPackage(prog ProgressFunc, limit int64) (*os.File, erro
 	return f, nil
 }
 
+// location names the package URL in errors: its host and escaped path,
+// without the userinfo and query, which may hold a registry token.
+func (p PkgInfo) location() string {
+	return p.Path.Host + p.Path.EscapedPath()
+}
+
+// urlSecrets lists the values in the package and registry URLs that errors
+// must not show; see registryurl.Secrets.
+func (p PkgInfo) urlSecrets() []string {
+	urls := []*url.URL{p.Path}
+	if p.Driver.Registry != nil {
+		urls = append(urls, p.Driver.Registry.BaseURL)
+	}
+	return registryurl.Secrets(urls)
+}
+
 // saveArchive requests the archive of p with get and saves it to a file in a
 // private temporary directory, which the caller removes. It fails without
 // keeping a file when the archive is larger than limit bytes. Its errors do
@@ -315,17 +331,12 @@ func saveArchive(p PkgInfo, get func(string) (*http.Response, error), limit int6
 		// The error quotes the URL that was requested, with the query the
 		// request adds (mid, uid) and any redirect target, and a token in
 		// the registry or package URL can show up elsewhere in its text.
-		urls := []*url.URL{p.Path}
-		if p.Driver.Registry != nil {
-			urls = append(urls, p.Driver.Registry.BaseURL)
-		}
-		return nil, registryurl.RedactError(err, registryurl.Secrets(urls))
+		return nil, registryurl.RedactError(err, p.urlSecrets())
 	}
 	defer rsp.Body.Close()
 
 	if rsp.StatusCode != http.StatusOK {
-		// Leave out the query, which may hold a registry token.
-		return nil, fmt.Errorf("%s%s: %s", p.Path.Host, p.Path.EscapedPath(), rsp.Status)
+		return nil, fmt.Errorf("%s: %s", p.location(), rsp.Status)
 	}
 	if err := download.CheckLength(rsp.ContentLength, limit); err != nil {
 		return nil, err
