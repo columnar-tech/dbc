@@ -66,25 +66,42 @@ func (r Registry) signingPolicy() (dbc.SigningPolicy, error) {
 			return dbc.Unsigned(), nil
 		}
 	case map[string]any:
-		for field := range v {
-			if field != "type" && field != "publicKey" {
-				return dbc.SigningPolicy{}, fmt.Errorf("unknown signing key field %q", field)
-			}
+		// Check the method before the fields, since each method has its own fields.
+		rawType, ok := v["type"]
+		if !ok {
+			return dbc.SigningPolicy{}, fmt.Errorf("signing key type is required")
 		}
-		if v["type"] != "openpgp" {
-			return dbc.SigningPolicy{}, fmt.Errorf("type must be \"openpgp\"")
+		method, ok := rawType.(string)
+		if !ok {
+			return dbc.SigningPolicy{}, fmt.Errorf("signing key type must be a string")
 		}
-		publicKey, ok := v["publicKey"].(string)
-		if !ok || publicKey == "" {
-			return dbc.SigningPolicy{}, fmt.Errorf("publicKey must be a nonempty string")
+		switch method {
+		case "openpgp":
+			return openPGPSigningPolicy(v)
+		default:
+			return dbc.SigningPolicy{}, fmt.Errorf("unsupported signing key type (supported: \"openpgp\")")
 		}
-		key, err := dbc.NewArmoredSigningKey(publicKey)
-		if err != nil {
-			return dbc.SigningPolicy{}, err
-		}
-		return dbc.SignWith(key), nil
 	}
 	return dbc.SigningPolicy{}, fmt.Errorf("must be an OpenPGP signing key object or false, not %s", jsonKind(value))
+}
+
+// openPGPSigningPolicy returns the policy for a signing key object whose type
+// is "openpgp".
+func openPGPSigningPolicy(v map[string]any) (dbc.SigningPolicy, error) {
+	for field := range v {
+		if field != "type" && field != "publicKey" {
+			return dbc.SigningPolicy{}, fmt.Errorf("unknown signing key field %q", field)
+		}
+	}
+	publicKey, ok := v["publicKey"].(string)
+	if !ok || publicKey == "" {
+		return dbc.SigningPolicy{}, fmt.Errorf("publicKey must be a nonempty string")
+	}
+	key, err := dbc.NewArmoredSigningKey(publicKey)
+	if err != nil {
+		return dbc.SigningPolicy{}, err
+	}
+	return dbc.SignWith(key), nil
 }
 
 // jsonKind names the kind of a decoded JSON value, without its content.
