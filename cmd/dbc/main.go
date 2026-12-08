@@ -33,6 +33,7 @@ import (
 	"github.com/columnar-tech/dbc/cmd/dbc/completions"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal"
+	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/mattn/go-isatty"
 )
 
@@ -166,7 +167,14 @@ func newDBCClient(project *dbc.ProjectConfig) (*dbc.Client, error) {
 		opts = append(opts, dbc.WithProjectConfig(project))
 	}
 	if val := os.Getenv("DBC_BASE_URL"); val != "" {
-		opts = append(opts, dbc.WithBaseURL(val))
+		u, err := registryurl.Parse(val)
+		if err != nil {
+			// Warn now because client setup failed. The parse error may
+			// expose credentials, so it's left out.
+			warnBaseURLOverride()
+			return nil, errors.New("invalid DBC_BASE_URL: expected an absolute HTTP or HTTPS URL with a host")
+		}
+		opts = append(opts, dbc.WithRegistries([]dbc.Registry{{BaseURL: u}}))
 	}
 
 	if userAgentSuffix != "" {
@@ -215,7 +223,8 @@ func initDBCClient() error {
 	return dbcClientErr
 }
 
-// warnBaseURLOverride reports the deprecation when a command uses the registry list.
+// warnBaseURLOverride reports the deprecation when a command uses the registry
+// list, or when an invalid value stops the client from being built.
 func warnBaseURLOverride() {
 	if os.Getenv("DBC_BASE_URL") != "" {
 		baseURLWarningOnce.Do(func() {

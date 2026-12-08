@@ -22,7 +22,8 @@ dbc supports the following environment variables:
 
 Deprecated in v0.4.0 and planned for removal in a later release. A nonempty
 value replaces the configured and built-in registries with one registry that
-uses Columnar's signing key.
+uses Columnar's signing key. The value must be an absolute HTTP or HTTPS URL
+with a host.
 URL replacements still apply, and HTTP sources are unaffected.
 `dbc search`, `dbc info`, and `dbc docs` skip `dbc.toml` while the override is set.
 

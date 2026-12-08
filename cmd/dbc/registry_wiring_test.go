@@ -1034,6 +1034,7 @@ func installRegistryTestSetup(t *testing.T) {
 	dbcClient = nil
 	dbcClientErr = nil
 	dbcClientOnce = &sync.Once{}
+	baseURLWarningOnce = sync.Once{}
 	globalRegistryConfig = nil
 }
 
@@ -1293,6 +1294,31 @@ func (suite *SubcommandTestSuite) TestBaseURLOverrideWarning() {
 	require.Equal(t, jsonschema.SchemaVersion, envelope.SchemaVersion)
 	require.Equal(t, "search.results", envelope.Kind)
 	require.Contains(t, string(envelope.Payload), "override-driver")
+}
+
+// An invalid DBC_BASE_URL fails with an error that names the variable, and
+// still prints the deprecation warning once. Neither shows the value.
+func (suite *SubcommandTestSuite) TestInvalidBaseURLNamesTheVariable() {
+	t := suite.T()
+	installRegistryTestSetup(t)
+	t.Setenv("DBC_BASE_URL", "ftp://user:secret-password@registry.test/?token=secret-query")
+
+	var output string
+	var clientErr error
+	stderr := captureStderr(suite, func() {
+		base := defaultBaseModel()
+		base.getDriverRegistry = defaultGetDriverRegistry
+		output = suite.runCmdErr(SearchCmd{}.GetModelCustom(base))
+		_, clientErr = newDBCClient(nil)
+	})
+	require.Contains(t, output, "invalid DBC_BASE_URL")
+	require.ErrorContains(t, clientErr, "invalid DBC_BASE_URL")
+	require.Equal(t, 1, strings.Count(stderr, "DBC_BASE_URL is deprecated"))
+	for _, secret := range []string{"secret-password", "secret-query"} {
+		require.NotContains(t, output, secret)
+		require.NotContains(t, clientErr.Error(), secret)
+		require.NotContains(t, stderr, secret)
+	}
 }
 
 // TestInstallCmdDBCBaseURLOverridesGlobalConfig pins the documented
