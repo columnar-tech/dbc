@@ -312,7 +312,14 @@ func saveArchive(p PkgInfo, get func(string) (*http.Response, error), limit int6
 
 	rsp, err := get(p.Path.String())
 	if err != nil {
-		return nil, err
+		// The error quotes the URL that was requested, with the query the
+		// request adds (mid, uid) and any redirect target, and a token in
+		// the registry or package URL can show up elsewhere in its text.
+		urls := []*url.URL{p.Path}
+		if p.Driver.Registry != nil {
+			urls = append(urls, p.Driver.Registry.BaseURL)
+		}
+		return nil, registryurl.RedactError(err, registryurl.Secrets(urls))
 	}
 	defer rsp.Body.Close()
 

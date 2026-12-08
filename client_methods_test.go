@@ -395,3 +395,39 @@ func TestClientInstallDownloadErrorsSayOnce(t *testing.T) {
 		})
 	}
 }
+
+// A failed archive request shows neither the registry token, which the
+// package URL inherits from the registry URL, nor the mid and uid that the
+// request adds. The cause is still there for errors.As.
+func TestClientInstallArchiveRequestErrorHidesURLSecrets(t *testing.T) {
+	indexData, err := os.ReadFile(filepath.Join("cmd", "dbc", "testdata", "test_index.yaml"))
+	require.NoError(t, err)
+	var archiveQuery atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/index.yaml") {
+			w.Write(indexData)
+			return
+		}
+		archiveQuery.Store(r.URL.Query())
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClientForServer(t, srv.URL+"/r?token=REGSECRETTOKEN")
+
+	_, err = c.Install(t.Context(), config.Config{Level: config.ConfigEnv, Location: t.TempDir()}, "test-driver-1")
+	require.Error(t, err)
+	query, ok := archiveQuery.Load().(url.Values)
+	require.True(t, ok, "the archive was not requested")
+	require.Equal(t, "REGSECRETTOKEN", query.Get("token"))
+	require.NotEmpty(t, query.Get("uid"))
+	for _, secret := range []string{"REGSECRETTOKEN", query.Get("mid"), query.Get("uid")} {
+		if secret != "" { // mid is empty without a machine ID
+			assert.NotContains(t, err.Error(), secret)
+		}
+	}
+	assert.Contains(t, err.Error(), srv.Listener.Addr().String()+"/r/")
+	var urlErr *url.Error
+	assert.ErrorAs(t, err, &urlErr)
+}

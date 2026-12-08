@@ -901,16 +901,6 @@ func publishedHash(pkg dbc.PkgInfo) string {
 	return lockHashPrefix + pkg.ArchiveSHA256
 }
 
-// redactedError is an error whose text no longer shows URL secrets while it
-// still unwraps to the original error.
-type redactedError struct {
-	msg string
-	err error
-}
-
-func (e redactedError) Error() string { return e.msg }
-func (e redactedError) Unwrap() error { return e.err }
-
 // registrySecrets lists the values in the configured registry URLs that must
 // never be shown; see registryurl.Secrets.
 func registrySecrets(registries []dbc.Registry) []string {
@@ -922,15 +912,7 @@ func registrySecrets(registries []dbc.Registry) []string {
 }
 
 // redactURLSecrets removes the credentials from the text of err; see
-// registryurl.Redact. The result still unwraps to err.
+// registryurl.RedactError.
 func redactURLSecrets(err error, secrets []string) error {
-	if err == nil {
-		return nil
-	}
-	text := err.Error()
-	msg := registryurl.Redact(text, secrets)
-	if msg == text {
-		return err
-	}
-	return redactedError{msg: msg, err: err}
+	return registryurl.RedactError(err, secrets)
 }
