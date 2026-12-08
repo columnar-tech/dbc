@@ -307,10 +307,10 @@ func (p PkgInfo) location() string {
 	return p.Path.Host + p.Path.EscapedPath()
 }
 
-// urlSecrets lists the values in the package and registry URLs that errors
-// must not show; see registryurl.Secrets.
-func (p PkgInfo) urlSecrets() []string {
-	urls := []*url.URL{p.Path}
+// urlSecrets lists the values in the package and registry URLs, and in any
+// further URLs given, that errors must not show; see registryurl.Secrets.
+func (p PkgInfo) urlSecrets(more ...*url.URL) []string {
+	urls := append([]*url.URL{p.Path}, more...)
 	if p.Driver.Registry != nil {
 		urls = append(urls, p.Driver.Registry.BaseURL)
 	}

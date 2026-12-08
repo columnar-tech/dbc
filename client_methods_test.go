@@ -353,18 +353,28 @@ func TestClientDownload(t *testing.T) {
 }
 
 // TestClientDownloadErrorsHideURLSecrets checks that Download names the
-// package URL without its query, and removes a token of the package or
-// registry URL from the cause and the response body. The uid that the
-// request adds is left out too.
+// package URL without its query, and removes the query values of the package,
+// registry and requested URLs from the cause, the status and the response
+// body. Each case uses a new client, whose mid and uid are set only by its
+// first request.
 func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 	var query atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query.Store(r.URL.Query())
+		if r.URL.Query().Has("uid") {
+			query.Store(r.URL.Query())
+		}
 		switch r.URL.Path {
 		case "/r/reset.tar.gz":
 			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 				conn.Close()
 			}
+		case "/r/reason.tar.gz":
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				fmt.Fprint(conn, "HTTP/1.1 500 token REGSECRETTOKEN\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+				conn.Close()
+			}
+		case "/r/redirect.tar.gz":
+			http.Redirect(w, r, "/r/broken.tar.gz?sig=REDIRECTSECRET", http.StatusFound)
 		default:
 			// A server that echoes the request in its error page.
 			w.WriteHeader(http.StatusInternalServerError)
@@ -374,13 +384,16 @@ func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 	t.Cleanup(srv.Close)
 	registry, err := url.Parse(srv.URL + "/r?token=REGSECRETTOKEN")
 	require.NoError(t, err)
-	c := newTestClientForServer(t, registry.String())
 
 	for _, tc := range []struct{ name, file, cause string }{
 		{"request", "reset.tar.gz", "EOF"},
 		{"status", "broken.tar.gz", "500 Internal Server Error: failed: /r/broken.tar.gz?"},
+		{"reason", "reason.tar.gz", "500 token REDACTED"},
+		{"redirect", "redirect.tar.gz", "500 Internal Server Error: failed: /r/broken.tar.gz?sig=REDACTED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			query.Store(url.Values{})
+			c := newTestClientForServer(t, registry.String())
 			pkg := dbc.PkgInfo{
 				Driver: dbc.Driver{Title: "foo", Registry: &dbc.Registry{BaseURL: registry}},
 				Path:   registry.JoinPath(tc.file),
@@ -390,10 +403,9 @@ func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 			msg := err.Error()
 			assert.Contains(t, msg, "failed to download "+srv.Listener.Addr().String()+"/r/"+tc.file+": ")
 			assert.Contains(t, msg, tc.cause)
-			q, ok := query.Load().(url.Values)
-			require.True(t, ok, "the package was not requested")
+			q := query.Load().(url.Values)
 			require.NotEmpty(t, q.Get("uid"))
-			for _, secret := range []string{"REGSECRETTOKEN", q.Get("mid"), q.Get("uid")} {
+			for _, secret := range []string{"REGSECRETTOKEN", "REDIRECTSECRET", q.Get("mid"), q.Get("uid")} {
 				if secret != "" { // mid is empty without a machine ID
 					assert.NotContains(t, msg, secret)
 				}

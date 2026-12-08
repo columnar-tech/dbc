@@ -257,28 +257,42 @@ func (c *Client) Download(ctx context.Context, pkg PkgInfo) (io.ReadCloser, erro
 	if pkg.Path == nil {
 		return nil, fmt.Errorf("cannot download package for %s: no url set", pkg.Driver.Title)
 	}
-	// Errors name the package URL without its userinfo and query. The cause
-	// and the response body, which may echo the request, lose the URL
-	// secrets and the mid and uid that the request adds.
-	secrets := pkg.urlSecrets()
-	for _, id := range []string{c.mid, c.uid.String()} {
-		if id != "" {
-			secrets = append(secrets, id)
-		}
-	}
+	// Errors name the package by host and path, and lose the secrets of the
+	// package, registry and requested URLs wherever they show, the status
+	// and the response body included.
 	rsp, err := c.makeRequest(ctx, pkg.Path.String())
 	if err != nil {
-		return nil, fmt.Errorf("failed to download %s: %w", pkg.location(), registryurl.RedactError(err, secrets))
+		err = fmt.Errorf("failed to download %s: %w", pkg.location(), err)
+		return nil, registryurl.RedactError(err, pkg.urlSecrets(requestedURLs(nil, err)...))
 	}
 	if rsp.StatusCode != http.StatusOK {
 		defer rsp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(rsp.Body, 1024))
 		if len(body) > 0 {
-			return nil, fmt.Errorf("failed to download %s: %s: %s", pkg.location(), rsp.Status, registryurl.Redact(string(body), secrets))
+			err = fmt.Errorf("failed to download %s: %s: %s", pkg.location(), rsp.Status, body)
+		} else {
+			err = fmt.Errorf("failed to download %s: %s", pkg.location(), rsp.Status)
 		}
-		return nil, fmt.Errorf("failed to download %s: %s", pkg.location(), rsp.Status)
+		return nil, registryurl.RedactError(err, pkg.urlSecrets(requestedURLs(rsp, nil)...))
 	}
 	return rsp.Body, nil
+}
+
+// requestedURLs returns the URLs that were requested for rsp, redirects
+// included, or the one that err names. Their query values, such as the mid
+// and uid that makeRequest adds, must not show in errors: a response body
+// can echo a request in any form.
+func requestedURLs(rsp *http.Response, err error) []*url.URL {
+	var urls []*url.URL
+	for r := rsp; r != nil && r.Request != nil; r = r.Request.Response {
+		urls = append(urls, r.Request.URL)
+	}
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		if u, perr := url.Parse(urlErr.URL); perr == nil {
+			urls = append(urls, u)
+		}
+	}
+	return urls
 }
 
 // InstallOption configures Client.Install.
