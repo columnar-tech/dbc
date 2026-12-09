@@ -38,10 +38,12 @@ const (
 
 // twoRegistries serves the test index from two registries. The first, which
 // has priority, has only version 1.0.0 of test-driver-1; the second has all
-// versions. merged counts fetches of the merged index.
+// versions. merged counts fetches of the merged index, and fetched those of
+// each registry on its own, by URL.
 type twoRegistries struct {
 	first, second dbc.Registry
 	merged        int
+	fetched       map[string]int
 	failSecond    bool
 }
 
@@ -83,6 +85,10 @@ func (r *twoRegistries) base() baseModel {
 		}),
 		getRegistries: func() ([]dbc.Registry, error) { return []dbc.Registry{r.first, r.second}, nil },
 		getRegistryIndex: testSingleIndexFetcher(func(reg dbc.Registry) ([]dbc.Driver, error) {
+			if r.fetched == nil {
+				r.fetched = map[string]int{}
+			}
+			r.fetched[reg.BaseURL.String()]++
 			switch reg.BaseURL.String() {
 			case firstRegistryURL:
 				return r.index(&r.first, true)
@@ -120,7 +126,7 @@ func (suite *SubcommandTestSuite) TestSyncResolvesFromTheSourceRegistryOnly() {
 			lock := suite.readV2Lock()
 			suite.Require().Len(lock.Drivers, 1)
 			suite.Equal(secondRegistryURL, lock.Drivers[0].Source.URL)
-			suite.Zero(regs.merged, "a driver with a source must not use the merged index")
+			suite.Zero(regs.fetched[firstRegistryURL], "a driver with a source must not search other registries")
 			suite.Require().NoError(os.Remove(suite.lockPath()))
 		})
 	}
@@ -145,7 +151,7 @@ func (suite *SubcommandTestSuite) TestSyncSourceIndexFailureIsAnError() {
 	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(regs.base()))
 	suite.Contains(out, "could not fetch the index of registry "+secondRegistryURL)
 	suite.Contains(out, "second registry is down")
-	suite.Zero(regs.merged)
+	suite.Zero(regs.fetched[firstRegistryURL])
 }
 
 func (suite *SubcommandTestSuite) TestSyncStopsWhenTheSourceNoLongerMatchesTheLock() {
@@ -225,7 +231,7 @@ func (suite *SubcommandTestSuite) TestAddRecordsAndKeepsTheSource() {
 	data, err := os.ReadFile(listPath)
 	suite.Require().NoError(err)
 	suite.Contains(string(data), "[drivers.test-driver-1]\nsource = {type = 'registry', name = 'second'}\n")
-	suite.Zero(regs.merged)
+	suite.Zero(regs.fetched[firstRegistryURL])
 
 	// A version constraint that only the second registry satisfies shows
 	// that the kept source is also used to resolve.

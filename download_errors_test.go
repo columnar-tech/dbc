@@ -88,3 +88,31 @@ func TestDownloadPackageErrorsSayOnce(t *testing.T) {
 		})
 	}
 }
+
+// TestDownloadPackageRequestErrorHidesURLSecrets checks that a failed request
+// shows neither a token of the package or registry URL nor the uid that the
+// request adds.
+func TestDownloadPackageRequestErrorHidesURLSecrets(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	origClient := DefaultClient
+	DefaultClient = &http.Client{}
+	t.Cleanup(func() { DefaultClient = origClient })
+
+	registry, err := url.Parse(srv.URL + "/r?token=REGSECRETTOKEN")
+	require.NoError(t, err)
+	pkgURL, err := url.Parse(srv.URL + "/r/a.tar.gz?sig=PKGSECRETSIG")
+	require.NoError(t, err)
+	_, err = PkgInfo{Driver: Driver{Title: "foo", Registry: &Registry{BaseURL: registry}}, Path: pkgURL}.DownloadPackage(nil)
+	require.Error(t, err)
+	for _, secret := range []string{"REGSECRETTOKEN", "PKGSECRETSIG", "uid="} {
+		assert.NotContains(t, err.Error(), secret)
+	}
+	assert.Contains(t, err.Error(), "/r/a.tar.gz")
+	var urlErr *url.Error
+	assert.ErrorAs(t, err, &urlErr)
+}

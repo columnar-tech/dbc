@@ -217,9 +217,7 @@ func applyProjectRegistries(list DriversList) error {
 // best-effort snapshot is acceptable.
 //
 // DBC_BASE_URL overrides all registry configuration, so when it's set this is a
-// no-op that never touches dbc.toml — otherwise a malformed project file would
-// block these commands even though DBC_BASE_URL is the documented escape hatch
-// for recovering from broken registry config.
+// no-op that never touches dbc.toml.
 func applyProjectRegistriesFromCWD() error {
 	if os.Getenv("DBC_BASE_URL") != "" {
 		return nil
@@ -381,7 +379,6 @@ func GetDriverList(fname string) ([]dbc.PkgInfo, error) {
 	ctx := context.Background()
 	planner := syncPlanner{
 		registries: configured,
-		index:      func() (dbc.Index, error) { return client.FetchIndex(ctx) },
 		registryIndex: func(reg dbc.Registry) (dbc.Index, error) {
 			return client.FetchRegistryIndex(ctx, reg.BaseURL)
 		},

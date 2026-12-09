@@ -15,6 +15,8 @@
 package registryurl
 
 import (
+	"errors"
+	"fmt"
 	"net/url"
 	"testing"
 
@@ -85,4 +87,19 @@ func TestRedact(t *testing.T) {
 			assert.Equal(t, tt.want, Redact(tt.in, tt.secrets))
 		})
 	}
+}
+
+func TestRedactError(t *testing.T) {
+	assert.NoError(t, RedactError(nil, nil))
+
+	plain := errors.New("connection refused")
+	assert.Same(t, plain, RedactError(plain, []string{"SECRETTOKEN"}), "nothing to remove")
+
+	cause := &url.Error{Op: "Get", URL: "https://host/a?token=SECRETTOKEN", Err: errors.New("EOF")}
+	err := RedactError(fmt.Errorf("token SECRETTOKEN: %w", cause), []string{"SECRETTOKEN"})
+	assert.Equal(t, `token REDACTED: Get "https://host/a": EOF`, err.Error())
+	assert.ErrorIs(t, err, cause)
+	var urlErr *url.Error
+	require.ErrorAs(t, err, &urlErr)
+	assert.Same(t, cause, urlErr)
 }

@@ -158,7 +158,7 @@ func TestPlanLocked(t *testing.T) {
 		assert.Equal(t, lock.V2.Drivers[0], planned[0].Entry, "the entry is kept as it is")
 		assert.Equal(t, planHashA, planned[0].Package.ArchiveSHA256)
 		assert.Equal(t, "https://registry.example.com/alpha/1.0.0/alpha-linux.tar.gz", planned[0].Package.Path.String())
-		assert.Zero(t, f.indexCalls)
+		assert.False(t, f.planner.indexLoaded)
 		assert.Empty(t, f.boundIndexed)
 	})
 
@@ -172,7 +172,7 @@ func TestPlanLocked(t *testing.T) {
 		assert.Equal(t, []string{"driver beta 1.0.0 has no artifact for this platform (linux_amd64) in the lock file"}, lockedErr.mismatches)
 		assert.Empty(t, lockedErr.trust)
 		assert.Contains(t, err.Error(), "run `dbc lock`")
-		assert.Zero(t, f.indexCalls)
+		assert.False(t, f.planner.indexLoaded)
 		assert.Empty(t, f.boundIndexed)
 	})
 
@@ -232,7 +232,7 @@ func TestPlanLocked(t *testing.T) {
 		assert.Equal(t, []string{"driver alpha: the driver list takes it from an HTTP source, but the lock file has it from registry https://registry.example.com"},
 			lockedErr.mismatches)
 		assert.Empty(t, lockedErr.trust, "the registry is not bound")
-		assert.Zero(t, f.indexCalls)
+		assert.False(t, f.planner.indexLoaded)
 		assert.Empty(t, f.boundIndexed)
 	})
 
@@ -344,7 +344,7 @@ func TestPlanLocked(t *testing.T) {
 // counted, for commands that must not fetch any index.
 func noIndexBase(calls *int) baseModel {
 	base := testBaseModel()
-	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		*calls++
 		return nil, errors.New("the index must not be fetched")
 	})

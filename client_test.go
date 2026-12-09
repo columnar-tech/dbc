@@ -57,6 +57,20 @@ func TestNewClientWithBaseURL(t *testing.T) {
 	assert.Equal(t, "https://custom.example.com", regs[0].BaseURL.String())
 }
 
+func TestNewClientWithInvalidBaseURL(t *testing.T) {
+	for _, raw := range []string{
+		"https://user:private-password@example.test/%zz?token=private-token",
+		"/relative?token=private-token",
+		"ftp://user:private-password@example.test/?token=private-token",
+		"https:///no-host?token=private-token",
+	} {
+		_, err := dbc.NewClient(dbc.WithBaseURL(raw))
+		require.ErrorContains(t, err, "invalid registry base URL")
+		assert.NotContains(t, err.Error(), "private-password")
+		assert.NotContains(t, err.Error(), "private-token")
+	}
+}
+
 func TestNewClientWithUserAgent(t *testing.T) {
 	c, err := dbc.NewClient(dbc.WithUserAgent("custom-agent/1.0"))
 	require.NoError(t, err)

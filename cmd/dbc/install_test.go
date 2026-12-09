@@ -1107,3 +1107,21 @@ func (suite *SubcommandTestSuite) TestInstallSigningKeyFailsBeforeDownload() {
 	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, SkipPackageSignatureCheck: true}.GetModelCustom(base))
 	suite.Equal(1, downloads)
 }
+
+// A failed archive request of a registry install shows no credentials of the
+// registry or of the package URL, neither in text nor in JSON output.
+func (suite *SubcommandTestSuite) TestInstallArchiveRequestErrorHidesURLSecrets() {
+	registry := dbc.Registry{BaseURL: must(url.Parse("https://registry.test/r?token=REGSECRETTOKEN"))}
+	cause := errors.New("connection reset")
+	for _, asJSON := range []bool{false, true} {
+		base := testBaseModel()
+		base.getRegistries = func() ([]dbc.Registry, error) { return []dbc.Registry{registry}, nil }
+		base.downloadPkg = func(pkg dbc.PkgInfo) (*os.File, error) {
+			return nil, fmt.Errorf(`failed to download driver: Get "https://registry.test/r/a.tar.gz?mid=MIDVALUE&token=REGSECRETTOKEN": token REGSECRETTOKEN refused: %w`, cause)
+		}
+		out := suite.runCmdErr(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, Json: asJSON}.GetModelCustom(base))
+		suite.Contains(out, "registry.test/r/a.tar.gz")
+		suite.NotContains(out, "REGSECRETTOKEN")
+		suite.NotContains(out, "MIDVALUE")
+	}
+}

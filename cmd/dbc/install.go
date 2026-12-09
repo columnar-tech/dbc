@@ -678,7 +678,7 @@ func (m progressiveInstallModel) download() (tea.Model, tea.Cmd) {
 	return m, func() tea.Msg {
 		output, err := m.downloadPkg(m.DriverPackage)
 		if err != nil {
-			return err
+			return redactRegistryError(err, m.getRegistries, m.DriverPackage.Path)
 		}
 		return downloadedArchive(output)
 	}

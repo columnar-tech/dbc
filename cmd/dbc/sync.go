@@ -500,8 +500,8 @@ func (r driverListResolution) resolve(fetch func(*plannedDriver) (syncItem, erro
 	planner := syncPlanner{
 		target:                    config.PlatformTuple(),
 		registries:                r.base.getRegistries,
-		index:                     r.base.getDriverRegistry,
 		registryIndex:             r.base.getRegistryIndex,
+		noRegistries:              errNoRegistries,
 		allowSourceChange:         r.allowSourceChange,
 		hostOptional:              r.hostOptional,
 		update:                    r.update,
