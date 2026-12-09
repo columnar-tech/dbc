@@ -20,11 +20,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/internal/registryindex"
 	"github.com/columnar-tech/dbc/internal/resolution"
 	"github.com/go-faster/yaml"
 	"github.com/stretchr/testify/assert"
@@ -102,10 +104,13 @@ var planRegistryURL = must(url.Parse("https://registry.example.com"))
 
 // planFixture records which registry accesses a planner made.
 type planFixture struct {
-	t            *testing.T
-	registries   []dbc.Registry
-	indexCalls   int
+	t          *testing.T
+	registries []dbc.Registry
+	// boundIndexed lists the registries whose index the planner fetched.
 	boundIndexed []*url.URL
+	// defaultIndex lists the drivers of the fixture's index, all from the
+	// registry with planRegistryURL, for useIndex to modify.
+	defaultIndex func() (dbc.Index, error)
 	planner      syncPlanner
 }
 
@@ -134,19 +139,65 @@ func newPlanFixture(t *testing.T) *planFixture {
 		}
 		return &dbc.Registry{BaseURL: planRegistryURL}
 	}
+	f.defaultIndex = testIndexFetcher(func() ([]dbc.Driver, error) { return decode(configured()) })
 	f.planner = syncPlanner{
 		target:     planTarget,
 		registries: func() ([]dbc.Registry, error) { return f.registries, nil },
-		index: testIndexFetcher(func() ([]dbc.Driver, error) {
-			f.indexCalls++
-			return decode(configured())
-		}),
-		registryIndex: testSingleIndexFetcher(func(r dbc.Registry) ([]dbc.Driver, error) {
+		// Only the registry with planRegistryURL lists drivers.
+		registryIndex: func(r dbc.Registry) (dbc.Index, error) {
 			f.boundIndexed = append(f.boundIndexed, r.BaseURL)
-			return decode(&r)
-		}),
+			if r.BaseURL.String() != planRegistryURL.String() {
+				return registryindex.New[dbc.Driver](nil, 1, nil), nil
+			}
+			drivers, err := decode(&r)
+			if err != nil {
+				return nil, err
+			}
+			return registryindex.New(drivers, 1, nil), nil
+		},
 	}
 	return f
+}
+
+// useIndex serves the drivers that fetch lists, as from all registries, as
+// the index of the registry that lists each of them.
+func (f *planFixture) useIndex(fetch func() (dbc.Index, error)) {
+	f.planner.registryIndex = func(r dbc.Registry) (dbc.Index, error) {
+		f.boundIndexed = append(f.boundIndexed, r.BaseURL)
+		index, err := fetch()
+		if err != nil {
+			return nil, err
+		}
+		if err := registryFailure(registryindex.Failures(index), r); err != nil {
+			return nil, err
+		}
+		var drivers []dbc.Driver
+		for _, d := range registryindex.Entries(index) {
+			if d.Registry != nil && d.Registry.BaseURL.String() == r.BaseURL.String() {
+				d.Registry = &r
+				drivers = append(drivers, d)
+			}
+		}
+		return registryindex.New(drivers, 1, nil), nil
+	}
+}
+
+// registryFailure returns the index failure of registry r in err, or nil.
+func registryFailure(err error, r dbc.Registry) error {
+	if e, ok := err.(*dbc.RegistryIndexError); ok {
+		if e.Registry != nil && e.Registry.BaseURL.String() == r.BaseURL.String() {
+			return e
+		}
+		return nil
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range joined.Unwrap() {
+			if failure := registryFailure(e, r); failure != nil {
+				return failure
+			}
+		}
+	}
+	return nil
 }
 
 func constraint(t *testing.T, s string) *semver.Constraints {
@@ -224,7 +275,7 @@ func TestPlanResolvesAllPublishedTargets(t *testing.T) {
 		assert.Equal(t, "tar.gz", a.Format)
 		assert.Equal(t, resolution.ArtifactLocationRegistryPath, a.Location.Kind)
 	}
-	assert.Equal(t, 1, f.indexCalls)
+	assert.True(t, f.planner.indexLoaded)
 	require.NoError(t, v2Lock(pd.Entry).V2.validate())
 }
 
@@ -264,7 +315,7 @@ func TestPlanRecordsTargetsOfExactVersionOnly(t *testing.T) {
 		}
 		return decoded.Drivers, nil
 	}
-	f.planner.index = testIndexFetcher(fetch)
+	f.useIndex(testIndexFetcher(fetch))
 	f.planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return fetch() })
 	list := listOf(map[string]driverSpec{"gamma": {}})
 
@@ -315,9 +366,10 @@ func TestPlanRecordsTargetsOfExactVersionOnly(t *testing.T) {
 			pathArtifact(t, "linux_amd64", "gamma/a/gamma-linux.tar.gz", planHashA),
 			pathArtifact(t, "windows_amd64", "gamma/a/gamma-windows.tar.gz", planHashD),
 		}, result.Entry.Artifacts)
-		assert.Zero(t, f.indexCalls, "only the locked registry is queried")
+		assert.False(t, f.planner.indexLoaded, "only the locked registry is queried")
 	})
 
+	f = newPlanFixture(t)
 	f.planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) {
 		drivers, err := fetch()
 		if err != nil {
@@ -361,11 +413,12 @@ func TestPlanRejectsMalformedCurrentHash(t *testing.T) {
 
 func TestPlanUnknownDriverReportsRegistryErrors(t *testing.T) {
 	f := newPlanFixture(t)
-	inner := f.planner.index
-	f.planner.index = testIndexFetcher(func() ([]dbc.Driver, error) {
+	f.registries = append(f.registries, dbc.Registry{BaseURL: must(url.Parse("https://backup.example.com"))})
+	inner := f.defaultIndex
+	f.useIndex(testIndexFetcher(func() ([]dbc.Driver, error) {
 		drivers, _ := registryDrivers(inner())
 		return drivers, &dbc.RegistryIndexError{Registry: &dbc.Registry{BaseURL: must(url.Parse("https://backup.example.com"))}, Err: errors.New("timeout")}
-	})
+	}))
 	_, _, err := f.planner.plan(listOf(map[string]driverSpec{"missing": {}}), parsedLockFile{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "driver `missing` not found")
@@ -386,7 +439,7 @@ func TestPlanReplaysLockWithoutRegistryIndex(t *testing.T) {
 	assert.Equal(t, planHashA, pd.Package.ArchiveSHA256)
 	assert.Equal(t, "https://registry.example.com/alpha/1.0.0/alpha-linux.tar.gz", pd.Package.Path.String())
 	assert.Equal(t, lock.V2.Drivers[0], pd.Entry)
-	assert.Zero(t, f.indexCalls)
+	assert.False(t, f.planner.indexLoaded)
 	assert.Empty(t, f.boundIndexed)
 }
 
@@ -445,7 +498,7 @@ func TestPlanCompletesMissingTarget(t *testing.T) {
 	assert.Equal(t, existing, planned[0].Entry.Artifacts[0], "existing artifacts stay unchanged")
 	assert.Equal(t, planHashA, planned[0].Package.ArchiveSHA256)
 	assert.Equal(t, "1.0.0", planned[0].Package.Version.String())
-	assert.Zero(t, f.indexCalls, "only the bound registry's index is fetched")
+	assert.False(t, f.planner.indexLoaded, "only the bound registry's index is fetched")
 	require.Len(t, f.boundIndexed, 1)
 	assert.Equal(t, planRegistryURL.String(), f.boundIndexed[0].String())
 	assert.Len(t, lock.V2.Drivers[0].Artifacts, 1, "the lock that was read is not modified")
@@ -596,7 +649,9 @@ func TestPlanConstraintAndPrerelease(t *testing.T) {
 			planned, _, err := f.planner.plan(listOf(map[string]driverSpec{"alpha": tt.spec(t)}), tt.lock)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantVersion, planned[0].Package.Version.String())
-			assert.Equal(t, tt.wantIndex, f.indexCalls)
+			// A driver resolved again fetches only the registry with its
+			// recorded signer; any other the merged index.
+			assert.Equal(t, tt.wantIndex, len(f.boundIndexed))
 		})
 	}
 }
@@ -631,7 +686,7 @@ func TestPlanV1Lock(t *testing.T) {
 			require.Len(t, planned, 1)
 			assert.Equal(t, tt.wantVersion, planned[0].Package.Version.String())
 			assert.Equal(t, tt.wantProof, planned[0].LibrarySHA256)
-			assert.Equal(t, 1, f.indexCalls, "v1 entries are resolved from the index")
+			assert.True(t, f.planner.indexLoaded, "v1 entries are resolved from the index")
 			if tt.wantWarning == nil {
 				assert.Empty(t, warnings)
 				return
@@ -677,7 +732,7 @@ func TestPlanOrderIsDeterministic(t *testing.T) {
 // registry, the error names the driver that has no source.
 func TestPlanNamesTheDriverThatNeedsARegistry(t *testing.T) {
 	f := newPlanFixture(t)
-	f.planner.index = testIndexFetcher(func() ([]dbc.Driver, error) { return nil, errNoRegistries })
+	f.useIndex(testIndexFetcher(func() ([]dbc.Driver, error) { return nil, errNoRegistries }))
 	_, _, err := f.planner.plan(listOf(map[string]driverSpec{"alpha": {}}), parsedLockFile{})
 	require.ErrorIs(t, err, errNoRegistries)
 	assert.Contains(t, err.Error(), "driver alpha has no source, so it needs a registry")
@@ -685,7 +740,7 @@ func TestPlanNamesTheDriverThatNeedsARegistry(t *testing.T) {
 
 func TestPlanFailsWhenNoRegistryDelivers(t *testing.T) {
 	f := newPlanFixture(t)
-	f.planner.index = testIndexFetcher(func() ([]dbc.Driver, error) { return nil, errors.New("connection refused") })
+	f.useIndex(testIndexFetcher(func() ([]dbc.Driver, error) { return nil, errors.New("connection refused") }))
 	_, _, err := f.planner.plan(listOf(map[string]driverSpec{"alpha": {}}), parsedLockFile{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "error getting driver list")
@@ -774,7 +829,7 @@ func TestPlanRecordsAndPinsTheSigner(t *testing.T) {
 		planned, _, err := f.planner.plan(listOf(map[string]driverSpec{"alpha": {}}), lock)
 		require.NoError(t, err)
 		assert.Same(t, columnar, planned[0].Signer.key)
-		assert.Zero(t, f.indexCalls)
+		assert.False(t, f.planner.indexLoaded)
 	})
 
 	t.Run("completing a missing target keeps the signer", func(t *testing.T) {
@@ -795,7 +850,7 @@ func TestPlanRecordsAndPinsTheSigner(t *testing.T) {
 		assert.Contains(t, err.Error(), otherFingerprint)
 		assert.Contains(t, err.Error(), "the configuration of its source selects the signing key "+columnar.Fingerprint())
 		assert.Contains(t, err.Error(), "dbc lock --upgrade-driver alpha --allow-signer-change alpha")
-		assert.Zero(t, f.indexCalls)
+		assert.False(t, f.planner.indexLoaded)
 		assert.Empty(t, f.boundIndexed)
 	})
 
@@ -807,9 +862,12 @@ func TestPlanRecordsAndPinsTheSigner(t *testing.T) {
 		_, _, err := f.planner.plan(listOf(map[string]driverSpec{"alpha": spec}), v2Lock(d))
 		require.Error(t, err)
 		// The locked version no longer satisfies the constraint, so the driver
-		// is resolved again and would switch to the Columnar key.
-		assert.Contains(t, err.Error(), otherFingerprint)
-		assert.Contains(t, err.Error(), "would now be verified with the signing key "+columnar.Fingerprint())
+		// is resolved again, but only from registries with the locked key;
+		// the only registry now has the Columnar key.
+		assert.Contains(t, err.Error(), "no configured registry has the signer of the lock file (openpgp "+otherFingerprint+")")
+		assert.Contains(t, err.Error(), "is now configured with openpgp "+columnar.Fingerprint())
+		assert.False(t, f.planner.indexLoaded)
+		assert.Empty(t, f.boundIndexed)
 		assert.NotContains(t, err.Error(), "configuration of its source selects")
 		assert.Contains(t, err.Error(), "dbc lock --allow-signer-change alpha")
 	})
@@ -821,8 +879,8 @@ func TestPlanFallbackRegistryReplay(t *testing.T) {
 	require.NoError(t, err)
 	f.registries = append(f.registries, dbc.Registry{BaseURL: fallbackURL})
 	fallbackRegistry := f.registries[1]
-	originalIndex := f.planner.index
-	f.planner.index = testIndexFetcher(func() ([]dbc.Driver, error) {
+	originalIndex := f.defaultIndex
+	f.useIndex(testIndexFetcher(func() ([]dbc.Driver, error) {
 		drivers, err := registryDrivers(originalIndex())
 		if err != nil {
 			return nil, err
@@ -832,7 +890,7 @@ func TestPlanFallbackRegistryReplay(t *testing.T) {
 		first.PkgInfo = nil
 		drivers[0].Registry = &fallbackRegistry
 		return []dbc.Driver{first, drivers[0]}, nil
-	})
+	}))
 	list := listOf(map[string]driverSpec{"alpha": {}})
 	planned, _, err := f.planner.plan(list, parsedLockFile{})
 	require.NoError(t, err)
@@ -840,17 +898,26 @@ func TestPlanFallbackRegistryReplay(t *testing.T) {
 	// we should have used the fallback registry
 	assert.Equal(t, fallbackURL.String(), planned[0].Entry.Source.URL)
 
+	// Each later plan is a new operation, which fetches the indexes again.
+	newOperation := func() {
+		f.planner.indexLoaded, f.planner.mergedIndex, f.planner.indexErr = false, nil, nil
+		f.planner.indexes, f.boundIndexed = nil, nil
+	}
+
 	// swap the registry order
 	f.registries[0], f.registries[1] = f.registries[1], f.registries[0]
 
-	// we should still use the same registry
+	// we should still use the same registry, without fetching any index
+	newOperation()
 	replayed, _, err := f.planner.plan(list, v2Lock(planned[0].Entry))
 	require.NoError(t, err)
 	assert.Equal(t, planned[0].Entry, replayed[0].Entry)
-	assert.Equal(t, 1, f.indexCalls)
+	assert.Empty(t, f.boundIndexed)
+	assert.False(t, f.planner.indexLoaded)
 
 	incomplete := planned[0].Entry
 	incomplete.Artifacts = nil
+	newOperation()
 	boundIndex := f.planner.registryIndex
 	f.planner.registryIndex = testSingleIndexFetcher(func(registry dbc.Registry) ([]dbc.Driver, error) {
 		drivers, err := registryDrivers(boundIndex(registry))
@@ -866,7 +933,7 @@ func TestPlanFallbackRegistryReplay(t *testing.T) {
 	assert.Equal(t, planned[0].Entry.Source, completed[0].Entry.Source)
 	require.Len(t, f.boundIndexed, 1)
 	assert.Equal(t, fallbackURL.String(), f.boundIndexed[0].String())
-	assert.Equal(t, 1, f.indexCalls)
+	assert.False(t, f.planner.indexLoaded)
 }
 
 // signedRegistryFixture is a plan fixture whose one registry has the given
@@ -932,7 +999,7 @@ func TestPlanUsesTheKeyOfTheRegistry(t *testing.T) {
 			_, _, err = f.planner.plan(alpha, v2Lock(planned[0].Entry))
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.want)
-			assert.Zero(t, f.indexCalls)
+			assert.False(t, f.planner.indexLoaded)
 			assert.Empty(t, f.boundIndexed)
 		})
 	}
@@ -947,7 +1014,7 @@ func TestPlanUsesTheKeyOfTheRegistry(t *testing.T) {
 		spec := driverSpec{Version: constraint(t, ">=1.1")}
 		_, _, err = signedRegistryFixture(t, dbc.Unsigned()).planner.plan(listOf(map[string]driverSpec{"alpha": spec}), v2Lock(d))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "would now be verified with no signing key")
+		assert.Contains(t, err.Error(), "is now configured as unsigned")
 	})
 
 	t.Run("a key that cannot be loaded fails before any registry access", func(t *testing.T) {
@@ -967,7 +1034,7 @@ func TestPlanUsesTheKeyOfTheRegistry(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, os.ErrNotExist)
 		assert.Contains(t, err.Error(), "could not load the signing key")
-		assert.Zero(t, f.indexCalls)
+		assert.False(t, f.planner.indexLoaded)
 		assert.Empty(t, f.boundIndexed)
 
 		_, _, err = f.planner.plan(alpha, parsedLockFile{})
@@ -1012,8 +1079,8 @@ func TestPlanFallbackRegistryUsesItsKey(t *testing.T) {
 		f := newPlanFixture(t)
 		f.registries[0].Signing = first
 		f.registries = append(f.registries, dbc.Registry{BaseURL: fallbackURL, Signing: fallback})
-		originalIndex := f.planner.index
-		f.planner.index = testIndexFetcher(func() ([]dbc.Driver, error) {
+		originalIndex := f.defaultIndex
+		f.useIndex(testIndexFetcher(func() ([]dbc.Driver, error) {
 			drivers, err := registryDrivers(originalIndex())
 			if err != nil {
 				return nil, err
@@ -1023,7 +1090,7 @@ func TestPlanFallbackRegistryUsesItsKey(t *testing.T) {
 			fallback := f.registries[1]
 			drivers[0].Registry = &fallback
 			return []dbc.Driver{first, drivers[0]}, nil
-		})
+		}))
 		return f
 	}
 
@@ -1064,35 +1131,48 @@ func TestPlanKeepsTheUnsignedRegistryOfALockEntry(t *testing.T) {
 	upgrade := func(source *driverSource) DriversList {
 		return listOf(map[string]driverSpec{"alpha": {Version: constraint(t, ">=1.1.0"), Source: source}})
 	}
-	// fixture configures the lock's registry and another one with policy;
-	// the merged index lists alpha only in the other registry when moved.
+	// fixture configures the lock's registry and another one with policy,
+	// which both list alpha; only the other one does when moved.
 	fixture := func(t *testing.T, policy dbc.SigningPolicy, moved bool) *planFixture {
 		f := newPlanFixture(t)
 		f.registries[0].Signing = policy
 		f.registries = append(f.registries, dbc.Registry{BaseURL: otherURL, Signing: policy})
-		if moved {
-			original := f.planner.index
-			f.planner.index = testIndexFetcher(func() ([]dbc.Driver, error) {
-				drivers, err := registryDrivers(original())
-				other := f.registries[1]
-				for i := range drivers {
-					drivers[i].Registry = &other
-				}
-				return drivers, err
-			})
-		}
+		original := f.defaultIndex
+		f.useIndex(testIndexFetcher(func() ([]dbc.Driver, error) {
+			drivers, err := registryDrivers(original())
+			other := f.registries[1]
+			copies := slices.Clone(drivers)
+			for i := range copies {
+				copies[i].Registry = &other
+			}
+			if moved {
+				return copies, err
+			}
+			return append(drivers, copies...), err
+		}))
 		return f
 	}
 	entry := lockedAlpha("1.0.0", pathArtifact(t, planTarget, "alpha/1.0.0/alpha-linux.tar.gz", planHashA))
 	unsignedEntry := entry
 	unsignedEntry.Signer = lockedSigner{Type: lockSignerNone}
 
-	// The merged index now has alpha from another unsigned registry only.
+	// Only another unsigned registry has alpha now. It is not searched, as
+	// it is another signer.
 	f := fixture(t, dbc.Unsigned(), true)
 	_, _, err := f.planner.plan(upgrade(nil), v2Lock(unsignedEntry))
+	require.ErrorIs(t, err, dbc.ErrPackageMiss)
+	assert.Contains(t, err.Error(), "only the registries with the signer of the lock file (the unsigned registry "+planRegistryURL.String()+") were searched")
+	// The constraint already resolves the driver again, so no upgrade option.
+	assert.Contains(t, err.Error(), "run `dbc lock --allow-signer-change alpha`; to move it to another unsigned registry, first set the driver's source to that registry")
+	assert.Equal(t, []*url.URL{planRegistryURL}, f.boundIndexed)
+
+	// Approving the change searches every registry, but moving between
+	// unsigned registries still needs the destination declared.
+	f = fixture(t, dbc.Unsigned(), true)
+	f.planner.update.allowSigners = lockDriverNames{"alpha"}
+	_, _, err = f.planner.plan(upgrade(nil), v2Lock(unsignedEntry))
 	require.ErrorContains(t, err, "would now come from the unsigned registry "+otherURL.String())
 	assert.Contains(t, err.Error(), "declare the destination registry")
-	assert.Contains(t, err.Error(), "dbc lock --allow-signer-change alpha")
 
 	// Choosing the other registry as the source does not allow it either.
 	f = fixture(t, dbc.Unsigned(), false)
@@ -1128,7 +1208,7 @@ func TestPlanMissingV1VersionStopsMigration(t *testing.T) {
 			pin := semver.MustParse("1.0.0+unlisted")
 			lock := v1Lock(lockInfo{Name: "alpha", Version: pin, Platform: planTarget, Checksum: planHashE})
 			planned, _, err := f.planner.plan(list, lock)
-			assert.Equal(t, 1, f.indexCalls)
+			assert.True(t, f.planner.indexLoaded)
 			require.ErrorContains(t, err, "version 1.0.0+unlisted recorded in the version 1 lock file was not found")
 			assert.ErrorContains(t, err, "run `dbc lock --upgrade-driver alpha`")
 			assert.Empty(t, planned)
@@ -1147,14 +1227,15 @@ func TestPlanMissingV1VersionStopsMigration(t *testing.T) {
 
 func TestPlanMissingV1DriverReportsUnavailableRegistry(t *testing.T) {
 	f := newPlanFixture(t)
-	inner := f.planner.index
-	f.planner.index = testIndexFetcher(func() ([]dbc.Driver, error) {
+	f.registries = append(f.registries, dbc.Registry{BaseURL: must(url.Parse("https://backup.example.com"))})
+	inner := f.defaultIndex
+	f.useIndex(testIndexFetcher(func() ([]dbc.Driver, error) {
 		drivers, _ := registryDrivers(inner())
 		return drivers, &dbc.RegistryIndexError{
 			Registry: &dbc.Registry{BaseURL: must(url.Parse("https://backup.example.com"))},
 			Err:      errors.New("timeout"),
 		}
-	})
+	}))
 	list := listWithPlatforms([]string{planTarget}, map[string]driverSpec{"missing": {}})
 	lock := v1Lock(lockInfo{Name: "missing", Version: semver.MustParse("1.0.0")})
 	_, _, err := f.planner.plan(list, lock)

@@ -16,6 +16,7 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -80,7 +81,10 @@ func TestPlanLockUpgradesSelectedDrivers(t *testing.T) {
 			require.Len(t, planned, 2)
 			assert.Equal(t, tc.alpha, planned[0].Entry.Version)
 			assert.Equal(t, tc.beta, planned[1].Entry.Version)
-			assert.Empty(t, f.boundIndexed)
+			// Only the registry with the locked signer is searched, once
+			// for every driver resolved again.
+			assert.False(t, f.planner.indexLoaded)
+			assert.Equal(t, []*url.URL{planRegistryURL}, f.boundIndexed)
 			if !tc.update.all {
 				assert.Equal(t, beta, planned[1].Entry)
 			}
@@ -145,7 +149,7 @@ func TestPlanLockUpgradeReusesArtifactPins(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPlanFixture(t)
 			f.planner.update.all = true
-			f.planner.index = updateTestIndex(f.registries[0], fmt.Sprintf(`drivers:
+			f.useIndex(updateTestIndex(f.registries[0], fmt.Sprintf(`drivers:
   - path: alpha
     pkginfo:
       - version: 1.0.0
@@ -154,7 +158,7 @@ func TestPlanLockUpgradeReusesArtifactPins(t *testing.T) {
             url: alpha/1.0.0/alpha-linux.tar.gz
 %s          - platform: macos_arm64
             url: alpha/1.0.0/alpha-macos.tar.gz
-%s`, optionalTestHash(tc.hostHash), optionalTestHash(tc.otherHash)))
+%s`, optionalTestHash(tc.hostHash), optionalTestHash(tc.otherHash))))
 			specs := map[string]driverSpec{"alpha": {}}
 			list := listOf(specs)
 			if tc.declared {
@@ -208,14 +212,14 @@ func TestPlanLockUpgradeRetainsUnreplacedArtifacts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPlanFixture(t)
 			f.planner.update.all = true
-			f.planner.index = updateTestIndex(f.registries[0], `drivers:
+			f.useIndex(updateTestIndex(f.registries[0], `drivers:
   - path: alpha
     pkginfo:
       - version: 1.0.0
         packages:
           - platform: linux_amd64
             url: alpha-linux.tar.gz
-`+optionalTestHash(planHashA)+tc.packages)
+`+optionalTestHash(planHashA)+tc.packages))
 			old := v2Lock(lockedAlpha("1.0.0", host, other))
 			specs := map[string]driverSpec{"alpha": {}}
 			list := listOf(specs)
@@ -251,14 +255,14 @@ func TestPlanLockUpgradeRetainsPinsAtSharedLocation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPlanFixture(t)
 			f.planner.update.all = true
-			f.planner.index = updateTestIndex(f.registries[0], `drivers:
+			f.useIndex(updateTestIndex(f.registries[0], `drivers:
   - path: alpha
     pkginfo:
       - version: 1.0.0
         packages:
           - platform: linux_amd64
             url: shared.tar.gz
-`+optionalTestHash(tc.hash))
+`+optionalTestHash(tc.hash)))
 			old := pathArtifact(t, "macos_arm64", "shared.tar.gz", planHashA)
 			old.Location = resolution.ArtifactLocation{Kind: resolution.ArtifactLocationURL, Value: planRegistryURL.String() + "/shared.tar.gz"}
 			lock := v2Lock(lockedAlpha("1.0.0", old))
@@ -300,7 +304,7 @@ func TestPlanLockUpgradeChangesVersionOrSourceWithoutReusingPins(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPlanFixture(t)
 			f.planner.update.drivers = lockDriverNames{"alpha"}
-			f.planner.index = updateTestIndex(f.registries[0], fmt.Sprintf(`drivers:
+			f.useIndex(updateTestIndex(f.registries[0], fmt.Sprintf(`drivers:
   - path: alpha
     pkginfo:
       - version: %s
@@ -308,7 +312,7 @@ func TestPlanLockUpgradeChangesVersionOrSourceWithoutReusingPins(t *testing.T) {
           - platform: linux_amd64
             url: alpha.tar.gz
             hash: sha256:%s
-`, tc.version, planHashB))
+`, tc.version, planHashB)))
 			other := pathArtifact(t, "macos_arm64", "alpha-macos.tar.gz", planHashC)
 			old := lockedAlpha("1.0.0+a", pathArtifact(t, planTarget, tc.oldLocation, planHashA), other)
 			old.Source.URL = tc.oldRegistry
@@ -322,7 +326,10 @@ func TestPlanLockUpgradeChangesVersionOrSourceWithoutReusingPins(t *testing.T) {
 			} else {
 				assert.Len(t, planned[0].Entry.Artifacts, 1)
 			}
-			assert.Empty(t, f.boundIndexed)
+			// The registry with the locked signer is searched, also when
+			// the locked registry is no longer configured.
+			assert.False(t, f.planner.indexLoaded)
+			assert.Equal(t, []*url.URL{planRegistryURL}, f.boundIndexed)
 			assert.Contains(t, strings.Join(planned[0].lockNotices, "\n"), tc.notice)
 		})
 	}

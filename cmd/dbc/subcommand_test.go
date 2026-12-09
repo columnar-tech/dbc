@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -99,6 +100,42 @@ func withRegistries(base baseModel) baseModel {
 	return base
 }
 
+// fetchedBaseModel serves the drivers of fetch from the test registry, both
+// as the merged index and as the index of that registry.
+func fetchedBaseModel(fetch func() ([]dbc.Driver, error)) baseModel {
+	return useDrivers(baseModel{downloadPkg: downloadTestPkg}, fetch)
+}
+
+// useDrivers serves the drivers of fetch from the registries of base, the
+// test registry unless base lists others: both as the merged index, which
+// search, info and install use, and as the index of each registry, which
+// add, lock and sync use. A failure of fetch is a failure of every registry.
+func useDrivers(base baseModel, fetch func() ([]dbc.Driver, error)) baseModel {
+	if base.getRegistries == nil {
+		base = withRegistries(base)
+	}
+	base.getDriverRegistry = testIndexFetcher(fetch)
+	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return fetch() })
+	return base
+}
+
+// withUnavailableRegistry configures a registry at u after those of base,
+// whose index cannot be fetched: fetching it fails with err.
+func withUnavailableRegistry(base baseModel, u *url.URL, err error) baseModel {
+	registries, fetch := base.getRegistries, base.getRegistryIndex
+	base.getRegistries = func() ([]dbc.Registry, error) {
+		configured, cfgErr := registries()
+		return append(slices.Clone(configured), dbc.Registry{BaseURL: u}), cfgErr
+	}
+	base.getRegistryIndex = func(r dbc.Registry) (dbc.Index, error) {
+		if r.BaseURL.String() == u.String() {
+			return nil, err
+		}
+		return fetch(r)
+	}
+	return base
+}
+
 // openTestdataCopy returns a private copy of a testdata file in its own
 // directory, like a real download, so callers may remove it.
 func openTestdataCopy(name string) (*os.File, error) {
@@ -143,6 +180,8 @@ type SubcommandTestSuite struct {
 	suite.Suite
 
 	getDriverRegistryFn func() (dbc.Index, error)
+	listRegistriesFn    func() ([]dbc.Registry, error)
+	registryIndexFn     func(dbc.Registry) (dbc.Index, error)
 	openBrowserFn       func(string) error
 	tempdir             string
 
@@ -151,7 +190,12 @@ type SubcommandTestSuite struct {
 
 func (suite *SubcommandTestSuite) SetupSuite() {
 	suite.getDriverRegistryFn = getDriverRegistry
-	getDriverRegistry = testIndexFetcher(getTestDriverRegistry)
+	suite.listRegistriesFn = listRegistries
+	suite.registryIndexFn = getSingleRegistryIndex
+	test := testBaseModel()
+	getDriverRegistry = test.getDriverRegistry
+	listRegistries = test.getRegistries
+	getSingleRegistryIndex = test.getRegistryIndex
 	suite.openBrowserFn = openBrowserFunc
 
 	if suite.configLevel == config.ConfigUnknown {
@@ -167,6 +211,8 @@ func (suite *SubcommandTestSuite) SetupTest() {
 
 func (suite *SubcommandTestSuite) TearDownSuite() {
 	getDriverRegistry = suite.getDriverRegistryFn
+	listRegistries = suite.listRegistriesFn
+	getSingleRegistryIndex = suite.registryIndexFn
 	openBrowserFunc = suite.openBrowserFn
 }
 

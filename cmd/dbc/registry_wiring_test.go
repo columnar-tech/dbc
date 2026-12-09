@@ -621,7 +621,7 @@ func TestAddDoesNotHoldLockDuringRegistryLookup(t *testing.T) {
 	done := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: testIndexFetcher(slowRegistry), downloadPkg: downloadTestPkg},
+			fetchedBaseModel(slowRegistry),
 		)
 		done <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -674,7 +674,7 @@ func TestAddPreservesConcurrentDriverEdits(t *testing.T) {
 	done := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: testIndexFetcher(slowRegistry), downloadPkg: downloadTestPkg},
+			fetchedBaseModel(slowRegistry),
 		)
 		done <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -726,7 +726,7 @@ func TestAddAbortsOnConcurrentRegistryConfigChange(t *testing.T) {
 	done := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: testIndexFetcher(slowRegistry), downloadPkg: downloadTestPkg},
+			fetchedBaseModel(slowRegistry),
 		)
 		done <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -790,7 +790,7 @@ func TestAddInitialReadIsAtomicAgainstTornState(t *testing.T) {
 	addDone := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg},
+			fetchedBaseModel(getTestDriverRegistry),
 		)
 		addDone <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -865,7 +865,7 @@ func TestAddInitialReadBlocksWhileLockHeld(t *testing.T) {
 	addDone := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: testIndexFetcher(slowRegistry), downloadPkg: downloadTestPkg},
+			fetchedBaseModel(slowRegistry),
 		)
 		addDone <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd

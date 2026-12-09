@@ -89,7 +89,7 @@ func (suite *SubcommandTestSuite) TestRemove_JSON() {
 		Path:   filepath.Join(suite.tempdir, "dbc.toml"),
 		Driver: []string{"test-driver-1"},
 	}.GetModelCustom(
-		baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
+		fetchedBaseModel(getTestDriverRegistry))
 	suite.runCmd(m)
 
 	m = RemoveCmd{
@@ -97,7 +97,7 @@ func (suite *SubcommandTestSuite) TestRemove_JSON() {
 		Driver: "test-driver-1",
 		Json:   true,
 	}.GetModelCustom(
-		baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
+		fetchedBaseModel(getTestDriverRegistry))
 
 	out := suite.runCmd(m)
 
@@ -120,14 +120,14 @@ func (suite *SubcommandTestSuite) TestRemove_JSON_DriverNotFound() {
 	m = AddCmd{
 		Path:   filepath.Join(suite.tempdir, "dbc.toml"),
 		Driver: []string{"test-driver-1"},
-	}.GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
+	}.GetModelCustom(fetchedBaseModel(getTestDriverRegistry))
 	suite.runCmd(m)
 
 	m = RemoveCmd{
 		Path:   filepath.Join(suite.tempdir, "dbc.toml"),
 		Driver: "nonexistent-driver",
 		Json:   true,
-	}.GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
+	}.GetModelCustom(fetchedBaseModel(getTestDriverRegistry))
 	out := suite.runCmdErr(m)
 	suite.assertJSONErrorEnvelope(out, "remove_failed")
 }

@@ -189,7 +189,7 @@ func (m addModel) Init() tea.Cmd {
 
 		// Fetch each index only if a requested driver needs it.
 		planner := syncPlanner{
-			registries: m.getRegistries, index: m.getDriverRegistry, registryIndex: m.getRegistryIndex,
+			registries: m.getRegistries, registryIndex: m.getRegistryIndex, noRegistries: errNoRegistries,
 		}
 		var registryNotice string
 

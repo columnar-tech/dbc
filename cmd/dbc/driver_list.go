@@ -379,7 +379,6 @@ func GetDriverList(fname string) ([]dbc.PkgInfo, error) {
 	ctx := context.Background()
 	planner := syncPlanner{
 		registries: configured,
-		index:      func() (dbc.Index, error) { return client.FetchIndex(ctx) },
 		registryIndex: func(reg dbc.Registry) (dbc.Index, error) {
 			return client.FetchRegistryIndex(ctx, reg.BaseURL)
 		},
