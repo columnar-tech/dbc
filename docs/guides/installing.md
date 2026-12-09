@@ -143,7 +143,7 @@ dbc doesn't offer a specific "update" or "upgrade" command but `dbc install` can
 
 For example, if you were to run `dbc install mysql` and get version 0.1.0, if — at some point in the future — version 0.2.0 were to be released, re-running `dbc install mysql` would upgrade your installed version to 0.2.0.
 
-If the selected version is already installed, dbc keeps it when it can reuse the installed package. dbc installs it again to record the request if the version constraint, `--pre`, registry or signing key differs, or to verify its signature if it was installed without verification.
+If the selected version is already installed, dbc keeps it when it can reuse the installed package and `--registry` is not given. dbc installs it again to record the request if the version constraint, `--pre`, registry or signing key differs, or to verify its signature if it was installed without verification.
 
 !!! note
 
