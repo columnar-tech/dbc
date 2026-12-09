@@ -484,11 +484,29 @@ func TestCheckInstalledRequest(t *testing.T) {
 
 func TestReadInstallationRequestRegistrationErrors(t *testing.T) {
 	requireReuseSupported(t)
-	t.Run("unreadable registration", func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		manifest string
+	}{
+		{"invalid TOML", "not toml ["},
+		{"missing required field", "version = '1.0.0'"},
+		{"invalid field type", "name = 42"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
+			require.NoError(t, os.WriteFile(filepath.Join(cfg.Location, "driver.toml"), []byte(tc.manifest), 0o644))
+			_, err := ReadInstallationRequest(t.Context(), cfg, "driver")
+			assert.ErrorIs(t, err, ErrInvalidRegistration)
+		})
+	}
+	t.Run("unsupported manifest version", func(t *testing.T) {
 		cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
-		require.NoError(t, os.WriteFile(filepath.Join(cfg.Location, "driver.toml"), []byte("not toml ["), 0o644))
-		_, err := ReadInstallationRequest(context.Background(), cfg, "driver")
-		assert.Error(t, err, "a registration that cannot be read is not a missing one")
+		// A future schema can also change the type of a known field.
+		manifest := []byte("manifest_version = 999\nname = 42")
+		require.NoError(t, os.WriteFile(filepath.Join(cfg.Location, "driver.toml"), manifest, 0o644))
+		_, err := ReadInstallationRequest(t.Context(), cfg, "driver")
+		assert.ErrorContains(t, err, "manifest version 999 is unsupported")
+		assert.NotErrorIs(t, err, ErrInvalidRegistration)
 	})
 	t.Run("registration that is not a regular file", func(t *testing.T) {
 		cfg := Config{Level: ConfigEnv, Location: t.TempDir()}

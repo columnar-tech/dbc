@@ -30,6 +30,9 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc/internal/winregroot"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -304,13 +307,55 @@ func TestWindowsRegistrationMissingValueIsNotMissingRegistration(t *testing.T) {
 	}
 
 	_, err = decodeDriverInfoKey(key, "driver", ConfigUser)
-	if err == nil {
-		t.Fatal("a registration without a name decoded")
-	}
+	require.ErrorIs(t, err, ErrInvalidRegistration)
 	if errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a missing value reads as a missing registration: %v", err)
 	}
 	if _, err := registry.OpenKey(parent, "other", registry.READ); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a missing key should match fs.ErrNotExist: %v", err)
 	}
+}
+
+func TestWindowsReadInstallationRequestRegistrationErrors(t *testing.T) {
+	cfg := Config{Level: ConfigUser, Location: t.TempDir()}
+	drivers, _, err := registry.CreateKey(winregroot.UserRoot(), regKeyADBC, registry.ALL_ACCESS)
+	require.NoError(t, err)
+	defer drivers.Close()
+	const id = "dbc-invalid-installation-request-test"
+	result, err := ReadInstallationRequest(t.Context(), cfg, id)
+	require.NoError(t, err)
+	assert.Equal(t, InstallationRequestNoRegistration, result.Status)
+
+	key, _, err := registry.CreateKey(drivers, id, registry.ALL_ACCESS)
+	require.NoError(t, err)
+	defer func() {
+		assert.NoError(t, key.Close())
+		assert.NoError(t, registry.DeleteKey(drivers, id))
+	}()
+
+	_, err = ReadInstallationRequest(t.Context(), cfg, id)
+	assert.ErrorIs(t, err, ErrInvalidRegistration)
+	assert.NotErrorIs(t, err, fs.ErrNotExist)
+
+	require.NoError(t, key.SetStringValue("name", "Driver"))
+	require.NoError(t, key.SetStringValue("driver", "driver.dll"))
+	require.NoError(t, key.SetStringValue("version", "invalid"))
+	_, err = ReadInstallationRequest(t.Context(), cfg, id)
+	assert.ErrorIs(t, err, ErrInvalidRegistration)
+
+	require.NoError(t, key.SetDWordValue("version", 1))
+	_, err = ReadInstallationRequest(t.Context(), cfg, id)
+	assert.ErrorIs(t, err, ErrInvalidRegistration)
+	assert.ErrorIs(t, err, registry.ErrUnexpectedType)
+
+	require.NoError(t, key.SetDWordValue("manifest_version", currentManifestVersion+1))
+	_, err = ReadInstallationRequest(t.Context(), cfg, id)
+	assert.ErrorContains(t, err, "manifest version")
+	assert.NotErrorIs(t, err, ErrInvalidRegistration)
+}
+
+func TestWindowsRegistrationValueAccessError(t *testing.T) {
+	err := registrationValueReadError("name", true, windows.ERROR_ACCESS_DENIED)
+	assert.ErrorIs(t, err, windows.ERROR_ACCESS_DENIED)
+	assert.NotErrorIs(t, err, ErrInvalidRegistration)
 }

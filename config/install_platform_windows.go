@@ -265,11 +265,14 @@ func lookupPrimaryRuntimeRegistration(cfg Config, registrationLocation, runtimeI
 		return DriverInfo{}, false, fmt.Errorf("open registration of %s: %w", runtimeID, err)
 	}
 	registration, readErr := decodeDriverInfoKey(key, runtimeID, cfg.Level)
-	if err := errors.Join(readErr, key.Close()); err != nil {
-		return DriverInfo{}, false, fmt.Errorf("read registration of %s: %w", runtimeID, err)
+	if err := key.Close(); err != nil {
+		return DriverInfo{}, false, fmt.Errorf("close registration of %s: %w", runtimeID, err)
+	}
+	if readErr != nil {
+		return DriverInfo{}, false, fmt.Errorf("read registration of %s: %w", runtimeID, readErr)
 	}
 	if registration.ID != runtimeID {
-		return DriverInfo{}, false, fmt.Errorf("the registration of %s names another driver", runtimeID)
+		return DriverInfo{}, false, fmt.Errorf("%w: the registration of %s names another driver", ErrInvalidRegistration, runtimeID)
 	}
 	return registration, true, nil
 }

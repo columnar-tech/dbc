@@ -15,11 +15,13 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -27,6 +29,7 @@ import (
 	"time"
 
 	"github.com/columnar-tech/dbc/internal/hostpath"
+	"github.com/pelletier/go-toml/v2"
 )
 
 func fileRegistrationNamespaceIdentity(path string, windows bool) string {
@@ -269,14 +272,26 @@ func readRegistrationManifest(path, id string) (Manifest, error) {
 		}
 		return Manifest{}, errors.Join(fmt.Errorf("verify registration %s: %w", path, statErr), closeErr)
 	}
-	manifest, decodeErr := decodeManifest(file, id, true)
-	closeErr := file.Close()
-	if decodeErr != nil || closeErr != nil || manifest.ID != id {
-		cause := errors.Join(decodeErr, closeErr)
-		if cause == nil {
-			cause = errors.New("registration identity does not match its filename")
+	data, readErr := io.ReadAll(file)
+	if err := errors.Join(readErr, file.Close()); err != nil {
+		return Manifest{}, fmt.Errorf("read registration %s: %w", path, err)
+	}
+
+	manifest, err := decodeManifest(bytes.NewReader(data), id, true)
+	if err != nil {
+		// A newer manifest can fail decoding into the current schema before
+		// decodeManifest reaches its version check.
+		var header struct {
+			ManifestVersion int64 `toml:"manifest_version"`
 		}
-		return Manifest{}, fmt.Errorf("decode registration %s: %w", path, cause)
+		if toml.Unmarshal(data, &header) == nil && header.ManifestVersion > currentManifestVersion {
+			return Manifest{}, fmt.Errorf("decode registration %s: manifest version %d is unsupported, only %d and lower are supported by this version of dbc",
+				path, header.ManifestVersion, currentManifestVersion)
+		}
+		return Manifest{}, fmt.Errorf("decode registration %s: %w: %w", path, ErrInvalidRegistration, err)
+	}
+	if manifest.ID != id {
+		return Manifest{}, fmt.Errorf("decode registration %s: %w: registration identity does not match its filename", path, ErrInvalidRegistration)
 	}
 	return manifest, nil
 }

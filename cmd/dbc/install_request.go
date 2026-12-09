@@ -96,12 +96,15 @@ type sameVersionDecision struct {
 // one registered by hand, is left in place, as dbc always did, if it still
 // has that version. A driver that dbc installed there is kept only if its
 // current generation is pkg, installed with an equal request, as
-// config.CheckInstalledRequest checks with verifier; otherwise, or when the
-// platform cannot check it, it is installed again, which records the
-// request of this install.
+// config.CheckInstalledRequest checks with verifier. A mismatch, a malformed
+// primary registration, or an unsupported platform allows a new install at
+// the primary location. Other registration and lock errors are returned.
 func decideSameVersion(ctx context.Context, cfg config.Config, driver string, pkg dbc.PkgInfo, request *config.InstallationRequest, verifier config.PackageVerifier) (sameVersionDecision, error) {
 	installed, err := config.ReadInstallationRequest(ctx, cfg, driver)
-	if errors.Is(err, config.ErrInstallationRequestUnsupported) {
+	if errors.Is(err, config.ErrInstallationRequestUnsupported) || errors.Is(err, config.ErrInvalidRegistration) {
+		if err := ctx.Err(); err != nil {
+			return sameVersionDecision{}, err
+		}
 		return sameVersionDecision{}, nil
 	}
 	if err != nil {

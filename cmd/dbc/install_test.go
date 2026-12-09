@@ -231,7 +231,9 @@ func TestConflictIsInInstallRoot(t *testing.T) {
 }
 
 func (suite *SubcommandTestSuite) TestInstallSameVersionOnSecondaryRootSkipsDownload() {
+	primary := filepath.Join(suite.tempdir, "primary")
 	secondary := filepath.Join(suite.tempdir, "secondary")
+	suite.Require().NoError(os.Mkdir(primary, 0o755))
 	suite.Require().NoError(os.MkdirAll(secondary, 0o755))
 	suite.T().Setenv("ADBC_DRIVER_PATH", secondary)
 
@@ -239,7 +241,7 @@ func (suite *SubcommandTestSuite) TestInstallSameVersionOnSecondaryRootSkipsDown
 		GetModelCustom(testBaseModel())
 	suite.runCmd(oldInstall)
 
-	suite.T().Setenv("ADBC_DRIVER_PATH", suite.tempdir+string(os.PathListSeparator)+secondary)
+	suite.T().Setenv("ADBC_DRIVER_PATH", primary+string(os.PathListSeparator)+secondary)
 	downloads := 0
 	base := baseModel{
 		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
@@ -254,6 +256,7 @@ func (suite *SubcommandTestSuite) TestInstallSameVersionOnSecondaryRootSkipsDown
 
 	suite.Contains(out, "already installed")
 	suite.Zero(downloads, "same-version install on a secondary root should skip before download")
+	suite.NoFileExists(filepath.Join(primary, "test-driver-1.toml"))
 	active, err := config.GetDriver(config.Get()[config.ConfigEnv], "test-driver-1")
 	suite.Require().NoError(err)
 	activeLibrary := active.Driver.Shared.Get(config.PlatformTuple())
@@ -262,6 +265,35 @@ func (suite *SubcommandTestSuite) TestInstallSameVersionOnSecondaryRootSkipsDown
 	suite.False(filepath.IsAbs(relativeActiveLibrary) || relativeActiveLibrary == ".." ||
 		strings.HasPrefix(relativeActiveLibrary, ".."+string(os.PathSeparator)),
 		"same-version install should keep using the secondary root: %s", activeLibrary)
+}
+
+func (suite *SubcommandTestSuite) TestInstallSameVersionRepairsBrokenPrimaryRegistration() {
+	primary := filepath.Join(suite.tempdir, "primary")
+	secondary := filepath.Join(suite.tempdir, "secondary")
+	suite.Require().NoError(os.Mkdir(primary, 0o755))
+	suite.Require().NoError(os.Mkdir(secondary, 0o755))
+
+	install := InstallCmd{Driver: "test-driver-1=1.0.0", Level: config.ConfigEnv}
+	suite.T().Setenv("ADBC_DRIVER_PATH", secondary)
+	suite.runCmd(install.GetModelCustom(testBaseModel()))
+	secondaryManifest := filepath.Join(secondary, "test-driver-1.toml")
+	original, err := os.ReadFile(secondaryManifest)
+	suite.Require().NoError(err)
+
+	suite.T().Setenv("ADBC_DRIVER_PATH", primary+string(os.PathListSeparator)+secondary)
+	suite.Require().NoError(os.WriteFile(filepath.Join(primary, "test-driver-1.toml"), []byte("version = \"1.0.0\"\n"), 0o644))
+	out := suite.runCmd(install.GetModelCustom(testBaseModel()))
+	suite.Contains(out, "Installed test-driver-1 1.0.0")
+
+	cfg := config.Config{Level: config.ConfigEnv, Location: primary}
+	request, err := config.ReadInstallationRequest(suite.T().Context(), cfg, "test-driver-1")
+	suite.Require().NoError(err)
+	suite.Equal(config.InstallationRequestRecorded, request.Status)
+	suite.Require().NotNil(request.Version)
+	suite.Equal("1.0.0", request.Version.String())
+	unchanged, err := os.ReadFile(secondaryManifest)
+	suite.Require().NoError(err)
+	suite.Equal(original, unchanged)
 }
 
 func (suite *SubcommandTestSuite) TestInstallVenv() {

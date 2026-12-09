@@ -74,12 +74,17 @@ type InstalledInstallationRequest struct {
 // platforms where install receipts cannot be read safely.
 var ErrInstallationRequestUnsupported = errors.New("reading installation requests is not supported on this platform")
 
+// ErrInvalidRegistration marks a registration whose contents are malformed.
+// It does not mark I/O failures or unsupported manifest versions.
+var ErrInvalidRegistration = errors.New("invalid registration")
+
 // ReadInstallationRequest reads the installation request of runtimeID from
 // the install receipt of the generation that its primary registration at
 // cfg's level points to. It takes the driver and registration namespace
-// locks, and returns an error when it cannot or cannot inspect the install
-// location, as well as for invalid input and cancellation; what it finds about the driver is in the status. It
-// never modifies installation state.
+// locks. It returns errors for invalid input, cancellation, and failures to
+// lock or inspect the installation. A malformed primary registration returns
+// an error matching ErrInvalidRegistration. Receipt and request problems are
+// reported in the status. It never modifies installation state.
 func ReadInstallationRequest(ctx context.Context, cfg Config, runtimeID string) (result InstalledInstallationRequest, err error) {
 	if ctx == nil {
 		return InstalledInstallationRequest{}, errors.New("read context is nil")

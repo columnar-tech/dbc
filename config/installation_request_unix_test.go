@@ -45,3 +45,17 @@ func TestReadInstallationRequestInaccessibleLocation(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
+
+func TestReadInstallationRequestInaccessibleRegistration(t *testing.T) {
+	requireReuseSupported(t)
+	if os.Geteuid() == 0 {
+		t.Skip("root can read files without read permission")
+	}
+	cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
+	path := filepath.Join(cfg.Location, "driver.toml")
+	require.NoError(t, os.WriteFile(path, []byte("not toml ["), 0o000))
+
+	_, err := ReadInstallationRequest(t.Context(), cfg, "driver")
+	assert.ErrorIs(t, err, os.ErrPermission)
+	assert.NotErrorIs(t, err, ErrInvalidRegistration)
+}
