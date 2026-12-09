@@ -331,6 +331,16 @@ func TestUpgradeConfirmation(t *testing.T) {
 	assert.Contains(t, plan, "Apply these upgrades? [y/N]")
 	m.terminal = false
 	assert.ErrorContains(t, m.run(t.Context()).(error), "--yes is required")
+
+	// With --json the plan and the question still reach a terminal, which
+	// getModel points at stderr; JSON alone does not need --yes.
+	output.Reset()
+	m.terminal, m.input, m.command.Json = true, strings.NewReader("n\n"), true
+	finished = m.run(t.Context()).(upgradeFinished)
+	assert.True(t, finished.response.Cancelled)
+	assert.Contains(t, output.String(), "Apply these upgrades? [y/N]")
+	m.terminal = false
+	assert.ErrorContains(t, m.run(t.Context()).(error), "--yes is required")
 }
 
 func TestUpgradeBlocksConflictingCertificates(t *testing.T) {

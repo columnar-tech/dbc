@@ -49,9 +49,13 @@ func (c UpgradeCmd) GetModel() tea.Model {
 func (c UpgradeCmd) getModel(quiet bool) tea.Model {
 	m := c.GetModelCustom(defaultBaseModel()).(upgradeModel)
 	switch {
-	case quiet && m.terminal && !c.Yes:
-		m.planOutput = os.Stderr
-	case !quiet:
+	case c.Json || quiet || !isatty.IsTerminal(os.Stdout.Fd()):
+		// stdout is for JSON, quiet or redirected: ask on stderr, where
+		// the user who answers can read the plan.
+		if m.terminal && !c.Yes {
+			m.planOutput = os.Stderr
+		}
+	default:
 		m.planOutput = os.Stdout
 	}
 	return m
@@ -62,8 +66,10 @@ func (c UpgradeCmd) GetModelCustom(base baseModel) tea.Model {
 		baseModel: base,
 		command:   c,
 		cfg:       getConfig(c.Level),
-		terminal:  isatty.IsTerminal(os.Stdin.Fd()) && isatty.IsTerminal(os.Stdout.Fd()),
-		input:     os.Stdin,
+		// The plan and the question go to stderr when stdout is not for
+		// people, so stdin and stderr decide whether anyone can answer.
+		terminal: isatty.IsTerminal(os.Stdin.Fd()) && isatty.IsTerminal(os.Stderr.Fd()),
+		input:    os.Stdin,
 	}
 }
 
@@ -108,8 +114,8 @@ func (m upgradeModel) run(ctx context.Context) tea.Msg {
 	if c.All == (len(c.Drivers) > 0) {
 		return errors.New("specify driver names or --all")
 	}
-	if !c.DryRun && !c.Yes && (c.Json || !m.terminal) {
-		return errors.New("--yes is required with --json or without a terminal")
+	if !c.DryRun && !c.Yes && !m.terminal {
+		return errors.New("--yes is required without a terminal to confirm the plan")
 	}
 	if m.cfg.Level == config.ConfigUnknown {
 		return errors.New("could not locate the install configuration")
@@ -153,7 +159,7 @@ func (m upgradeModel) run(ctx context.Context) tea.Msg {
 	if !hasUpdates || c.DryRun {
 		return finished
 	}
-	if !c.Json && m.planOutput != nil {
+	if m.planOutput != nil {
 		if _, err := io.WriteString(m.planOutput, upgradePlanTable(finished.response)); err != nil {
 			return fmt.Errorf("display upgrade plan: %w", err)
 		}
