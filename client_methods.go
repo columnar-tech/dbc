@@ -256,7 +256,8 @@ func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo, limit int64) 
 //
 // Errors name the package by host and path only. When the server answers
 // with a status other than 200, the error gives the status code and its
-// standard text, but not the reason phrase or the body of the response. When
+// standard text, but not the reason phrase or the body of the response; 401
+// and 403 are reported as authorization errors such as ErrUnauthorized. When
 // the request fails, the details are redacted, or hidden altogether, where
 // they may contain credentials; errors.As still finds the cause.
 func (c *Client) Download(ctx context.Context, pkg PkgInfo) (io.ReadCloser, error) {

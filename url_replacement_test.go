@@ -379,6 +379,24 @@ func TestMakeRequestURLReplacement(t *testing.T) {
 		assert.Zero(t, f.upstreamHits.Load())
 	})
 
+	// A reason phrase can echo the request, so only the standard text shows.
+	for _, status := range []int{http.StatusForbidden, http.StatusInternalServerError} {
+		t.Run(fmt.Sprintf("%d hides the reason phrase", status), func(t *testing.T) {
+			f := newMirrorFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+					fmt.Fprintf(conn, "HTTP/1.1 %d sig=MIRRORSECRET\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status)
+					conn.Close()
+				}
+			})
+			c, err := NewClient(WithBaseURL(f.upstream.URL), WithURLReplacements(f.rules()))
+			require.NoError(t, err)
+			_, err = c.Download(t.Context(), PkgInfo{Path: mustParseURL(f.upstream.URL + "/a.tar.gz")})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), fmt.Sprintf("/prefix/a.tar.gz (URL replacement): %d %s", status, http.StatusText(status)))
+			assert.NotContains(t, err.Error(), "MIRRORSECRET")
+		})
+	}
+
 	t.Run("connection refused names the mirror, no fallback", func(t *testing.T) {
 		f := newMirrorFixture(t, nil)
 		f.mirror.Close()

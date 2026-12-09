@@ -161,6 +161,8 @@ func (r *urlRouter) route(u *url.URL) (eff *url.URL, replaced bool, err error) {
 // anonymousGet performs a GET for a replaced request. It sends no credentials
 // and no query, never falls back to the original URL, and reports every
 // failure (including non-200 statuses) naming the effective host and path.
+// A status is reported by its code and standard text, without the server's
+// reason phrase.
 // canonicalPath decides the Accept header, as for unreplaced requests. A
 // redirect that leads back to a URL some rule replaces is refused, so a mirror
 // cannot send the request to the site it stands in for.
@@ -182,10 +184,10 @@ func anonymousGet(ctx context.Context, hc *http.Client, r *urlRouter, eff *url.U
 		return resp, nil
 	case http.StatusUnauthorized, http.StatusForbidden:
 		resp.Body.Close()
-		return nil, fmt.Errorf("request to %s (URL replacement): %s: %w", where, resp.Status, ErrURLReplacementUnauthorized)
+		return nil, fmt.Errorf("request to %s (URL replacement): %s: %w", where, statusText(resp.StatusCode), ErrURLReplacementUnauthorized)
 	}
 	resp.Body.Close()
-	return nil, fmt.Errorf("request to %s (URL replacement): %s", where, resp.Status)
+	return nil, fmt.Errorf("request to %s (URL replacement): %s", where, statusText(resp.StatusCode))
 }
 
 // guardRedirects returns hc itself when r is nil. Otherwise it returns a copy
