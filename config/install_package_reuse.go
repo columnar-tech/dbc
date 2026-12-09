@@ -428,6 +428,12 @@ func openCurrentPackageGeneration(cfg Config, root, runtimeID string, registered
 		current.close()
 		return nil, errors.New("the install receipt does not match the registration")
 	}
+	// The receipt's version is what callers read, so it must be the
+	// registered one, build metadata included.
+	if registered.Version == nil || receipt.DriverVersion != registered.Version.String() {
+		current.close()
+		return nil, errors.New("the install receipt is for another version than the registration")
+	}
 	current.receipt = receipt
 	return current, nil
 }

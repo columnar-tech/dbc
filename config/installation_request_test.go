@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -308,6 +309,36 @@ func TestReadInstallationRequestUnusableReceipt(t *testing.T) {
 	assert.Equal(t, InstallationRequestUnusableReceipt, result.Status)
 	assert.Error(t, result.Err)
 	assert.Nil(t, result.Version)
+}
+
+// A receipt whose driver_version differs from the registration's, even
+// only in build metadata, is unusable: callers would plan from its version.
+func TestReadInstallationRequestReceiptVersionMismatch(t *testing.T) {
+	requireReuseSupported(t)
+	for _, version := range []string{"9.9.9", "1.0.0+other"} {
+		t.Run(version, func(t *testing.T) {
+			cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
+			request := testRegistryRequest()
+			digest := installReusePackage(t, cfg, InstallPackageOptions{InstallationRequest: &request})
+			require.Equal(t, InstallationRequestRecorded, readTestInstallationRequest(t, cfg).Status)
+
+			path := currentReceiptPath(t, cfg)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(data, &fields))
+			fields["driver_version"] = json.RawMessage(strconv.Quote(version))
+			data, err = json.Marshal(fields)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+
+			result := readTestInstallationRequest(t, cfg)
+			assert.Equal(t, InstallationRequestUnusableReceipt, result.Status)
+			assert.Nil(t, result.Version)
+			assert.Nil(t, result.Request)
+			assertNotReusable(t, cfg, reuseExpectation(digest))
+		})
+	}
 }
 
 func TestReadInstallationRequestUnownedAndMissingDrivers(t *testing.T) {
