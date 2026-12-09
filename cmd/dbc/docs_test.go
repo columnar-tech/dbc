@@ -205,3 +205,29 @@ func (suite *SubcommandTestSuite) TestDocsCompleteRegistryFailure() {
 	suite.Contains(out, "connection timeout")
 	suite.Equal("", lastOpenedURL, "browser should not be opened on error")
 }
+
+func (suite *SubcommandTestSuite) TestDocsDriverUnreleasedDocsURL() {
+	unreleasedRegistry := func() ([]dbc.Driver, error) {
+		return []dbc.Driver{
+			{
+				Path:              "unreleased-driver",
+				UnreleasedDocsURL: "http://example.com/unreleased",
+			},
+		}, nil
+	}
+
+	openBrowserFunc = mockOpenBrowserSuccess
+	lastOpenedURL = ""
+
+	m := DocsCmd{Driver: "unreleased-driver"}.GetModelCustom(
+		baseModel{
+			getDriverRegistry: testIndexFetcher(unreleasedRegistry),
+			downloadPkg:       downloadTestPkg,
+		},
+		false,
+		mockOpenBrowserSuccess,
+	)
+	suite.runCmd(m)
+
+	suite.Equal("http://example.com/unreleased", lastOpenedURL)
+}
