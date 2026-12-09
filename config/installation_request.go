@@ -327,7 +327,7 @@ func isPlainJSONKey(key string) bool {
 	if key == "" {
 		return false
 	}
-	for i := 0; i < len(key); i++ {
+	for i := range len(key) {
 		if c := key[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
 			return false
 		}
