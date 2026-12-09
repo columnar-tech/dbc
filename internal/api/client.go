@@ -153,8 +153,7 @@ func NewClient(cfg ClientConfig, hc *http.Client) (*dbc.Client, error) {
 	}
 	switch {
 	case cfg.BaseURL != "":
-		// Same rules as explicit registries; dbc.WithBaseURL also panics on a
-		// malformed URL, so this must reject it first.
+		// Keep baseURL errors consistent with registries[i].url errors.
 		if _, err := registryurl.Parse(cfg.BaseURL); err != nil {
 			return nil, fmt.Errorf("invalid baseURL: %w", err)
 		}

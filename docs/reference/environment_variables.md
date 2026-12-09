@@ -20,7 +20,16 @@ dbc supports the following environment variables:
 
 ## `DBC_BASE_URL`
 
-Base URL of the driver registry to use. When set, overrides the default registries.
+Deprecated in v0.4.0 and planned for removal in a later release. A nonempty
+value replaces the configured and built-in registries with one registry that
+uses Columnar's signing key. The value must be an absolute HTTP or HTTPS URL
+with a host.
+HTTP sources specify their own URLs. URL replacements still apply.
+`dbc search`, `dbc info`, and `dbc docs` skip `dbc.toml` while the override is set.
+
+Use `[[registries]]` with `exclude_builtin_registries = true` in your user
+`config.toml`, or `network.url_replacements` for a mirror. Unlike the variable,
+these settings do not remove the registries declared in a project's `dbc.toml`.
 
 ## `DBC_OAUTH_CLIENT_ID`
 

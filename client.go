@@ -28,6 +28,7 @@ import (
 
 	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/internal"
+	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/google/uuid"
 )
 
@@ -174,7 +175,11 @@ func NewClient(opts ...Option) (*Client, error) {
 	}
 
 	if cfg.baseURL != "" {
-		cfg.registries = []Registry{{BaseURL: mustParseURL(cfg.baseURL)}}
+		baseURL, err := registryurl.Parse(cfg.baseURL)
+		if err != nil {
+			return nil, errors.New("invalid registry base URL: expected an absolute HTTP or HTTPS URL with a host")
+		}
+		cfg.registries = []Registry{{BaseURL: baseURL}}
 	} else if cfg.explicitRegistries {
 		// WithRegistries was passed — use the caller's list verbatim and
 		// do not merge with global/project configuration.
@@ -310,7 +315,10 @@ func WithRegistries(r []Registry) Option {
 	}
 }
 
-// WithBaseURL sets the base URL for the driver registry.
+// WithBaseURL replaces the registry list with a single registry.
+// An empty URL leaves the list unchanged.
+//
+// Deprecated: Use WithRegistries with a single Registry instead.
 func WithBaseURL(u string) Option {
 	return func(cfg *clientConfig) { cfg.baseURL = u }
 }

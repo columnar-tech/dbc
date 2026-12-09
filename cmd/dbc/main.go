@@ -33,6 +33,7 @@ import (
 	"github.com/columnar-tech/dbc/cmd/dbc/completions"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal"
+	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/mattn/go-isatty"
 )
 
@@ -95,9 +96,10 @@ type NeedsRenderer interface {
 var (
 	userAgentSuffix string
 
-	dbcClient     *dbc.Client
-	dbcClientErr  error
-	dbcClientOnce = &sync.Once{}
+	dbcClient          *dbc.Client
+	dbcClientErr       error
+	dbcClientOnce      = &sync.Once{}
+	baseURLWarningOnce sync.Once
 
 	// globalRegistryConfig is loaded once at startup and reused by every client
 	// built in this process, including clients rebuilt after reading a project's
@@ -120,14 +122,14 @@ func newDefaultClient() (*dbc.Client, error) {
 // — a valid state for a user who is about to run `dbc auth login` to fix it —
 // cannot break login. It carries the DBC_USER_AGENT_SUFFIX suffix, if any.
 func authHTTPClient() *http.Client {
-	opts := []dbc.Option{dbc.WithBaseURL("https://placeholder.invalid")}
+	opts := []dbc.Option{dbc.WithRegistries(nil)}
 	if userAgentSuffix != "" {
 		opts = append(opts, dbc.WithUserAgentSuffix(userAgentSuffix))
 	}
 	c, err := dbc.NewClient(opts...)
 	if err != nil {
-		// Impossible in practice: WithBaseURL short-circuits all registry
-		// validation. Fall back to http.DefaultClient so auth still works.
+		// Impossible in practice: WithRegistries skips registry
+		// configuration. Fall back to http.DefaultClient so auth still works.
 		return http.DefaultClient
 	}
 	return c.HTTPClient()
@@ -149,6 +151,19 @@ func setUserAgentSuffix(suffix string) {
 // Callers pass nil for process-wide operations (search, info, install);
 // project commands (add, sync, remove) pass the one parsed from dbc.toml.
 func newDBCClient(project *dbc.ProjectConfig) (*dbc.Client, error) {
+	// Check DBC_BASE_URL first, so that its error isn't hidden behind a
+	// global config error.
+	var baseURL *url.URL
+	if val := os.Getenv("DBC_BASE_URL"); val != "" {
+		u, err := registryurl.Parse(val)
+		if err != nil {
+			// Warn now because client setup failed. The parse error may
+			// expose credentials, so it's left out.
+			warnBaseURLOverride()
+			return nil, errors.New("invalid DBC_BASE_URL: expected an absolute HTTP or HTTPS URL with a host")
+		}
+		baseURL = u
+	}
 	if startupRegistryConfigErr != nil {
 		return nil, startupRegistryConfigErr
 	}
@@ -164,8 +179,8 @@ func newDBCClient(project *dbc.ProjectConfig) (*dbc.Client, error) {
 	if project != nil {
 		opts = append(opts, dbc.WithProjectConfig(project))
 	}
-	if val := os.Getenv("DBC_BASE_URL"); val != "" {
-		opts = append(opts, dbc.WithBaseURL(val))
+	if baseURL != nil {
+		opts = append(opts, dbc.WithRegistries([]dbc.Registry{{BaseURL: baseURL}}))
 	}
 
 	if userAgentSuffix != "" {
@@ -197,6 +212,7 @@ func resetClientState() {
 	dbcClient = nil
 	dbcClientErr = nil
 	dbcClientOnce = &sync.Once{}
+	baseURLWarningOnce = sync.Once{}
 	globalRegistryConfig = nil
 	startupRegistryConfigErr = nil
 	_ = dbc.SetDefaultURLReplacements(nil)
@@ -211,6 +227,16 @@ func initDBCClient() error {
 		}
 	})
 	return dbcClientErr
+}
+
+// warnBaseURLOverride reports the deprecation when a command uses the registry
+// list, or when an invalid value stops the client from being built.
+func warnBaseURLOverride() {
+	if os.Getenv("DBC_BASE_URL") != "" {
+		baseURLWarningOnce.Do(func() {
+			fmt.Fprintln(os.Stderr, "warning: DBC_BASE_URL is deprecated. Set [[registries]] and exclude_builtin_registries = true in config.toml, or use network.url_replacements for mirrors.")
+		})
+	}
 }
 
 // use these so we can override them in tests
@@ -229,6 +255,7 @@ func defaultGetDriverRegistry() (dbc.Index, error) {
 	if len(dbcClient.Registries()) == 0 {
 		return nil, errNoRegistries
 	}
+	warnBaseURLOverride()
 	return dbcClient.FetchIndex(context.Background())
 }
 
@@ -241,6 +268,7 @@ func configuredRegistries() ([]dbc.Registry, error) {
 	if err := initDBCClient(); err != nil {
 		return nil, fmt.Errorf("failed to initialize client: %w", err)
 	}
+	warnBaseURLOverride()
 	return dbcClient.Registries(), nil
 }
 

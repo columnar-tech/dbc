@@ -217,7 +217,7 @@ a plain HTTP URL declared in the driver list.
 Archive and checksum downloads use no registry credentials.
 [URL replacements](../concepts/driver_registry.md#mirrors) from the user
 `config.toml` apply. Replacements and redirects from HTTPS to HTTP are
-rejected. `DBC_BASE_URL` does not affect HTTP sources.
+rejected.
 
 ### `exclude_builtin_registries`
 
