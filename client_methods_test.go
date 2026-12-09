@@ -330,7 +330,7 @@ func TestClientDownload(t *testing.T) {
 		assert.Contains(t, err.Error(), "nil-path-driver")
 	})
 
-	t.Run("non-200 status returns error with body", func(t *testing.T) {
+	t.Run("non-200 status returns error without body", func(t *testing.T) {
 		errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 			fmt.Fprint(w, "package not found in storage backend")
@@ -347,16 +347,17 @@ func TestClientDownload(t *testing.T) {
 		}
 		_, err = errClient.Download(t.Context(), pkg)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "500")
-		assert.Contains(t, err.Error(), "package not found in storage backend")
+		assert.Equal(t, "failed to download "+pkgURL.Host+"/some-driver.tar.gz: 500 Internal Server Error", err.Error())
 	})
 }
 
 // TestClientDownloadErrorsHideURLSecrets checks that Download names the
-// package URL without its query, and removes the query values of the package,
-// registry and requested URLs from the cause, the status and the response
-// body. Each case uses a new client, whose mid and uid are set only by its
-// first request.
+// package URL without its query, reports a status by its code and standard
+// text only, so that nothing the server sends (reason phrase or body) shows,
+// and removes the secrets of the package and registry URLs and the mid and
+// uid from the cause of a failed request. Short query values of a redirect
+// target, as in a presigned URL, must not hide the error. Each case uses a
+// new client, whose mid and uid are set only by its first request.
 func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 	var query atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -364,7 +365,7 @@ func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 			query.Store(r.URL.Query())
 		}
 		switch r.URL.Path {
-		case "/r/reset.tar.gz":
+		case "/r/reset.tar.gz", "/s3/reset.tar.gz":
 			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 				conn.Close()
 			}
@@ -375,6 +376,22 @@ func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 			}
 		case "/r/redirect.tar.gz":
 			http.Redirect(w, r, "/r/broken.tar.gz?sig=REDIRECTSECRET", http.StatusFound)
+		case "/r/presigned.tar.gz":
+			// A presigned CDN URL whose short values also show in the
+			// error page.
+			http.Redirect(w, r, "/s3/gh.tar.gz?X-Amz-Expires=300&X-Amz-Signature=REDIRECTSECRET&X-Amz-SignedHeaders=host", http.StatusFound)
+		case "/r/presigned-reset.tar.gz":
+			http.Redirect(w, r, "/s3/reset.tar.gz?X-Amz-Expires=300&X-Amz-Signature=REDIRECTSECRET", http.StatusFound)
+		case "/s3/gh.tar.gz":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, "<RequestId>3007ABC</RequestId><HostId>host-xyz</HostId>")
+		case "/r/long.tar.gz":
+			// A secret that crosses the first KiB of the body.
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, strings.Repeat("x", 1018)+" REGSECRETTOKEN")
+		case "/r/unknown.tar.gz":
+			w.WriteHeader(599)
+			fmt.Fprint(w, "token REGSECRETTOKEN")
 		default:
 			// A server that echoes the request in its error page.
 			w.WriteHeader(http.StatusInternalServerError)
@@ -385,11 +402,17 @@ func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 	registry, err := url.Parse(srv.URL + "/r?token=REGSECRETTOKEN")
 	require.NoError(t, err)
 
+	// Only a failed request has a cause after the location; a status shows
+	// as its code and standard text alone.
 	for _, tc := range []struct{ name, file, cause string }{
 		{"request", "reset.tar.gz", "EOF"},
-		{"status", "broken.tar.gz", "500 Internal Server Error: failed: /r/broken.tar.gz?"},
-		{"reason", "reason.tar.gz", "500 token REDACTED"},
-		{"redirect", "redirect.tar.gz", "500 Internal Server Error: failed: /r/broken.tar.gz?sig=REDACTED"},
+		{"request after redirect", "presigned-reset.tar.gz", "/s3/reset.tar.gz\": EOF"},
+		{"status", "broken.tar.gz", "500 Internal Server Error"},
+		{"reason", "reason.tar.gz", "500 Internal Server Error"},
+		{"redirect", "redirect.tar.gz", "500 Internal Server Error"},
+		{"presigned redirect", "presigned.tar.gz", "503 Service Unavailable"},
+		{"long body", "long.tar.gz", "500 Internal Server Error"},
+		{"unknown status", "unknown.tar.gz", "599"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			query.Store(url.Values{})
@@ -401,11 +424,18 @@ func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 			_, err := c.Download(t.Context(), pkg)
 			require.Error(t, err)
 			msg := err.Error()
-			assert.Contains(t, msg, "failed to download "+srv.Listener.Addr().String()+"/r/"+tc.file+": ")
-			assert.Contains(t, msg, tc.cause)
+			prefix := "failed to download " + srv.Listener.Addr().String() + "/r/" + tc.file + ": "
+			if strings.HasPrefix(tc.name, "request") {
+				assert.True(t, strings.HasPrefix(msg, prefix), msg)
+				assert.True(t, strings.HasSuffix(msg, tc.cause), msg)
+				var urlErr *url.Error
+				assert.ErrorAs(t, err, &urlErr)
+			} else {
+				assert.Equal(t, prefix+tc.cause, msg)
+			}
 			q := query.Load().(url.Values)
 			require.NotEmpty(t, q.Get("uid"))
-			for _, secret := range []string{"REGSECRETTOKEN", "REDIRECTSECRET", q.Get("mid"), q.Get("uid")} {
+			for _, secret := range []string{"REGSECRETTOKEN", "REDIRECTSECRET", "REGSE", q.Get("mid"), q.Get("uid")} {
 				if secret != "" { // mid is empty without a machine ID
 					assert.NotContains(t, msg, secret)
 				}

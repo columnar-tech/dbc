@@ -253,46 +253,26 @@ func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo, limit int64) 
 // refresh on 401. Unlike Install, which refuses to save an archive over its
 // download limit, Download does not bound the stream; a caller that saves it
 // should limit how much it reads.
+//
+// Errors name the package by host and path only. When the server answers
+// with a status other than 200, the error gives the status code and its
+// standard text, but not the reason phrase or the body of the response. When
+// the request fails, the details are redacted, or hidden altogether, where
+// they may contain credentials; errors.As still finds the cause.
 func (c *Client) Download(ctx context.Context, pkg PkgInfo) (io.ReadCloser, error) {
 	if pkg.Path == nil {
 		return nil, fmt.Errorf("cannot download package for %s: no url set", pkg.Driver.Title)
 	}
-	// Errors name the package by host and path, and lose the secrets of the
-	// package, registry and requested URLs wherever they show, the status
-	// and the response body included.
 	rsp, err := c.makeRequest(ctx, pkg.Path.String())
 	if err != nil {
 		err = fmt.Errorf("failed to download %s: %w", pkg.location(), err)
-		return nil, registryurl.RedactError(err, pkg.urlSecrets(requestedURLs(nil, err)...))
+		return nil, registryurl.RedactError(err, pkg.requestSecrets(err))
 	}
 	if rsp.StatusCode != http.StatusOK {
-		defer rsp.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(rsp.Body, 1024))
-		if len(body) > 0 {
-			err = fmt.Errorf("failed to download %s: %s: %s", pkg.location(), rsp.Status, body)
-		} else {
-			err = fmt.Errorf("failed to download %s: %s", pkg.location(), rsp.Status)
-		}
-		return nil, registryurl.RedactError(err, pkg.urlSecrets(requestedURLs(rsp, nil)...))
+		rsp.Body.Close()
+		return nil, fmt.Errorf("failed to download %s: %s", pkg.location(), statusText(rsp.StatusCode))
 	}
 	return rsp.Body, nil
-}
-
-// requestedURLs returns the URLs that were requested for rsp, redirects
-// included, or the one that err names. Their query values, such as the mid
-// and uid that makeRequest adds, must not show in errors: a response body
-// can echo a request in any form.
-func requestedURLs(rsp *http.Response, err error) []*url.URL {
-	var urls []*url.URL
-	for r := rsp; r != nil && r.Request != nil; r = r.Request.Response {
-		urls = append(urls, r.Request.URL)
-	}
-	if urlErr, ok := errors.AsType[*url.Error](err); ok {
-		if u, perr := url.Parse(urlErr.URL); perr == nil {
-			urls = append(urls, u)
-		}
-	}
-	return urls
 }
 
 // InstallOption configures Client.Install.
@@ -316,7 +296,9 @@ func SkipPackageSignatureCheck() InstallOption {
 // for the package, the downloaded archive must match it even with
 // SkipPackageSignatureCheck. Verification runs on the staged package before
 // it is published, so a driver that fails it leaves any existing install in
-// place. An archive larger than 512 MiB is refused.
+// place. An archive larger than 512 MiB is refused. Errors from downloading
+// the archive are reported as by PkgInfo.DownloadPackage: their details may
+// be redacted or hidden where they may contain credentials.
 func (c *Client) Install(ctx context.Context, cfg config.Config, driverName string, opts ...InstallOption) (*config.Manifest, error) {
 	var o installOptions
 	for _, opt := range opts {
