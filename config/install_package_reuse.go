@@ -106,7 +106,8 @@ type InstalledPackage struct {
 // optional, since a registry may publish no archive hash; without it, the
 // version, the integrity of the installed library and, when
 // expect.SignatureVerifier is set, a new verification of its signature
-// decide.
+// decide, and the check cannot tell whether the package was installed from
+// the same archive bytes.
 func CheckInstalledRequest(ctx context.Context, cfg Config, runtimeID string, expect InstalledPackageExpectation) (installed InstalledPackage, ok bool, err error) {
 	if ctx == nil {
 		return InstalledPackage{}, false, errors.New("check context is nil")

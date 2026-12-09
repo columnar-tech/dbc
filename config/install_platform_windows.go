@@ -254,12 +254,18 @@ func lookupPrimaryRuntimeRegistration(cfg Config, registrationLocation, runtimeI
 	if err != nil {
 		return DriverInfo{}, false, fmt.Errorf("open registration registry key: %w", err)
 	}
-	registration, readErr := driverInfoFromKey(root, runtimeID, cfg.Level)
-	closeErr := root.Close()
-	if errors.Is(readErr, fs.ErrNotExist) {
-		return DriverInfo{}, false, closeErr
+	defer root.Close()
+	// Only a missing key means a missing registration; a key without a
+	// required value is a registration that cannot be read.
+	key, err := registry.OpenKey(root, runtimeID, registry.READ)
+	if errors.Is(err, fs.ErrNotExist) {
+		return DriverInfo{}, false, nil
 	}
-	if err := errors.Join(readErr, closeErr); err != nil {
+	if err != nil {
+		return DriverInfo{}, false, fmt.Errorf("open registration of %s: %w", runtimeID, err)
+	}
+	registration, readErr := decodeDriverInfoKey(key, runtimeID, cfg.Level)
+	if err := errors.Join(readErr, key.Close()); err != nil {
 		return DriverInfo{}, false, fmt.Errorf("read registration of %s: %w", runtimeID, err)
 	}
 	if registration.ID != runtimeID {

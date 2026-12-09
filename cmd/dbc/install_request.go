@@ -83,30 +83,39 @@ func (m progressiveInstallModel) directInstallationRequest() *config.Installatio
 // selected version in place.
 type sameVersionDecision struct {
 	keep bool
-	// installed, when set, is the package that the check confirmed: its
-	// registration and the digest of its library.
-	installed *config.InstalledPackage
+	// installed is the driver that is kept, as read by the decision.
+	installed config.DriverInfo
+	// librarySHA256, when set, is the digest of its library that the check
+	// confirmed.
+	librarySHA256 string
 }
 
 // decideSameVersion decides, for a driver found with the version of pkg,
 // whether to leave it in place. A driver that dbc did not install at the
 // install level, such as one in another directory of ADBC_DRIVER_PATH or
-// one registered by hand, is left in place, as dbc always did. A driver that
-// dbc installed there is kept only if its current generation is pkg,
-// installed with an equal request, as config.CheckInstalledRequest checks
-// with verifier; otherwise it is installed again, which records the request
-// of this install.
+// one registered by hand, is left in place, as dbc always did, if it still
+// has that version. A driver that dbc installed there is kept only if its
+// current generation is pkg, installed with an equal request, as
+// config.CheckInstalledRequest checks with verifier; otherwise, or when the
+// platform cannot check it, it is installed again, which records the
+// request of this install.
 func decideSameVersion(ctx context.Context, cfg config.Config, driver string, pkg dbc.PkgInfo, request *config.InstallationRequest, verifier config.PackageVerifier) (sameVersionDecision, error) {
 	installed, err := config.ReadInstallationRequest(ctx, cfg, driver)
 	if errors.Is(err, config.ErrInstallationRequestUnsupported) {
-		return sameVersionDecision{keep: true}, nil
+		return sameVersionDecision{}, nil
 	}
 	if err != nil {
 		return sameVersionDecision{}, err
 	}
 	switch installed.Status {
 	case config.InstallationRequestNoRegistration, config.InstallationRequestNotOwned:
-		return sameVersionDecision{keep: true}, nil
+		// The driver found by name may have changed since; keep only the
+		// one found now.
+		found, err := config.GetDriver(cfg, driver)
+		if err != nil || found.Version == nil || pkg.Version == nil || found.Version.String() != pkg.Version.String() {
+			return sameVersionDecision{}, nil
+		}
+		return sameVersionDecision{keep: true, installed: found}, nil
 	}
 	if request == nil {
 		return sameVersionDecision{}, nil
@@ -120,5 +129,5 @@ func decideSameVersion(ctx context.Context, cfg config.Config, driver string, pk
 	if err != nil || !ok {
 		return sameVersionDecision{}, err
 	}
-	return sameVersionDecision{keep: true, installed: &pkgInstalled}, nil
+	return sameVersionDecision{keep: true, installed: pkgInstalled.Info, librarySHA256: pkgInstalled.LibrarySHA256}, nil
 }

@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -278,5 +279,32 @@ func createWindowsRegistrationTestKey(t *testing.T, label string) (registry.Key,
 		if err := registry.DeleteKey(winregroot.UserRoot(), path); err != nil && !errors.Is(err, registry.ErrNotExist) {
 			t.Errorf("delete test registry key: %v", err)
 		}
+	}
+}
+
+// TestWindowsRegistrationMissingValueIsNotMissingRegistration pins that a
+// registration key without a required value reads as an error that is not
+// taken for a missing registration.
+func TestWindowsRegistrationMissingValueIsNotMissingRegistration(t *testing.T) {
+	parent, cleanup := createWindowsRegistrationTestKey(t, "missing-value")
+	defer cleanup()
+	key, _, err := registry.CreateKey(parent, "driver", registry.ALL_ACCESS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer key.Close()
+	if err := key.SetStringValue("version", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = decodeDriverInfoKey(key, "driver", ConfigUser)
+	if err == nil {
+		t.Fatal("a registration without a name decoded")
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a missing value reads as a missing registration: %v", err)
+	}
+	if _, err := registry.OpenKey(parent, "other", registry.READ); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a missing key should match fs.ErrNotExist: %v", err)
 	}
 }

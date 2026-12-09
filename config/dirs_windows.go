@@ -121,14 +121,20 @@ func driverInfoFromKey(k registry.Key, driverName string, lvl ConfigLevel) (di D
 		return di, err
 	}
 	defer dkey.Close()
+	return decodeDriverInfoKey(dkey, driverName, lvl)
+}
 
+// decodeDriverInfoKey reads the registration in the opened key dkey. A
+// missing required value is an error that does not match fs.ErrNotExist, so
+// that it is not taken for a missing registration.
+func decodeDriverInfoKey(dkey registry.Key, driverName string, lvl ConfigLevel) (di DriverInfo, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			switch r := r.(type) {
 			case string:
 				err = errors.New(r)
 			case error:
-				err = r
+				err = fmt.Errorf("invalid registration of %s: %s", driverName, r.Error())
 			default:
 				err = fmt.Errorf("unknown error type: %v", r)
 			}

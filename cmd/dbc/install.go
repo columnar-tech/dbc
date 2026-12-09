@@ -619,16 +619,15 @@ func policySigner(signing *dbc.SigningOperation, policy dbc.SigningPolicy) (pack
 	return packageSigner{key: key, unsigned: key == nil}, nil
 }
 
-// finishAlreadyInstalled ends an install that leaves the installed driver
-// in place. installed, when set, is the package that the check confirmed,
-// which the output then describes.
-func (m progressiveInstallModel) finishAlreadyInstalled(installed *config.InstalledPackage) (tea.Model, tea.Cmd) {
+// finishAlreadyInstalled ends an install that leaves the driver that
+// decision kept in place; the output describes that driver.
+func (m progressiveInstallModel) finishAlreadyInstalled(decision sameVersionDecision) (tea.Model, tea.Cmd) {
 	m.state = stDone
 	m.alreadyInstalled = true
-	if installed != nil {
-		m.conflictingInfo = installed.Info
+	m.conflictingInfo = decision.installed
+	if decision.librarySHA256 != "" {
 		if m.jsonOutput && !m.insecureNoChecksum {
-			m.alreadyInstalledChecksum = installed.LibrarySHA256
+			m.alreadyInstalledChecksum = decision.librarySHA256
 		}
 		return m, tea.Quit
 	}
@@ -784,7 +783,7 @@ func (m progressiveInstallModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case sameVersionDecisionMsg:
 		if msg.keep {
-			return m.finishAlreadyInstalled(msg.installed)
+			return m.finishAlreadyInstalled(sameVersionDecision(msg))
 		}
 		return m.download()
 	case tea.WindowSizeMsg:

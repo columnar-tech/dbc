@@ -246,8 +246,9 @@ func encodeInstallationRequest(r InstallationRequest) (rawInstallationRequest, e
 }
 
 // decodeInstallationRequest parses the request of a receipt. Besides fields
-// it does not know and invalid combinations, it rejects an explicit null and
-// a repeated key, which encoding/json would otherwise accept silently.
+// it does not know and invalid combinations, it rejects an explicit null, a
+// repeated key and a key not in lower case, which encoding/json would
+// otherwise accept silently.
 func decodeInstallationRequest(raw rawInstallationRequest) (InstallationRequest, error) {
 	if err := checkPlainJSONObject(json.NewDecoder(strings.NewReader(string(raw)))); err != nil {
 		return InstallationRequest{}, fmt.Errorf("decode installation request: %w", err)
@@ -268,7 +269,8 @@ func decodeInstallationRequest(raw rawInstallationRequest) (InstallationRequest,
 }
 
 // checkPlainJSONObject reads one JSON object from decoder and rejects a null
-// anywhere in it and a key repeated within one object.
+// anywhere in it, a key repeated within one object and a key not in lower
+// case.
 func checkPlainJSONObject(decoder *json.Decoder) error {
 	token, err := decoder.Token()
 	if err != nil {
@@ -291,7 +293,12 @@ func checkPlainJSONValue(decoder *json.Decoder, token json.Token) error {
 			if err != nil {
 				return err
 			}
+			// encoding/json matches field names without regard to case,
+			// so a key in another case could stand for a known field.
 			key, _ := keyToken.(string)
+			if key != strings.ToLower(key) {
+				return fmt.Errorf("key %q is not in lower case", key)
+			}
 			if keys[key] {
 				return fmt.Errorf("key %q is repeated", key)
 			}

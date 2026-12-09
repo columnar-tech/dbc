@@ -167,6 +167,8 @@ func TestInstallationRequestEncoding(t *testing.T) {
 		"null nested":     `{"managed_by":"install","source":{"type":"local","url":null}}`,
 		"repeated key":    `{"managed_by":"sync","managed_by":"sync"}`,
 		"repeated nested": `{"managed_by":"install","source":{"type":"http","type":"local"}}`,
+		"other case":      `{"MANAGED_BY":"sync"}`,
+		"repeated case":   `{"managed_by":"sync","Managed_By":"sync"}`,
 		"unknown field":   `{"managed_by":"sync","pinned":true}`,
 		"unknown nested":  `{"managed_by":"install","source":{"type":"local","path":"/tmp/a.tar.gz"}}`,
 		"wrong type":      `{"managed_by":1}`,
