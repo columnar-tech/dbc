@@ -269,8 +269,8 @@ func decodeInstallationRequest(raw rawInstallationRequest) (InstallationRequest,
 }
 
 // checkPlainJSONObject reads one JSON object from decoder and rejects a null
-// anywhere in it, a key repeated within one object and a key not in lower
-// case.
+// anywhere in it, a key repeated within one object and a key that is not
+// lower-case ASCII.
 func checkPlainJSONObject(decoder *json.Decoder) error {
 	token, err := decoder.Token()
 	if err != nil {
@@ -294,10 +294,11 @@ func checkPlainJSONValue(decoder *json.Decoder, token json.Token) error {
 				return err
 			}
 			// encoding/json matches field names without regard to case,
-			// so a key in another case could stand for a known field.
+			// Unicode folding included ("ſ" matches "s"), so a key in
+			// another case could stand for a known field.
 			key, _ := keyToken.(string)
-			if key != strings.ToLower(key) {
-				return fmt.Errorf("key %q is not in lower case", key)
+			if !isPlainJSONKey(key) {
+				return fmt.Errorf("key %q is not in lower-case ASCII", key)
 			}
 			if keys[key] {
 				return fmt.Errorf("key %q is repeated", key)
@@ -318,6 +319,20 @@ func checkPlainJSONValue(decoder *json.Decoder, token json.Token) error {
 	}
 	_, err := decoder.Token()
 	return err
+}
+
+// isPlainJSONKey reports whether key is made of ASCII lower-case letters,
+// digits and underscores only.
+func isPlainJSONKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		if c := key[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 func checkNextPlainJSONValue(decoder *json.Decoder) error {
