@@ -275,8 +275,15 @@ func TestUpgradeSkipAndBlockedResults(t *testing.T) {
 				assert.Equal(t, upgradeSkipped, all.response.Drivers[0].Status)
 				assert.Zero(t, all.status)
 			}
+			// A named driver that cannot be upgraded fails the command,
+			// unless it already has the newest version the plan selects.
 			m.command.All, m.command.Drivers = false, []string{upgradeTestDriver}
-			assert.Equal(t, 1, m.run(t.Context()).(upgradeFinished).status)
+			named := m.run(t.Context()).(upgradeFinished).status
+			if tc.reason == "same_version" || tc.reason == "current_newer" {
+				assert.Zero(t, named)
+			} else {
+				assert.Equal(t, 1, named)
+			}
 		})
 	}
 }

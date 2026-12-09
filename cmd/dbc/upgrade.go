@@ -146,7 +146,7 @@ func (m upgradeModel) run(ctx context.Context) tea.Msg {
 		switch {
 		case item.row.Status == upgradePlanned:
 			hasUpdates = true
-		case item.row.Status == upgradeBlocked || !c.All:
+		case item.row.Status == upgradeBlocked || (!c.All && !upToDate(item.row)):
 			finished.status = 1
 		}
 	}
@@ -252,4 +252,11 @@ func upgradeCell(value string) string {
 		}
 		return r
 	}, value)
+}
+
+// upToDate reports whether row skips a driver that already has the newest
+// version the plan could select. A driver named on the command line is then
+// fine as it is, so it does not fail the command.
+func upToDate(row jsonschema.UpgradeRow) bool {
+	return row.Status == upgradeSkipped && (row.Reason == "same_version" || row.Reason == "current_newer")
 }
