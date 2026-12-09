@@ -369,14 +369,20 @@ func (suite *SubcommandTestSuite) TestInstallDriverNoSignature() {
 	// Without the flag, the package that was installed unverified is
 	// installed again to verify it, which fails, and the installed driver
 	// stays.
-	installedLibrary := suite.getInstalledDriver("test-driver-no-sig").Driver.Shared.Get(config.PlatformTuple())
+	// These installs use the default level, not the suite's.
+	installedLibrary := func() string {
+		driver, err := config.GetDriver(config.Default(), "test-driver-no-sig")
+		suite.Require().NoError(err)
+		return driver.Driver.Shared.Get(config.PlatformTuple())
+	}
+	before := installedLibrary()
 	downloads = 0
 	m = InstallCmd{Driver: "test-driver-no-sig"}.GetModelCustom(base)
 	out = suite.runCmdErr(m)
 	suite.Contains(out, "signature file 'test-driver-1-not-valid.so.sig' for driver is missing")
 	suite.Equal(1, downloads, "an unverified install is not kept by an install that verifies")
-	suite.driverIsInstalledWithVersion("test-driver-no-sig", "1.1.0", true)
-	suite.Equal(installedLibrary, suite.getInstalledDriver("test-driver-no-sig").Driver.Shared.Get(config.PlatformTuple()))
+	suite.Equal(before, installedLibrary(), "the driver installed before stays")
+	suite.FileExists(before)
 
 	// The same install with the flag again keeps it.
 	downloads = 0

@@ -292,6 +292,12 @@ func TestWindowsRegistrationMissingValueIsNotMissingRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The parent key can only be deleted once it has no subkeys.
+	defer func() {
+		if err := registry.DeleteKey(parent, "driver"); err != nil {
+			t.Errorf("delete test driver key: %v", err)
+		}
+	}()
 	defer key.Close()
 	if err := key.SetStringValue("version", "1.0.0"); err != nil {
 		t.Fatal(err)
