@@ -174,3 +174,29 @@ func Redact(text string, secrets []string) string {
 	}
 	return msg
 }
+
+// redactedError is an error whose text no longer shows URL secrets while it
+// still unwraps to the original error.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e redactedError) Error() string { return e.msg }
+func (e redactedError) Unwrap() error { return e.err }
+
+// RedactError removes credentials from the text of err as Redact does. The
+// result still unwraps to err, so errors.Is and errors.As see the cause;
+// a caller that prints the cause itself shows it unredacted. err is returned
+// as is when it is nil or its text has nothing to remove.
+func RedactError(err error, secrets []string) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	msg := Redact(text, secrets)
+	if msg == text {
+		return err
+	}
+	return redactedError{msg: msg, err: err}
+}
