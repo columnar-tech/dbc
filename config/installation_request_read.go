@@ -16,8 +16,10 @@ package config
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/Masterminds/semver/v3"
 )
@@ -50,6 +52,21 @@ const (
 	InstallationRequestRecorded
 )
 
+// InstalledGeneration is an opaque snapshot of a primary registration and
+// its receipt-backed package generation. Pass a snapshot obtained from
+// ReadInstallationRequest to InstallPackageOptions.ExpectedGeneration for
+// the same driver and install target.
+type InstalledGeneration struct {
+	registration  DriverInfo
+	directory     os.FileInfo
+	receiptDigest [sha256.Size]byte
+}
+
+// ErrInstalledGenerationChanged indicates that InstallPackage could not
+// confirm the expected registration, generation and receipt before replacing
+// them. The candidate generation has not been published.
+var ErrInstalledGenerationChanged = errors.New("the installed package generation changed")
+
 // InstalledInstallationRequest is the installation request of an installed
 // driver and the receipt it was read from.
 type InstalledInstallationRequest struct {
@@ -65,6 +82,10 @@ type InstalledInstallationRequest struct {
 	SignatureVerified bool
 	// Request is set for InstallationRequestRecorded.
 	Request *InstallationRequest
+	// Generation is set from InstallationRequestMissing on. It identifies
+	// the generation and receipt read under the installation locks, even
+	// when the receipt's request is missing or invalid.
+	Generation *InstalledGeneration
 	// Err says why, for InstallationRequestUnusableReceipt and
 	// InstallationRequestInvalid.
 	Err error
@@ -128,7 +149,12 @@ func ReadInstallationRequest(ctx context.Context, cfg Config, runtimeID string) 
 	if err != nil {
 		return InstalledInstallationRequest{Status: InstallationRequestUnusableReceipt, Err: err}, nil
 	}
+	generation, err := current.snapshot(registered)
+	if err != nil {
+		return InstalledInstallationRequest{Status: InstallationRequestUnusableReceipt, Err: err}, nil
+	}
 	result = InstalledInstallationRequest{
+		Generation:        generation,
 		Status:            InstallationRequestMissing,
 		RuntimeID:         current.receipt.RuntimeID,
 		Version:           version,
@@ -173,4 +199,43 @@ func classifyRegistrationWithoutPackage(cfg Config, location, runtimeID string, 
 		return InstalledInstallationRequest{Status: status}, err
 	}
 	return InstalledInstallationRequest{Status: InstallationRequestUnusableReceipt, Err: reason}, nil
+}
+
+func (g *currentPackageGeneration) snapshot(registered DriverInfo) (*InstalledGeneration, error) {
+	directory, err := g.generationRoot.Stat(".")
+	if err != nil {
+		return nil, fmt.Errorf("inspect package generation: %w", err)
+	}
+	return &InstalledGeneration{
+		registration:  registered,
+		directory:     directory,
+		receiptDigest: g.receiptDigest,
+	}, nil
+}
+
+// checkExpectedGeneration is called under both installation locks.
+func checkExpectedGeneration(cfg Config, location, registrationLocation, runtimeID string, expected *InstalledGeneration) error {
+	if expected.directory == nil || !supportsPinnedCleanup() {
+		return ErrInstalledGenerationChanged
+	}
+	registered, found, err := lookupPrimaryRuntimeRegistration(cfg, registrationLocation, runtimeID)
+	if err != nil {
+		return fmt.Errorf("%w: read primary registration: %w", ErrInstalledGenerationChanged, err)
+	}
+	if !found || !sameDriverRegistration(registered, expected.registration) {
+		return ErrInstalledGenerationChanged
+	}
+	current, err := openCurrentPackageGeneration(cfg, location, runtimeID, registered)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInstalledGenerationChanged, err)
+	}
+	defer current.close()
+	directory, err := current.generationRoot.Stat(".")
+	if err != nil {
+		return fmt.Errorf("%w: inspect package generation: %w", ErrInstalledGenerationChanged, err)
+	}
+	if current.receiptDigest != expected.receiptDigest || !os.SameFile(directory, expected.directory) {
+		return ErrInstalledGenerationChanged
+	}
+	return nil
 }

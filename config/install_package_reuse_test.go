@@ -410,3 +410,86 @@ func assertSameResolvedRegistration(t *testing.T, want, got DriverInfo) {
 	want.FilePath, want.Driver.Shared = got.FilePath, got.Driver.Shared
 	assert.True(t, sameDriverRegistration(want, got))
 }
+
+func TestInstallPackageExpectedGeneration(t *testing.T) {
+	requireReuseSupported(t)
+	cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
+	request := testRegistryRequest()
+	installReusePackage(t, cfg, InstallPackageOptions{InstallationRequest: &request})
+	observed := readTestInstallationRequest(t, cfg)
+	require.NotNil(t, observed.Generation)
+	oldReceipt := currentReceiptPath(t, cfg)
+
+	archive := writeCustomPackageArchive(t, "name = 'Driver'\nversion = '2.0.0'\n[Files]\ndriver = 'driver.so'\n", packageFile("driver.so", "updated"))
+	_, err := InstallPackage(t.Context(), cfg, "driver", archive, InstallPackageOptions{
+		InstallationRequest: &request,
+		ExpectedGeneration:  observed.Generation,
+	})
+	require.NoError(t, err)
+	updated := readTestInstallationRequest(t, cfg)
+	require.NotNil(t, updated.Version)
+	assert.Equal(t, "2.0.0", updated.Version.String())
+	assert.NotEqual(t, oldReceipt, currentReceiptPath(t, cfg))
+}
+
+func TestInstallPackageRejectsChangedExpectedGeneration(t *testing.T) {
+	requireReuseSupported(t)
+	for _, change := range []struct {
+		name  string
+		apply func(*testing.T, Config, InstallationRequest)
+	}{
+		{"uninstall", func(t *testing.T, cfg Config, _ InstallationRequest) {
+			registered, err := GetDriver(cfg, "driver")
+			require.NoError(t, err)
+			require.NoError(t, UninstallDriver(cfg, registered))
+		}},
+		{"different version", func(t *testing.T, cfg Config, request InstallationRequest) {
+			archive := writeCustomPackageArchive(t, "name = 'Driver'\nversion = '2.0.0'\n[Files]\ndriver = 'driver.so'\n", packageFile("driver.so", "updated"))
+			installReuseArchive(t, cfg, archive, InstallPackageOptions{InstallationRequest: &request})
+		}},
+		{"same version different request", func(t *testing.T, cfg Config, request InstallationRequest) {
+			request.AllowPrerelease = !request.AllowPrerelease
+			installReusePackage(t, cfg, InstallPackageOptions{InstallationRequest: &request})
+		}},
+		{"same version same request", func(t *testing.T, cfg Config, request InstallationRequest) {
+			installReusePackage(t, cfg, InstallPackageOptions{InstallationRequest: &request})
+		}},
+		{"changed receipt request", func(t *testing.T, cfg Config, _ InstallationRequest) {
+			rewriteReceiptRequest(t, cfg, `{"managed_by":"sync"}`)
+			assert.Equal(t, InstallationRequestRecorded, readTestInstallationRequest(t, cfg).Status)
+		}},
+		{"changed receipt bytes", func(t *testing.T, cfg Config, _ InstallationRequest) {
+			path := currentReceiptPath(t, cfg)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, append(data, '\n'), 0o600))
+		}},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
+			request := testRegistryRequest()
+			installReusePackage(t, cfg, InstallPackageOptions{InstallationRequest: &request})
+			observed := readTestInstallationRequest(t, cfg)
+			require.NotNil(t, observed.Generation)
+
+			change.apply(t, cfg, request)
+			before := reuseTreeSnapshot(t, cfg.Location)
+			ops := testPackageInstallOperations()
+			ops.writeReceipt = func(string, packageInstallReceipt) error {
+				t.Fatal("a stale plan must fail before writing the candidate receipt")
+				return nil
+			}
+			_, err := installPackageWithContextAndOperations(t.Context(), cfg, "driver", testPackageArchive(t, "replacement"), InstallPackageOptions{
+				InstallationRequest: &request,
+				ExpectedGeneration:  observed.Generation,
+			}, ops)
+			require.ErrorIs(t, err, ErrInstalledGenerationChanged)
+			assert.Equal(t, before, reuseTreeSnapshot(t, cfg.Location))
+
+			// Replacing the current state without an expectation still works.
+			_, err = InstallPackage(t.Context(), cfg, "driver", testPackageArchive(t, "replacement"), InstallPackageOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, InstallationRequestMissing, readTestInstallationRequest(t, cfg).Status)
+		})
+	}
+}
