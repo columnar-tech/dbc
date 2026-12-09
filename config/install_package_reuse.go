@@ -107,7 +107,9 @@ type InstalledPackage struct {
 // version, the integrity of the installed library and, when
 // expect.SignatureVerifier is set, a new verification of its signature
 // decide, and the check cannot tell whether the package was installed from
-// the same archive bytes.
+// the same archive bytes. A request for a registry whose URL had user
+// information or a query then never matches, since the request does not
+// tell which endpoint that URL selected.
 func CheckInstalledRequest(ctx context.Context, cfg Config, runtimeID string, expect InstalledPackageExpectation) (installed InstalledPackage, ok bool, err error) {
 	if ctx == nil {
 		return InstalledPackage{}, false, errors.New("check context is nil")
@@ -286,6 +288,13 @@ func installedPackageMatches(cfg Config, root, registrationLocation, runtimeID s
 	if expect.Request != nil {
 		recorded, err := current.request()
 		if err != nil || recorded == nil || !recorded.Equal(*expect.Request) {
+			return "", false
+		}
+		// A request does not keep the user information or query of a
+		// registry URL, which can select another endpoint, so equal requests
+		// may name different registries. Only the archive hash then shows
+		// that the package is the same.
+		if expect.ArchiveSHA256 == "" && recorded.Source != nil && recorded.Source.URLHadUserinfoOrQuery {
 			return "", false
 		}
 	}

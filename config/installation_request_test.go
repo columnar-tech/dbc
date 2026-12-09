@@ -448,3 +448,35 @@ func TestReadInstallationRequestRegistrationErrors(t *testing.T) {
 		assert.Equal(t, InstallationRequestNotOwned, readTestInstallationRequest(t, cfg).Status)
 	})
 }
+
+// TestCheckInstalledRequestWithRedactedRegistryURL pins that a request whose
+// registry URL had a query, which the request leaves out, matches only when
+// the archive hash shows the package is the same.
+func TestCheckInstalledRequestWithRedactedRegistryURL(t *testing.T) {
+	requireReuseSupported(t)
+	cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
+	u, err := url.Parse("https://drivers.example.com/adbc?tenant=a")
+	require.NoError(t, err)
+	source, err := NewRegistryInstallationSource(u)
+	require.NoError(t, err)
+	request := InstallationRequest{ManagedBy: ManagedByInstall, Source: source, Signer: &InstallationSigner{Type: InstallationSignerNone}}
+	digest := installReusePackage(t, cfg, InstallPackageOptions{InstallationRequest: &request})
+
+	// The request of an install from tenant=b is equal to the recorded one.
+	other, err := url.Parse("https://drivers.example.com/adbc?tenant=b")
+	require.NoError(t, err)
+	otherSource, err := NewRegistryInstallationSource(other)
+	require.NoError(t, err)
+	otherRequest := InstallationRequest{ManagedBy: ManagedByInstall, Source: otherSource, Signer: &InstallationSigner{Type: InstallationSignerNone}}
+	require.True(t, otherRequest.Equal(request))
+
+	expect := InstalledPackageExpectation{Version: semver.MustParse("1.0.0"), Request: &otherRequest}
+	_, ok, err := CheckInstalledRequest(context.Background(), cfg, "driver", expect)
+	require.NoError(t, err)
+	assert.False(t, ok, "without an archive hash, tenant=a and tenant=b cannot be told apart")
+
+	expect.ArchiveSHA256 = digest
+	_, ok, err = CheckInstalledRequest(context.Background(), cfg, "driver", expect)
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
