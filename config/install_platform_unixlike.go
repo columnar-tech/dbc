@@ -93,3 +93,7 @@ func lookupPrimaryRuntimeRegistration(_ Config, registrationLocation, runtimeID 
 }
 
 func registrationFingerprintIncludesADBC(Config) bool { return true }
+
+func primaryRegistrationIDs(cfg Config) ([]string, error) {
+	return fileRegistrationIDs(cfg.PrimaryLocation())
+}

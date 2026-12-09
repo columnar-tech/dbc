@@ -1,0 +1,222 @@
+// Copyright 2026 Columnar Technologies Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"context"
+	"errors"
+	"sync"
+
+	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/config"
+	"github.com/columnar-tech/dbc/internal/jsonschema"
+	"github.com/columnar-tech/dbc/internal/registryindex"
+	"github.com/columnar-tech/dbc/internal/registryurl"
+)
+
+const (
+	upgradePlanned = "update"
+	upgradeSkipped = "skipped"
+	upgradeBlocked = "undetermined"
+)
+
+type upgradeItem struct {
+	row         jsonschema.UpgradeRow
+	packageInfo dbc.PkgInfo
+	request     config.InstallationRequest
+	generation  *config.InstalledGeneration
+	signer      packageSigner
+}
+
+func (item upgradeItem) withStatus(status, reason, message string) upgradeItem {
+	item.row.Status, item.row.Reason, item.row.Message = status, reason, message
+	return item
+}
+
+type upgradePlanner struct {
+	registries func() ([]dbc.Registry, error)
+	indexes    registryIndexes
+	signing    dbc.SigningOperation
+}
+
+func newUpgradePlanner(base baseModel) *upgradePlanner {
+	return &upgradePlanner{
+		registries: sync.OnceValues(base.getRegistries),
+		indexes:    registryIndexes{fetch: base.getRegistryIndex},
+	}
+}
+
+func (p *upgradePlanner) plan(ctx context.Context, cfg config.Config, name string, preview bool) upgradeItem {
+	item := upgradeItem{row: jsonschema.UpgradeRow{Driver: name}}
+	read := config.ReadInstallationRequest
+	if preview {
+		read = config.PreviewInstallationRequest
+	}
+	installed, err := read(ctx, cfg, name)
+	if err != nil {
+		return item.withStatus(upgradeBlocked, "registration_error", redactURLSecrets(err, nil).Error())
+	}
+	if installed.Version != nil {
+		item.row.CurrentVersion = installed.Version.String()
+		item.row.Driver = installed.RuntimeID
+	}
+
+	switch installed.Status {
+	case config.InstallationRequestNoRegistration:
+		return item.withStatus(upgradeSkipped, "not_installed", "No registration at this install target")
+	case config.InstallationRequestNotOwned:
+		return item.withStatus(upgradeSkipped, "not_managed", "The registration is outside dbc's management")
+	case config.InstallationRequestUnusableReceipt:
+		if errors.Is(installed.Err, config.ErrLegacyInstallation) {
+			return item.withStatus(upgradeSkipped, "legacy_installation", "Installed without a receipt in the legacy layout")
+		}
+		return item.withStatus(upgradeBlocked, "unusable_receipt", installed.Err.Error())
+	case config.InstallationRequestMissing:
+		return item.withStatus(upgradeSkipped, "request_missing", "No installation request is recorded")
+	case config.InstallationRequestInvalid:
+		return item.withStatus(upgradeBlocked, "invalid_request", "The recorded installation request is invalid")
+	case config.InstallationRequestRecorded:
+		// The recorded request determines eligibility and the resolution policy.
+	default:
+		return item.withStatus(upgradeBlocked, "registration_error", "Could not determine the installed package")
+	}
+
+	request := *installed.Request
+	switch {
+	case request.ManagedBy == config.ManagedBySync:
+		return item.withStatus(upgradeSkipped, "sync_managed", "Managed by dbc sync")
+	case request.Source.Type != config.InstallationSourceRegistry:
+		return item.withStatus(upgradeSkipped, "archive_source", "Installed directly from an archive")
+	case request.Signer == nil:
+		return item.withStatus(upgradeSkipped, "signer_missing", "No expected signer is recorded")
+	case request.Signer.Type == config.InstallationSignerNone && request.Source.URLHadUserinfoOrQuery:
+		return item.withStatus(upgradeSkipped, "unsigned_credentials", "Reinstall explicitly to select an unsigned registry that uses credentials or a query")
+	}
+
+	item.request = request
+	item.generation = installed.Generation
+	item.row.Source = request.Source.URL
+	return p.resolve(item, installed)
+}
+
+func (p *upgradePlanner) resolve(item upgradeItem, installed config.InstalledInstallationRequest) upgradeItem {
+	registries, err := p.registries()
+	if err != nil {
+		return item.withStatus(upgradeBlocked, "registry_configuration", redactRegistryError(err, p.registries).Error())
+	}
+	want := recordedSigner{
+		signer:   lockedSigner{Type: string(item.request.Signer.Type), Fingerprint: item.request.Signer.Fingerprint},
+		identity: item.request.Source.URL,
+	}
+	scoped, err := recordedSignerRegistries(&p.signing, registries, want)
+	if err != nil {
+		// The shared helper describes a lock entry. Here the policy comes
+		// from the install receipt.
+		if _, missing := errors.AsType[*noSignerRegistryError](err); missing {
+			return item.withStatus(upgradeBlocked, "signer_unavailable", "No configured registry matches the recorded signer")
+		}
+		return item.withStatus(upgradeBlocked, "signer_unavailable", redactRegistryError(err, p.registries).Error())
+	}
+	if item.request.Signer.Type == config.InstallationSignerNone {
+		if len(scoped) != 1 {
+			return item.withStatus(upgradeBlocked, "signer_conflict", "The recorded unsigned registry matches multiple configured registries")
+		}
+		u := scoped[0].BaseURL
+		if registryurl.HasUserinfoOrQuery(u) {
+			return item.withStatus(upgradeSkipped, "unsigned_credentials", "Reinstall explicitly to select an unsigned registry that uses credentials or a query")
+		}
+	}
+	index, err := p.indexes.merged(scoped)
+	if err != nil {
+		return item.withStatus(upgradeBlocked, "index_unavailable", redactRegistryError(err, p.registries).Error())
+	}
+	platform := config.PlatformTuple()
+	selected, err := dbc.SelectRegistry(&p.signing, index, dbc.Request{
+		Name: item.row.Driver, Constraint: item.request.VersionConstraint,
+		AllowPrerelease: item.request.AllowPrerelease, Targets: []string{platform},
+	})
+	if _, conflict := errors.AsType[*dbc.SignerConflictError](err); conflict {
+		return item.withStatus(upgradeBlocked, "signer_conflict", redactRegistryError(err, p.registries).Error())
+	}
+	if failures := registryindex.Failures(index); failures != nil {
+		// Any missing index within scope may have a newer eligible release.
+		return item.withStatus(upgradeBlocked, "index_unavailable", redactRegistryError(failures, p.registries).Error())
+	}
+	if errors.Is(err, dbc.ErrPackageMiss) {
+		return item.withStatus(upgradeSkipped, "no_candidate", redactRegistryError(err, p.registries).Error())
+	}
+	if err != nil {
+		return item.withStatus(upgradeBlocked, "invalid_candidate", redactRegistryError(err, p.registries).Error())
+	}
+
+	version := selected.Version()
+	item.row.CandidateVersion = version.String()
+	registry := selected.Driver().Registry
+	if registry == nil {
+		return item.withStatus(upgradeBlocked, "invalid_candidate", "The candidate does not identify its registry")
+	}
+	source, err := config.NewRegistryInstallationSource(registry.BaseURL)
+	if err != nil {
+		return item.withStatus(upgradeBlocked, "invalid_candidate", "The candidate's registry URL is invalid")
+	}
+	item.row.Source = source.URL
+	switch version.Compare(installed.Version) {
+	case 0:
+		return item.withStatus(upgradeSkipped, "same_version", "The selected version is already installed")
+	case -1:
+		return item.withStatus(upgradeSkipped, "current_newer", "The installed version is newer")
+	}
+	pkg, err := selected.Package(platform)
+	if err != nil {
+		return item.withStatus(upgradeBlocked, "invalid_candidate", redactRegistryError(err, p.registries).Error())
+	}
+	signer, err := registrySigner(&p.signing, registry)
+	if err != nil {
+		return item.withStatus(upgradeBlocked, "signer_unavailable", redactRegistryError(err, p.registries).Error())
+	}
+	if signer.locked() != want.signer || (signer.unsigned && (source.URL != want.identity || source.URLHadUserinfoOrQuery)) {
+		return item.withStatus(upgradeBlocked, "signer_conflict", "The candidate does not match the recorded signing policy")
+	}
+	item.packageInfo = pkg
+	item.request.Source = source
+	item.signer = signer
+	return item.withStatus(upgradePlanned, "newer_version", "")
+}
+
+func (p *upgradePlanner) apply(ctx context.Context, cfg config.Config, base baseModel, item upgradeItem) jsonschema.UpgradeResult {
+	pkg := item.packageInfo
+	if item.generation == nil {
+		return jsonschema.UpgradeResult{Status: "failed", Reason: "generation_missing", Message: "The plan has no recorded install generation"}
+	}
+	file, err := base.downloadPkg(pkg)
+	if err != nil {
+		return jsonschema.UpgradeResult{Status: "failed", Reason: "download_failed", Message: redactRegistryError(err, p.registries, pkg.Path).Error()}
+	}
+	archive := downloadedArchive(file)
+	defer archive.release()
+	_, err = config.InstallPackage(ctx, cfg, item.row.Driver, archive.file, config.InstallPackageOptions{
+		ExpectedVersion: pkg.Version, ExpectedArchiveSHA256: pkg.ArchiveSHA256,
+		SignatureVerifier:   signatureVerifier(item.signer, false),
+		InstallationRequest: &item.request, ExpectedGeneration: item.generation,
+	})
+	switch {
+	case errors.Is(err, config.ErrInstalledGenerationChanged):
+		return jsonschema.UpgradeResult{Status: "failed", Reason: "generation_changed", Message: redactURLSecrets(err, nil).Error()}
+	case err != nil:
+		return jsonschema.UpgradeResult{Status: "failed", Reason: "install_failed", Message: redactURLSecrets(err, nil).Error()}
+	default:
+		return jsonschema.UpgradeResult{Status: "updated"}
+	}
+}

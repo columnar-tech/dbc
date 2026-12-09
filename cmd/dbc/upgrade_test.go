@@ -1,0 +1,393 @@
+// Copyright 2026 Columnar Technologies Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/config"
+	"github.com/columnar-tech/dbc/internal/jsonschema"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const upgradeTestDriver = "test-driver-1"
+
+func upgradeTestRequest(t *testing.T) config.InstallationRequest {
+	t.Helper()
+	source, err := config.NewRegistryInstallationSource(testRegistry.BaseURL)
+	require.NoError(t, err)
+	key, err := dbc.ColumnarSigningKey()
+	require.NoError(t, err)
+	return config.InstallationRequest{
+		ManagedBy: config.ManagedByInstall, Source: source, VersionConstraint: ">=1, <2",
+		Signer: &config.InstallationSigner{Type: config.InstallationSignerOpenPGP, Fingerprint: key.Fingerprint()},
+	}
+}
+
+func seedUpgrade(t *testing.T, cfg config.Config, name string, request *config.InstallationRequest) {
+	t.Helper()
+	archive, err := openTestdataCopy("test-driver-1.tar.gz")
+	require.NoError(t, err)
+	defer downloadedArchive(archive).release()
+	_, err = config.InstallPackage(t.Context(), cfg, name, archive, config.InstallPackageOptions{InstallationRequest: request})
+	require.NoError(t, err)
+}
+
+func readUpgradeResponse(t *testing.T, output string) jsonschema.UpgradeResponse {
+	t.Helper()
+	var envelope jsonschema.Envelope
+	require.NoError(t, json.Unmarshal([]byte(output), &envelope))
+	assert.Equal(t, jsonschema.SchemaVersion, envelope.SchemaVersion)
+	require.Equal(t, "upgrade.response", envelope.Kind)
+	var response jsonschema.UpgradeResponse
+	require.NoError(t, json.Unmarshal(envelope.Payload, &response))
+	return response
+}
+
+func upgradeIndex(registry dbc.Registry, versions ...string) ([]dbc.Driver, error) {
+	var b strings.Builder
+	fmt.Fprint(&b, "drivers:\n  - path: test-driver-1\n    pkginfo:\n")
+	for _, version := range versions {
+		fmt.Fprintf(&b, "      - version: v%s\n        packages:\n          - platform: %s\n            url: driver-%s.tar.gz\n", version, config.PlatformTuple(), version)
+	}
+	drivers, err := decodeTestIndex(b.String())
+	for i := range drivers {
+		drivers[i].Registry = &registry
+	}
+	return drivers, err
+}
+
+func TestUpgradeCommandArguments(t *testing.T) {
+	started := runStartup("", []string{"upgrade", "--level", "user", "--dry-run", "--json", "a", "b"})
+	require.Equal(t, startupModel, started.kind, "%v", started.parseErr)
+	require.NotNil(t, started.args.Upgrade)
+	assert.Equal(t, config.ConfigUser, started.args.Upgrade.Level)
+	assert.Equal(t, []string{"a", "b"}, started.args.Upgrade.Drivers)
+	assert.True(t, started.args.Upgrade.DryRun)
+	assert.True(t, started.args.Upgrade.Json)
+	for _, argv := range [][]string{{"upgrade"}, {"upgrade", "--all", "a"}, {"upgrade", "--json", "a"}} {
+		started := runStartup("", argv)
+		require.Equal(t, startupModel, started.kind)
+		require.Error(t, started.model.(upgradeModel).run(t.Context()).(error))
+	}
+}
+
+func (suite *SubcommandTestSuite) TestUpgradeDryRunAndApply() {
+	t := suite.T()
+	cfg := getConfig(suite.configLevel)
+	request := upgradeTestRequest(t)
+	request.AllowPrerelease = true
+	seedUpgrade(t, cfg, upgradeTestDriver, &request)
+
+	downloads := 0
+	base := testBaseModel()
+	base.getRegistryIndex = testSingleIndexFetcher(func(r dbc.Registry) ([]dbc.Driver, error) {
+		return upgradeIndex(r, "1.0.0", "1.1.0", "2.0.0")
+	})
+	base.downloadPkg = func(pkg dbc.PkgInfo) (*os.File, error) {
+		downloads++
+		return downloadTestPkg(pkg)
+	}
+	lockfile := filepath.Join(suite.tempdir, "dbc.lock")
+	const lockContents = "project lock stays as written"
+	require.NoError(t, os.WriteFile(lockfile, []byte(lockContents), 0o600))
+
+	preview := UpgradeCmd{Drivers: []string{upgradeTestDriver}, Level: suite.configLevel, DryRun: true, Json: true}
+	dry := readUpgradeResponse(t, suite.runCmd(preview.GetModelCustom(base)))
+	require.Len(t, dry.Drivers, 1)
+	assert.Equal(t, jsonschema.UpgradeRow{
+		Driver: upgradeTestDriver, CurrentVersion: "1.0.0", CandidateVersion: "1.1.0",
+		Source: testRegistry.BaseURL.String(), Status: upgradePlanned, Reason: "newer_version",
+	}, dry.Drivers[0])
+	assert.True(t, dry.DryRun)
+	assert.Zero(t, downloads)
+
+	applied := preview
+	applied.DryRun, applied.Yes = false, true
+	result := readUpgradeResponse(t, suite.runCmd(applied.GetModelCustom(base)))
+	require.Len(t, result.Drivers, 1)
+	assert.Equal(t, &jsonschema.UpgradeResult{Status: "updated"}, result.Drivers[0].Result)
+	assert.Equal(t, 1, downloads)
+	installed := suite.installedRequest(upgradeTestDriver)
+	assert.Equal(t, "1.1.0", installed.Version.String())
+	assert.Equal(t, &request, installed.Request)
+	assert.True(t, installed.SignatureVerified)
+	lock, err := os.ReadFile(lockfile)
+	require.NoError(t, err)
+	assert.Equal(t, lockContents, string(lock))
+}
+
+func (suite *SubcommandTestSuite) TestUpgradeReportsGenerationConflict() {
+	t := suite.T()
+	cfg := getConfig(suite.configLevel)
+	request := upgradeTestRequest(t)
+	seedUpgrade(t, cfg, upgradeTestDriver, &request)
+	base := testBaseModel()
+	attempts := 0
+	var concurrentLibrary string
+	base.downloadPkg = func(pkg dbc.PkgInfo) (*os.File, error) {
+		attempts++
+		seedUpgrade(t, cfg, upgradeTestDriver, &request)
+		di, err := config.GetDriver(cfg, upgradeTestDriver)
+		require.NoError(t, err)
+		concurrentLibrary = di.Driver.Shared.Get(config.PlatformTuple())
+		return downloadTestPkg(pkg)
+	}
+	out := suite.runCmdErr(UpgradeCmd{Drivers: []string{upgradeTestDriver}, Level: suite.configLevel, Yes: true, Json: true}.GetModelCustom(base))
+	rows := readUpgradeResponse(t, out).Drivers
+	require.Len(t, rows, 1)
+	require.NotNil(t, rows[0].Result)
+	assert.Equal(t, "failed", rows[0].Result.Status)
+	assert.Equal(t, "generation_changed", rows[0].Result.Reason)
+	assert.Equal(t, 1, attempts)
+	installed := suite.getInstalledDriver(upgradeTestDriver)
+	assert.Equal(t, "1.0.0", installed.Version.String())
+	assert.Equal(t, concurrentLibrary, installed.Driver.Shared.Get(config.PlatformTuple()))
+}
+
+func TestUpgradeSelectionScope(t *testing.T) {
+	otherKey := testSigningKey(t, "other")
+	other := dbc.Registry{BaseURL: must(url.Parse("https://other.example")), Signing: dbc.SignWith(otherKey)}
+	alternate := dbc.Registry{BaseURL: must(url.Parse("https://alternate.example"))}
+	for _, tc := range []struct {
+		name, reason, candidate string
+		registries              []dbc.Registry
+		unsigned                bool
+		failedIndex             bool
+	}{
+		{name: "signed group", reason: "newer_version", candidate: "1.9.0", registries: []dbc.Registry{testRegistry, other, alternate}},
+		{name: "same signer index failure", reason: "index_unavailable", failedIndex: true, registries: []dbc.Registry{testRegistry, alternate}},
+		{name: "unsigned origin only", reason: "newer_version", candidate: "1.1.0", unsigned: true, registries: []dbc.Registry{
+			{BaseURL: testRegistry.BaseURL, Signing: dbc.Unsigned()}, {BaseURL: alternate.BaseURL, Signing: dbc.Unsigned()},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+			request := upgradeTestRequest(t)
+			if tc.unsigned {
+				request.Signer = &config.InstallationSigner{Type: config.InstallationSignerNone}
+			}
+			seedUpgrade(t, cfg, upgradeTestDriver, &request)
+			fetches := map[string]int{}
+			base := testBaseModel()
+			base.getRegistries = func() ([]dbc.Registry, error) { return tc.registries, nil }
+			base.getRegistryIndex = testSingleIndexFetcher(func(r dbc.Registry) ([]dbc.Driver, error) {
+				fetches[r.BaseURL.Host]++
+				switch r.BaseURL.Host {
+				case alternate.BaseURL.Host:
+					if tc.failedIndex {
+						return nil, errors.New("index offline")
+					}
+					return upgradeIndex(r, "1.9.0")
+				case other.BaseURL.Host:
+					return upgradeIndex(r, "9.0.0")
+				default:
+					return upgradeIndex(r, "1.1.0")
+				}
+			})
+			p := newUpgradePlanner(base)
+			for range 2 {
+				row := p.plan(t.Context(), cfg, upgradeTestDriver, true).row
+				assert.Equal(t, tc.reason, row.Reason)
+				assert.Equal(t, tc.candidate, row.CandidateVersion)
+			}
+			assert.Equal(t, 1, fetches[testRegistry.BaseURL.Host])
+			assert.Zero(t, fetches[other.BaseURL.Host])
+			if tc.unsigned {
+				assert.Zero(t, fetches[alternate.BaseURL.Host])
+			} else {
+				assert.Equal(t, 1, fetches[alternate.BaseURL.Host])
+			}
+		})
+	}
+}
+
+func TestUpgradeSkipAndBlockedResults(t *testing.T) {
+	for _, tc := range []struct {
+		reason, candidate string
+		prepare           func(*config.InstallationRequest)
+		withoutRequest    bool
+		wantBlocked       bool
+	}{
+		{reason: "same_version", candidate: "1.0.0+other"},
+		{reason: "current_newer", candidate: "0.9.0", prepare: func(r *config.InstallationRequest) { r.VersionConstraint = "" }},
+		{reason: "no_candidate", candidate: "9.0.0"},
+		{reason: "sync_managed", prepare: func(r *config.InstallationRequest) { *r = config.InstallationRequest{ManagedBy: config.ManagedBySync} }},
+		{reason: "archive_source", prepare: func(r *config.InstallationRequest) {
+			*r = config.InstallationRequest{ManagedBy: config.ManagedByInstall, Source: &config.InstallationSource{Type: config.InstallationSourceHTTP}}
+		}},
+		{reason: "request_missing", withoutRequest: true},
+		{reason: "signer_missing", prepare: func(r *config.InstallationRequest) { r.Signer = nil }},
+		{reason: "unsigned_credentials", prepare: func(r *config.InstallationRequest) {
+			r.Source.URLHadUserinfoOrQuery = true
+			r.Signer = &config.InstallationSigner{Type: config.InstallationSignerNone}
+		}},
+		{reason: "signer_unavailable", wantBlocked: true, prepare: func(r *config.InstallationRequest) {
+			r.Signer.Fingerprint = strings.Repeat("a", len(r.Signer.Fingerprint))
+		}},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+			r := upgradeTestRequest(t)
+			if tc.prepare != nil {
+				tc.prepare(&r)
+			}
+			var request *config.InstallationRequest
+			if !tc.withoutRequest {
+				request = &r
+			}
+			seedUpgrade(t, cfg, upgradeTestDriver, request)
+			base := testBaseModel()
+			base.getRegistryIndex = testSingleIndexFetcher(func(reg dbc.Registry) ([]dbc.Driver, error) {
+				require.NotEmpty(t, tc.candidate, "unexpected index fetch")
+				return upgradeIndex(reg, tc.candidate)
+			})
+			m := upgradeModel{baseModel: base, cfg: cfg, command: UpgradeCmd{All: true, DryRun: true}}
+			all := m.run(t.Context()).(upgradeFinished)
+			require.Len(t, all.response.Drivers, 1)
+			assert.Equal(t, tc.reason, all.response.Drivers[0].Reason)
+			if tc.wantBlocked {
+				assert.Equal(t, upgradeBlocked, all.response.Drivers[0].Status)
+				assert.Equal(t, 1, all.status)
+			} else {
+				assert.Equal(t, upgradeSkipped, all.response.Drivers[0].Status)
+				assert.Zero(t, all.status)
+			}
+			m.command.All, m.command.Drivers = false, []string{upgradeTestDriver}
+			assert.Equal(t, 1, m.run(t.Context()).(upgradeFinished).status)
+		})
+	}
+}
+
+func TestUpgradeDryRunInspectsBrokenAndLegacyRegistrationsWithoutWrites(t *testing.T) {
+	cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+	legacy := filepath.Join(cfg.Location, "old")
+	require.NoError(t, os.Mkdir(legacy, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(legacy, "driver.so"), []byte("driver"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.Location, "legacy.toml"), []byte(
+		"name = 'Legacy'\nversion = '1.0.0'\nsource = 'dbc'\n[Driver]\nshared = 'old/driver.so'\n"), 0o600))
+	broken := filepath.Join(cfg.Location, "broken.toml")
+	require.NoError(t, os.WriteFile(broken, []byte("bad ["), 0o600))
+
+	m := upgradeModel{baseModel: testBaseModel(), cfg: cfg, command: UpgradeCmd{All: true, DryRun: true}}
+	finished := m.run(t.Context()).(upgradeFinished)
+	require.Len(t, finished.response.Drivers, 2)
+	assert.Equal(t, "registration_error", finished.response.Drivers[0].Reason)
+	assert.Equal(t, "legacy_installation", finished.response.Drivers[1].Reason)
+	assert.Equal(t, 1, finished.status)
+	entries, err := os.ReadDir(cfg.Location)
+	require.NoError(t, err)
+	require.Len(t, entries, 3, "preview must leave lock files and staging directories absent")
+}
+
+func TestUpgradeConfirmation(t *testing.T) {
+	cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+	r := upgradeTestRequest(t)
+	seedUpgrade(t, cfg, upgradeTestDriver, &r)
+	base := testBaseModel()
+	base.downloadPkg = func(pkg dbc.PkgInfo) (*os.File, error) {
+		t.Fatal("a declined plan must not download an archive")
+		return nil, nil
+	}
+	var output bytes.Buffer
+	m := upgradeModel{
+		baseModel: base, cfg: cfg, command: UpgradeCmd{Drivers: []string{upgradeTestDriver}},
+		terminal: true, input: strings.NewReader("\n"), planOutput: &output,
+	}
+	finished := m.run(t.Context()).(upgradeFinished)
+	assert.True(t, finished.response.Cancelled)
+	assert.Zero(t, finished.status)
+	plan := output.String()
+	assert.Contains(t, plan, "newer_version")
+	assert.Contains(t, plan, "Apply these upgrades? [y/N]")
+	m.terminal = false
+	assert.ErrorContains(t, m.run(t.Context()).(error), "--yes is required")
+}
+
+func TestUpgradeBlocksConflictingCertificates(t *testing.T) {
+	cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+	first, second := recertifiedKeys(t)
+	regs := []dbc.Registry{
+		{BaseURL: testRegistry.BaseURL, Signing: dbc.SignWith(first)},
+		{BaseURL: must(url.Parse("https://other.example")), Signing: dbc.SignWith(second)},
+	}
+	r := upgradeTestRequest(t)
+	r.Signer.Fingerprint = first.Fingerprint()
+	seedUpgrade(t, cfg, upgradeTestDriver, &r)
+	base := testBaseModel()
+	base.getRegistries = func() ([]dbc.Registry, error) { return regs, nil }
+	base.getRegistryIndex = testSingleIndexFetcher(func(r dbc.Registry) ([]dbc.Driver, error) {
+		return upgradeIndex(r, "1.1.0")
+	})
+	item := newUpgradePlanner(base).plan(t.Context(), cfg, upgradeTestDriver, true)
+	assert.Equal(t, upgradeBlocked, item.row.Status)
+	assert.Equal(t, "signer_conflict", item.row.Reason)
+}
+
+func TestUpgradeAllRunsActionableRowsAlongsidePlanFailures(t *testing.T) {
+	cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+	r := upgradeTestRequest(t)
+	seedUpgrade(t, cfg, upgradeTestDriver, &r)
+	seedUpgrade(t, cfg, "unusable", &r)
+	registered, err := config.GetDriver(cfg, "unusable")
+	require.NoError(t, err)
+	receipt := filepath.Join(filepath.Dir(registered.Driver.Shared.Get(config.PlatformTuple())), "dbc-install-receipt.json")
+	require.NoError(t, os.WriteFile(receipt, []byte("broken"), 0o600))
+	seedUpgrade(t, cfg, "sync-managed", &config.InstallationRequest{ManagedBy: config.ManagedBySync})
+
+	m := upgradeModel{baseModel: testBaseModel(), cfg: cfg, command: UpgradeCmd{All: true, Yes: true}}
+	finished := m.run(t.Context()).(upgradeFinished)
+	assert.Equal(t, 1, finished.status)
+	require.Len(t, finished.response.Drivers, 3)
+	assert.Equal(t, "sync_managed", finished.response.Drivers[0].Reason)
+	require.NotNil(t, finished.response.Drivers[1].Result)
+	assert.Equal(t, "updated", finished.response.Drivers[1].Result.Status)
+	assert.Equal(t, "unusable_receipt", finished.response.Drivers[2].Reason)
+	assert.Equal(t, upgradeBlocked, finished.response.Drivers[2].Status)
+}
+
+func (suite *SubcommandTestSuite) TestUpgradeBaseURLOverride() {
+	t := suite.T()
+	t.Setenv("DBC_BASE_URL", "https://override.example")
+	resetClientState()
+	defer resetClientState()
+	r := upgradeTestRequest(t)
+	cfg := getConfig(suite.configLevel)
+	seedUpgrade(t, cfg, upgradeTestDriver, &r)
+	base := testBaseModel()
+	base.getRegistries = configuredRegistries
+	base.getRegistryIndex = testSingleIndexFetcher(func(r dbc.Registry) ([]dbc.Driver, error) {
+		assert.Equal(t, "https://override.example", r.BaseURL.String())
+		return upgradeIndex(r, "1.1.0")
+	})
+	var response jsonschema.UpgradeResponse
+	stderr := captureStderr(suite, func() {
+		c := UpgradeCmd{Drivers: []string{upgradeTestDriver}, Level: suite.configLevel, DryRun: true, Json: true}
+		response = readUpgradeResponse(t, suite.runCmd(c.GetModelCustom(base)))
+	})
+	require.Len(t, response.Drivers, 1)
+	assert.Equal(t, "https://override.example", response.Drivers[0].Source)
+	assert.Equal(t, 1, strings.Count(stderr, "DBC_BASE_URL is deprecated"))
+}

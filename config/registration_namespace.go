@@ -322,3 +322,30 @@ func lookupFileRuntimeRegistration(location, runtimeID string) (info DriverInfo,
 	manifest.FilePath = location
 	return manifest.DriverInfo, true, nil
 }
+
+// PrimaryRegistrationIDs lists the registration names at cfg's primary
+// target without decoding their contents. Broken registrations are included
+// so callers can report why they cannot use them.
+func PrimaryRegistrationIDs(cfg Config) ([]string, error) {
+	return primaryRegistrationIDs(cfg)
+}
+
+func fileRegistrationIDs(location string) ([]string, error) {
+	if location == "" {
+		return nil, nil
+	}
+	entries, err := readDirectoryEntries(location)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list registrations: %w", err)
+	}
+	var ids []string
+	for _, entry := range entries {
+		if id, ok := strings.CutSuffix(entry.Name(), ".toml"); ok && !entry.IsDir() {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}

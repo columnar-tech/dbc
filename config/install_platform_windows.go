@@ -278,3 +278,21 @@ func lookupPrimaryRuntimeRegistration(cfg Config, registrationLocation, runtimeI
 }
 
 func registrationFingerprintIncludesADBC(cfg Config) bool { return cfg.Level == ConfigEnv }
+
+func primaryRegistrationIDs(cfg Config) ([]string, error) {
+	if cfg.Level == ConfigEnv {
+		return fileRegistrationIDs(cfg.PrimaryLocation())
+	}
+	if cfg.Level != ConfigUser && cfg.Level != ConfigSystem {
+		return nil, fmt.Errorf("unsupported registration config level %d", cfg.Level)
+	}
+	key, err := registry.OpenKey(cfg.Level.key(), regKeyADBC, registry.ENUMERATE_SUB_KEYS)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list registrations: %w", err)
+	}
+	ids, err := key.ReadSubKeyNames(-1)
+	return ids, errors.Join(err, key.Close())
+}
