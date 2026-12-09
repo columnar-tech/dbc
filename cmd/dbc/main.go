@@ -213,8 +213,12 @@ func initDBCClient() error {
 	return dbcClientErr
 }
 
-// use this so we can override this in tests
-var getDriverRegistry = defaultGetDriverRegistry
+// use these so we can override them in tests
+var (
+	getDriverRegistry      = defaultGetDriverRegistry
+	listRegistries         = configuredRegistries
+	getSingleRegistryIndex = fetchRegistryIndex
+)
 
 // defaultGetDriverRegistry searches every registry of the process-wide
 // client.
@@ -240,25 +244,15 @@ func configuredRegistries() ([]dbc.Registry, error) {
 	return dbcClient.Registries(), nil
 }
 
-// fetchRegistryIndex fetches the index of one registry only. Unlike a search
-// over all registries, any failure is an error.
+// fetchRegistryIndex fetches the index of one registry of the process-wide
+// client only. Unlike a search over all registries, any failure is an error.
+// r must be one of the client's registries, as configuredRegistries lists
+// them; the client's configuration of it is used, as by a search.
 func fetchRegistryIndex(r dbc.Registry) (dbc.Index, error) {
-	if startupRegistryConfigErr != nil {
-		return nil, startupRegistryConfigErr
+	if err := initDBCClient(); err != nil {
+		return nil, fmt.Errorf("failed to initialize client: %w", err)
 	}
-	r.Drivers = nil
-	opts := []dbc.Option{dbc.WithRegistries([]dbc.Registry{r})}
-	if globalRegistryConfig != nil {
-		opts = append(opts, dbc.WithGlobalConfig(globalRegistryConfig))
-	}
-	if userAgentSuffix != "" {
-		opts = append(opts, dbc.WithUserAgentSuffix(userAgentSuffix))
-	}
-	client, err := dbc.NewClient(opts...)
-	if err != nil {
-		return nil, err
-	}
-	return client.FetchRegistryIndex(context.Background(), r.BaseURL)
+	return dbcClient.FetchRegistryIndex(context.Background(), r.BaseURL)
 }
 
 func findDriver(name string, drivers []dbc.Driver) (dbc.Driver, error) {

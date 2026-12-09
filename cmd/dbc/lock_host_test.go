@@ -230,7 +230,7 @@ func hostlessBase(hash string) baseModel {
             hash: sha256:%s
 `, otherTarget, hash))
 	}
-	base.getDriverRegistry = testIndexFetcher(index)
+	base = useDrivers(base, index)
 	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return index() })
 	return base
 }

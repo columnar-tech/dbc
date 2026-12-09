@@ -83,7 +83,7 @@ func TestPlanLockUpgradesSelectedDrivers(t *testing.T) {
 			assert.Equal(t, tc.beta, planned[1].Entry.Version)
 			// Only the registry with the locked signer is searched, once
 			// for every driver resolved again.
-			assert.Zero(t, f.indexCalls)
+			assert.False(t, f.planner.indexLoaded)
 			assert.Equal(t, []*url.URL{planRegistryURL}, f.boundIndexed)
 			if !tc.update.all {
 				assert.Equal(t, beta, planned[1].Entry)
@@ -328,7 +328,7 @@ func TestPlanLockUpgradeChangesVersionOrSourceWithoutReusingPins(t *testing.T) {
 			}
 			// The registry with the locked signer is searched, also when
 			// the locked registry is no longer configured.
-			assert.Zero(t, f.indexCalls)
+			assert.False(t, f.planner.indexLoaded)
 			assert.Equal(t, []*url.URL{planRegistryURL}, f.boundIndexed)
 			assert.Contains(t, strings.Join(planned[0].lockNotices, "\n"), tc.notice)
 		})
