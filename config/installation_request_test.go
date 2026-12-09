@@ -352,6 +352,19 @@ func TestReadInstallationRequestUnownedAndMissingDrivers(t *testing.T) {
 		assert.Equal(t, InstallationRequestNoRegistration, readTestInstallationRequest(t, cfg).Status)
 		assert.NoDirExists(t, cfg.Location, "reading must not create the location")
 	})
+	t.Run("empty location", func(t *testing.T) {
+		// An empty location is not the current directory.
+		dir := t.TempDir()
+		t.Chdir(dir)
+		for name, data := range map[string]string{
+			"dbc":    "name = 'Test Driver'\nversion = '1.0.0'\nsource = 'dbc'\n\n[Driver]\nshared = 'driver.so'\n",
+			"broken": "not toml",
+		} {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "driver.toml"), []byte(data), 0o600), name)
+			cfg := Config{Level: ConfigEnv}
+			assert.Equal(t, InstallationRequestNoRegistration, readTestInstallationRequest(t, cfg).Status, name)
+		}
+	})
 	t.Run("not installed", func(t *testing.T) {
 		cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
 		installReusePackage(t, cfg, InstallPackageOptions{})

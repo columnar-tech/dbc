@@ -287,10 +287,15 @@ func readFileRuntimeRegistration(location, runtimeID string) (DriverInfo, bool) 
 }
 
 // lookupFileRuntimeRegistration reads the registration of runtimeID in
-// location. found is false, without an error, only when it does not exist.
+// location. found is false, without an error, only when it does not exist,
+// as with an empty location, which must not stand for the current
+// directory.
 func lookupFileRuntimeRegistration(location, runtimeID string) (info DriverInfo, found bool, err error) {
 	if err := validatePackageFilename(runtimeID); err != nil {
 		return DriverInfo{}, false, fmt.Errorf("invalid runtime ID: %w", err)
+	}
+	if location == "" {
+		return DriverInfo{}, false, nil
 	}
 	manifest, err := readRegistrationManifest(hostpath.Join(location, runtimeID+".toml"), runtimeID)
 	if errors.Is(err, fs.ErrNotExist) {
