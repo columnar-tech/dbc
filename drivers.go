@@ -284,7 +284,10 @@ type PkgInfo struct {
 
 // DownloadPackage saves the package archive to a file in a private temporary
 // directory. An archive larger than 512 MiB is refused. Every error starts
-// with "failed to download driver".
+// with "failed to download driver". A status other than 200 is reported by
+// its code and standard text. The details of a failed request are redacted,
+// or hidden altogether, where they may contain credentials; errors.As still
+// finds the cause.
 //
 // Deprecated: Use Client.Download instead.
 func (p PkgInfo) DownloadPackage(prog ProgressFunc) (*os.File, error) {
@@ -301,6 +304,56 @@ func (p PkgInfo) downloadPackage(prog ProgressFunc, limit int64) (*os.File, erro
 	return f, nil
 }
 
+// location names the package URL in errors: its host and escaped path,
+// without the userinfo and query, which may hold a registry token.
+func (p PkgInfo) location() string {
+	return p.Path.Host + p.Path.EscapedPath()
+}
+
+// urlSecrets lists the values in the package and registry URLs, and in any
+// further URLs given, that errors must not show; see registryurl.Secrets.
+func (p PkgInfo) urlSecrets(more ...*url.URL) []string {
+	urls := append([]*url.URL{p.Path}, more...)
+	if p.Driver.Registry != nil {
+		urls = append(urls, p.Driver.Registry.BaseURL)
+	}
+	return registryurl.Secrets(urls)
+}
+
+// requestSecrets lists what the text of err, a failed request for p, must
+// not show: the secrets of the package and registry URLs, and the mid and
+// uid that the request added, taken from the URL that err quotes. Other
+// query values of that URL, such as those of a redirect target, are left to
+// the URL stripping of registryurl.Redact: a short one would hide the whole
+// error.
+func (p PkgInfo) requestSecrets(err error) []string {
+	urlErr, ok := errors.AsType[*url.Error](err)
+	if !ok {
+		return p.urlSecrets()
+	}
+	u, perr := url.Parse(urlErr.URL)
+	if perr != nil {
+		return p.urlSecrets()
+	}
+	q, ids := u.Query(), url.Values{}
+	for _, key := range []string{"mid", "uid"} {
+		if v, ok := q[key]; ok {
+			ids[key] = v
+		}
+	}
+	return p.urlSecrets(&url.URL{RawQuery: ids.Encode()})
+}
+
+// statusText describes an HTTP status by its code and standard text. It
+// leaves out the reason phrase that the server sent, which may echo the
+// request.
+func statusText(code int) string {
+	if text := http.StatusText(code); text != "" {
+		return fmt.Sprintf("%d %s", code, text)
+	}
+	return strconv.Itoa(code)
+}
+
 // saveArchive requests the archive of p with get and saves it to a file in a
 // private temporary directory, which the caller removes. It fails without
 // keeping a file when the archive is larger than limit bytes. Its errors do
@@ -315,17 +368,12 @@ func saveArchive(p PkgInfo, get func(string) (*http.Response, error), limit int6
 		// The error quotes the URL that was requested, with the query the
 		// request adds (mid, uid) and any redirect target, and a token in
 		// the registry or package URL can show up elsewhere in its text.
-		urls := []*url.URL{p.Path}
-		if p.Driver.Registry != nil {
-			urls = append(urls, p.Driver.Registry.BaseURL)
-		}
-		return nil, registryurl.RedactError(err, registryurl.Secrets(urls))
+		return nil, registryurl.RedactError(err, p.requestSecrets(err))
 	}
 	defer rsp.Body.Close()
 
 	if rsp.StatusCode != http.StatusOK {
-		// Leave out the query, which may hold a registry token.
-		return nil, fmt.Errorf("%s%s: %s", p.Path.Host, p.Path.EscapedPath(), rsp.Status)
+		return nil, fmt.Errorf("%s: %s", p.location(), statusText(rsp.StatusCode))
 	}
 	if err := download.CheckLength(rsp.ContentLength, limit); err != nil {
 		return nil, err

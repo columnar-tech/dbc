@@ -30,6 +30,7 @@ import (
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/download"
 	"github.com/columnar-tech/dbc/internal/registryindex"
+	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/go-faster/yaml"
 )
 
@@ -252,21 +253,25 @@ func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo, limit int64) 
 // refresh on 401. Unlike Install, which refuses to save an archive over its
 // download limit, Download does not bound the stream; a caller that saves it
 // should limit how much it reads.
+//
+// Errors name the package by host and path only. When the server answers
+// with a status other than 200, the error gives the status code and its
+// standard text, but not the reason phrase or the body of the response; 401
+// and 403 are reported as authorization errors such as ErrUnauthorized. When
+// the request fails, the details are redacted, or hidden altogether, where
+// they may contain credentials; errors.As still finds the cause.
 func (c *Client) Download(ctx context.Context, pkg PkgInfo) (io.ReadCloser, error) {
 	if pkg.Path == nil {
 		return nil, fmt.Errorf("cannot download package for %s: no url set", pkg.Driver.Title)
 	}
 	rsp, err := c.makeRequest(ctx, pkg.Path.String())
 	if err != nil {
-		return nil, fmt.Errorf("failed to download %s: %w", pkg.Path, err)
+		err = fmt.Errorf("failed to download %s: %w", pkg.location(), err)
+		return nil, registryurl.RedactError(err, pkg.requestSecrets(err))
 	}
 	if rsp.StatusCode != http.StatusOK {
-		defer rsp.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(rsp.Body, 1024))
-		if len(body) > 0 {
-			return nil, fmt.Errorf("failed to download %s: %s: %s", pkg.Path, rsp.Status, body)
-		}
-		return nil, fmt.Errorf("failed to download %s: %s", pkg.Path, rsp.Status)
+		rsp.Body.Close()
+		return nil, fmt.Errorf("failed to download %s: %s", pkg.location(), statusText(rsp.StatusCode))
 	}
 	return rsp.Body, nil
 }
@@ -292,7 +297,9 @@ func SkipPackageSignatureCheck() InstallOption {
 // for the package, the downloaded archive must match it even with
 // SkipPackageSignatureCheck. Verification runs on the staged package before
 // it is published, so a driver that fails it leaves any existing install in
-// place. An archive larger than 512 MiB is refused.
+// place. An archive larger than 512 MiB is refused. Errors from downloading
+// the archive are reported as by PkgInfo.DownloadPackage: their details may
+// be redacted or hidden where they may contain credentials.
 func (c *Client) Install(ctx context.Context, cfg config.Config, driverName string, opts ...InstallOption) (*config.Manifest, error) {
 	var o installOptions
 	for _, opt := range opts {
