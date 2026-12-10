@@ -178,7 +178,10 @@ func (m upgradeModel) run(ctx context.Context) tea.Msg {
 		switch strings.ToLower(strings.TrimSpace(answer)) {
 		case "y", "yes":
 		default:
+			// Declining leaves the drivers out of date, so the run fails
+			// like apt, dnf and Homebrew's ask mode do.
 			finished.response.Cancelled = true
+			finished.status = 1
 			return finished
 		}
 	}
@@ -214,9 +217,6 @@ func (m upgradeModel) FinalOutput() string {
 	if !m.planShown {
 		out.WriteString(upgradePlanTable(m.response))
 	}
-	if m.response.Cancelled {
-		out.WriteString("Upgrade cancelled.\n")
-	}
 	for _, row := range m.response.Drivers {
 		if row.Result == nil {
 			continue
@@ -230,24 +230,30 @@ func (m upgradeModel) FinalOutput() string {
 	return strings.TrimRight(out.String(), "\n")
 }
 
-// ExitWarning preserves row diagnostics when quiet suppresses the plan and
-// results. JSON already carries those diagnostics in the response envelope.
+// ExitWarning reports a declined plan, also with quiet, and preserves row
+// diagnostics when quiet suppresses the plan and results. JSON already carries
+// both in the response envelope.
 func (m upgradeModel) ExitWarning() string {
-	if !m.quiet || m.command.Json {
+	if m.command.Json {
 		return ""
 	}
 
 	var out strings.Builder
-	for _, row := range m.response.Drivers {
-		if !m.planShown && row.Warning != nil {
-			fmt.Fprintf(&out, "warning: %s (%s): %s\n", upgradeCell(row.Driver), row.Warning.Code, upgradeCell(row.Warning.Message))
+	if m.quiet {
+		for _, row := range m.response.Drivers {
+			if !m.planShown && row.Warning != nil {
+				fmt.Fprintf(&out, "warning: %s (%s): %s\n", upgradeCell(row.Driver), row.Warning.Code, upgradeCell(row.Warning.Message))
+			}
+			if m.planRowFailed(row) {
+				fmt.Fprintf(&out, "%s: %s (%s): %s\n", row.Status, upgradeCell(row.Driver), row.Reason, upgradeCell(row.Message))
+			}
+			if row.Result != nil && row.Result.Status == "failed" {
+				out.WriteString(upgradeFailure(row))
+			}
 		}
-		if m.planRowFailed(row) {
-			fmt.Fprintf(&out, "%s: %s (%s): %s\n", row.Status, upgradeCell(row.Driver), row.Reason, upgradeCell(row.Message))
-		}
-		if row.Result != nil && row.Result.Status == "failed" {
-			out.WriteString(upgradeFailure(row))
-		}
+	}
+	if m.response.Cancelled {
+		out.WriteString("Upgrade cancelled.\n")
 	}
 	return strings.TrimRight(out.String(), "\n")
 }

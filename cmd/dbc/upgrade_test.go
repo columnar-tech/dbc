@@ -333,10 +333,25 @@ func TestUpgradeConfirmation(t *testing.T) {
 	}
 	finished := m.run(t.Context()).(upgradeFinished)
 	assert.True(t, finished.response.Cancelled)
-	assert.Zero(t, finished.status)
+	assert.Equal(t, 1, finished.status, "declining leaves the driver out of date")
 	plan := output.String()
 	assert.Contains(t, plan, "newer_version")
 	assert.Contains(t, plan, "Apply these upgrades? [y/N]")
+
+	// The notice goes to stderr, also with quiet, so that it follows the
+	// question and explains the exit status.
+	declined := m
+	declined.response, declined.planShown, declined.status = finished.response, finished.planShown, finished.status
+	assert.Equal(t, "Upgrade cancelled.", declined.ExitWarning())
+	assert.NotContains(t, declined.FinalOutput(), "cancelled")
+	declined.quiet = true
+	assert.Equal(t, "Upgrade cancelled.", declined.ExitWarning())
+
+	// No answer at all declines as well.
+	m.input = strings.NewReader("")
+	finished = m.run(t.Context()).(upgradeFinished)
+	assert.True(t, finished.response.Cancelled)
+	assert.Equal(t, 1, finished.status)
 	m.terminal = false
 	assert.ErrorContains(t, m.run(t.Context()).(error), "--yes is required")
 
@@ -346,7 +361,12 @@ func TestUpgradeConfirmation(t *testing.T) {
 	m.terminal, m.input, m.command.Json = true, strings.NewReader("n\n"), true
 	finished = m.run(t.Context()).(upgradeFinished)
 	assert.True(t, finished.response.Cancelled)
+	assert.Equal(t, 1, finished.status)
 	assert.Contains(t, output.String(), "Apply these upgrades? [y/N]")
+	declined = m
+	declined.response, declined.planShown, declined.status = finished.response, finished.planShown, finished.status
+	assert.Empty(t, declined.ExitWarning(), "the JSON envelope carries cancelled")
+	assert.True(t, readUpgradeResponse(t, declined.FinalOutput()).Cancelled)
 	m.terminal = false
 	assert.ErrorContains(t, m.run(t.Context()).(error), "--yes is required")
 }
