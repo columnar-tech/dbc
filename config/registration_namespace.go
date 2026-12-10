@@ -15,17 +15,21 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/columnar-tech/dbc/internal/hostpath"
+	"github.com/pelletier/go-toml/v2"
 )
 
 func fileRegistrationNamespaceIdentity(path string, windows bool) string {
@@ -243,11 +247,16 @@ func resolveRegistrationSharedPath(root, sharedPath string) (string, error) {
 
 // readRegistrationManifest reads a regular manifest file and verifies that it
 // is the file that was inspected and that its ID matches id.
+// errRegistrationNotRegularFile marks a registration path that exists but is
+// not a regular file, such as the symlink dbc creates in the parent directory
+// of an install location for older driver managers. dbc never owns one.
+var errRegistrationNotRegularFile = errors.New("registration is not a regular file")
+
 func readRegistrationManifest(path, id string) (Manifest, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		if err == nil {
-			err = fmt.Errorf("registration is not a regular file")
+			err = errRegistrationNotRegularFile
 		}
 		return Manifest{}, fmt.Errorf("inspect registration %s: %w", path, err)
 	}
@@ -263,26 +272,53 @@ func readRegistrationManifest(path, id string) (Manifest, error) {
 		}
 		return Manifest{}, errors.Join(fmt.Errorf("verify registration %s: %w", path, statErr), closeErr)
 	}
-	manifest, decodeErr := decodeManifest(file, id, true)
-	closeErr := file.Close()
-	if decodeErr != nil || closeErr != nil || manifest.ID != id {
-		cause := errors.Join(decodeErr, closeErr)
-		if cause == nil {
-			cause = errors.New("registration identity does not match its filename")
+	data, readErr := io.ReadAll(file)
+	if err := errors.Join(readErr, file.Close()); err != nil {
+		return Manifest{}, fmt.Errorf("read registration %s: %w", path, err)
+	}
+
+	manifest, err := decodeManifest(bytes.NewReader(data), id, true)
+	if err != nil {
+		// A newer manifest can fail decoding into the current schema before
+		// decodeManifest reaches its version check.
+		var header struct {
+			ManifestVersion int64 `toml:"manifest_version"`
 		}
-		return Manifest{}, fmt.Errorf("decode registration %s: %w", path, cause)
+		if toml.Unmarshal(data, &header) == nil && header.ManifestVersion > currentManifestVersion {
+			return Manifest{}, fmt.Errorf("decode registration %s: manifest version %d is unsupported, only %d and lower are supported by this version of dbc",
+				path, header.ManifestVersion, currentManifestVersion)
+		}
+		return Manifest{}, fmt.Errorf("decode registration %s: %w: %w", path, ErrInvalidRegistration, err)
+	}
+	if manifest.ID != id {
+		return Manifest{}, fmt.Errorf("decode registration %s: %w: registration identity does not match its filename", path, ErrInvalidRegistration)
 	}
 	return manifest, nil
 }
 
 func readFileRuntimeRegistration(location, runtimeID string) (DriverInfo, bool) {
-	if validatePackageFilename(runtimeID) != nil {
-		return DriverInfo{}, false
+	info, found, err := lookupFileRuntimeRegistration(location, runtimeID)
+	return info, found && err == nil
+}
+
+// lookupFileRuntimeRegistration reads the registration of runtimeID in
+// location. found is false, without an error, only when it does not exist,
+// as with an empty location, which must not stand for the current
+// directory.
+func lookupFileRuntimeRegistration(location, runtimeID string) (info DriverInfo, found bool, err error) {
+	if err := validatePackageFilename(runtimeID); err != nil {
+		return DriverInfo{}, false, fmt.Errorf("invalid runtime ID: %w", err)
+	}
+	if location == "" {
+		return DriverInfo{}, false, nil
 	}
 	manifest, err := readRegistrationManifest(hostpath.Join(location, runtimeID+".toml"), runtimeID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return DriverInfo{}, false, nil
+	}
 	if err != nil {
-		return DriverInfo{}, false
+		return DriverInfo{}, false, err
 	}
 	manifest.FilePath = location
-	return manifest.DriverInfo, true
+	return manifest.DriverInfo, true, nil
 }

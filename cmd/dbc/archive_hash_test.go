@@ -106,24 +106,44 @@ func (suite *SubcommandTestSuite) TestInstallRegistryHashMismatchWithSkipSignatu
 	suite.driverIsNotInstalled("test-driver-1")
 }
 
-func (suite *SubcommandTestSuite) TestInstallAlreadyInstalledSkipsHashCheck() {
-	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, SkipPackageSignatureCheck: true}.
-		GetModelCustom(hashedBaseModel(testArchiveSHA256(suite, "test-driver-1.tar.gz"))))
+// TestInstallSameVersionChecksTheArchiveHash pins that an install of the
+// installed version keeps it only when the registry publishes the hash of
+// the archive it was installed from, and otherwise tries to install the
+// package again, which keeps the installed driver when it fails.
+func (suite *SubcommandTestSuite) TestInstallSameVersionChecksTheArchiveHash() {
+	hash := testArchiveSHA256(suite, "test-driver-1.tar.gz")
+	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(hashedBaseModel(hash)))
 	old := suite.getInstalledDriver("test-driver-1")
 
-	// The same version is already installed: nothing is downloaded, so even a
-	// registry hash that cannot match does not matter.
 	downloads := 0
-	base := hashedBaseModel("0000000000000000000000000000000000000000000000000000000000000000")
-	base.downloadPkg = func(pkg dbc.PkgInfo) (*os.File, error) {
-		downloads++
-		return downloadTestPkg(pkg)
+	counted := func(base baseModel) baseModel {
+		base.downloadPkg = func(pkg dbc.PkgInfo) (*os.File, error) {
+			downloads++
+			return downloadTestPkg(pkg)
+		}
+		return base
 	}
-	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(base))
+	suite.Contains(suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(counted(hashedBaseModel(hash)))), "already installed")
 	suite.Zero(downloads)
+
+	zeros := "0000000000000000000000000000000000000000000000000000000000000000"
+	suite.Contains(suite.runCmdErr(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(counted(hashedBaseModel(zeros)))), "archive SHA-256 mismatch")
+	suite.Equal(1, downloads)
 
 	current := suite.getInstalledDriver("test-driver-1")
 	suite.Equal(old.Driver.Shared.Get(config.PlatformTuple()), current.Driver.Shared.Get(config.PlatformTuple()))
+}
+
+// TestInstallSameVersionRepairsAMissingLibrary pins that an installed
+// driver whose library is gone is installed again.
+func (suite *SubcommandTestSuite) TestInstallSameVersionRepairsAMissingLibrary() {
+	hash := testArchiveSHA256(suite, "test-driver-1.tar.gz")
+	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(hashedBaseModel(hash)))
+	suite.Require().NoError(os.Remove(suite.getInstalledDriver("test-driver-1").Driver.Shared.Get(config.PlatformTuple())))
+
+	out := suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, Json: true}.GetModelCustom(hashedBaseModel(hash)))
+	suite.Contains(out, `"status":"installed"`)
+	suite.driverIsInstalled("test-driver-1", true)
 }
 
 func (suite *SubcommandTestSuite) TestSyncRegistryHashMismatch() {

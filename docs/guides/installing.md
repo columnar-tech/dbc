@@ -143,6 +143,10 @@ dbc doesn't offer a specific "update" or "upgrade" command but `dbc install` can
 
 For example, if you were to run `dbc install mysql` and get version 0.1.0, if — at some point in the future — version 0.2.0 were to be released, re-running `dbc install mysql` would upgrade your installed version to 0.2.0.
 
+If the selected version is already installed, dbc keeps it when it can reuse the installed package and `--registry` is not given. dbc installs it again to record the request if the version constraint, `--pre`, registry or signing key differs, or to verify its signature if it was installed without verification.
+
+dbc also installs it again when the installed driver has no request recorded by `dbc install`, such as one installed by `dbc sync` or by dbc 0.3.1 and earlier. A malformed registration at the install location is replaced, even if the same version is registered later in `ADBC_DRIVER_PATH`.
+
 !!! note
 
     dbc prepares and validates the new package before replacing the driver registration. It then makes a conservative attempt to clean up the previous owned payload.
@@ -323,7 +327,7 @@ $ dbc install --signing-key acme some_driver.tar.gz
 
     Use `--no-signing-key` to declare an archive unsigned, like `signing_key = false` in a registry. Use `--skip-package-signature-check` to skip signature verification for one install, including registry installs.
 
-    For local and URL archives, both flags currently have the same effect: dbc does not check the signature and does not record the driver as verified.
+    For local and URL archives, both flags skip signature verification, and dbc does not record the driver as verified. Only `--no-signing-key` records that the archive is expected to be unsigned.
 
 ## From URL
 

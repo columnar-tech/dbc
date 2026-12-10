@@ -326,17 +326,19 @@ func (c *Client) Install(ctx context.Context, cfg config.Config, driverName stri
 	}
 
 	installOpts := config.InstallPackageOptions{ExpectedArchiveSHA256: pkg.ArchiveSHA256, ExpectedVersion: pkg.Version}
+	// The key is selected before the download, so a key that cannot be
+	// loaded fails without fetching the package. When the check is skipped,
+	// the key only names the expected signer in the install receipt.
+	key, keyErr := signing.registryKey(pkg.Driver.Registry)
 	if !o.skipPackageSignatureCheck {
-		// The key is selected before the download, so a key that cannot be
-		// loaded fails without fetching the package.
-		key, err := signing.registryKey(pkg.Driver.Registry)
-		if err != nil {
-			return nil, fmt.Errorf("driver %s: could not load the signing key of its registry: %w", driverName, err)
+		if keyErr != nil {
+			return nil, fmt.Errorf("driver %s: could not load the signing key of its registry: %w", driverName, keyErr)
 		}
 		if key != nil {
 			installOpts.SignatureVerifier = key.VerifyPackage
 		}
 	}
+	installOpts.InstallationRequest = registryInstallationRequest(pkg.Driver.Registry, key, keyErr)
 
 	f, err := c.downloadPackage(ctx, pkg, download.MaxArchiveBytes)
 	if err != nil {
@@ -465,4 +467,27 @@ func noDowngrade(hc *http.Client) *http.Client {
 		return nil
 	}
 	return &guarded
+}
+
+// registryInstallationRequest returns the request that Install records for a
+// driver selected from registry, whose signing key resolved to key or failed
+// with keyErr. It is nil when the registry is not known. An expected signer
+// that could not be resolved is left out.
+func registryInstallationRequest(registry *Registry, key *SigningKey, keyErr error) *config.InstallationRequest {
+	if registry == nil {
+		return nil
+	}
+	source, err := config.NewRegistryInstallationSource(registry.BaseURL)
+	if err != nil {
+		return nil
+	}
+	request := &config.InstallationRequest{ManagedBy: config.ManagedByInstall, Source: source}
+	switch {
+	case keyErr != nil:
+	case key == nil:
+		request.Signer = &config.InstallationSigner{Type: config.InstallationSignerNone}
+	default:
+		request.Signer = &config.InstallationSigner{Type: config.InstallationSignerOpenPGP, Fingerprint: key.Fingerprint()}
+	}
+	return request
 }

@@ -19,6 +19,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -233,22 +234,47 @@ func collectScopedRegistrationSharedMaps(cfg Config, location, excludedID string
 }
 
 func readPrimaryRuntimeRegistration(cfg Config, registrationLocation, runtimeID string) (DriverInfo, bool) {
+	info, found, err := lookupPrimaryRuntimeRegistration(cfg, registrationLocation, runtimeID)
+	return info, found && err == nil
+}
+
+// lookupPrimaryRuntimeRegistration reads the primary registration of
+// runtimeID. found is false, without an error, only when it does not exist.
+func lookupPrimaryRuntimeRegistration(cfg Config, registrationLocation, runtimeID string) (DriverInfo, bool, error) {
 	if cfg.Level == ConfigEnv {
-		return readFileRuntimeRegistration(registrationLocation, runtimeID)
+		return lookupFileRuntimeRegistration(registrationLocation, runtimeID)
 	}
 	if cfg.Level != ConfigUser && cfg.Level != ConfigSystem {
-		return DriverInfo{}, false
+		return DriverInfo{}, false, fmt.Errorf("unsupported registration config level %d", cfg.Level)
 	}
 	root, err := registry.OpenKey(cfg.Level.key(), regKeyADBC, registry.READ)
+	if errors.Is(err, fs.ErrNotExist) {
+		return DriverInfo{}, false, nil
+	}
 	if err != nil {
-		return DriverInfo{}, false
+		return DriverInfo{}, false, fmt.Errorf("open registration registry key: %w", err)
 	}
-	registration, readErr := driverInfoFromKey(root, runtimeID, cfg.Level)
-	closeErr := root.Close()
-	if readErr != nil || closeErr != nil || registration.ID != runtimeID {
-		return DriverInfo{}, false
+	defer root.Close()
+	// Only a missing key means a missing registration; a key without a
+	// required value is a registration that cannot be read.
+	key, err := registry.OpenKey(root, runtimeID, registry.READ)
+	if errors.Is(err, fs.ErrNotExist) {
+		return DriverInfo{}, false, nil
 	}
-	return registration, true
+	if err != nil {
+		return DriverInfo{}, false, fmt.Errorf("open registration of %s: %w", runtimeID, err)
+	}
+	registration, readErr := decodeDriverInfoKey(key, runtimeID, cfg.Level)
+	if err := key.Close(); err != nil {
+		return DriverInfo{}, false, fmt.Errorf("close registration of %s: %w", runtimeID, err)
+	}
+	if readErr != nil {
+		return DriverInfo{}, false, fmt.Errorf("read registration of %s: %w", runtimeID, readErr)
+	}
+	if registration.ID != runtimeID {
+		return DriverInfo{}, false, fmt.Errorf("%w: the registration of %s names another driver", ErrInvalidRegistration, runtimeID)
+	}
+	return registration, true, nil
 }
 
 func registrationFingerprintIncludesADBC(cfg Config) bool { return cfg.Level == ConfigEnv }

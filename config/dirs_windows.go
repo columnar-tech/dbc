@@ -85,34 +85,22 @@ const (
 	regKeyADBC = "SOFTWARE\\ADBC\\Drivers"
 )
 
-func keyMust(k registry.Key, name string) string {
-	val, _, err := k.GetStringValue(name)
-	if err != nil {
-		panic(err)
-	}
-	return val
-}
-
-func keyIntOptional(k registry.Key, name string) uint32 {
-	val, _, err := k.GetIntegerValue(name)
-	if err != nil {
-		if errors.Is(err, registry.ErrNotExist) {
-			return 0
+// registrationValueReadError classifies errors from reading values in an
+// already opened key. Missing required values do not imply a missing key.
+func registrationValueReadError(name string, required bool, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, registry.ErrNotExist):
+		if !required {
+			return nil
 		}
-		panic(err)
+		return fmt.Errorf("%w: required registry value %q is missing", ErrInvalidRegistration, name)
+	case errors.Is(err, registry.ErrUnexpectedType):
+		return fmt.Errorf("%w: read registry value %q: %w", ErrInvalidRegistration, name, err)
+	default:
+		return fmt.Errorf("read registry value %q: %w", name, err)
 	}
-	return uint32(val)
-}
-
-func keyOptional(k registry.Key, name string) string {
-	val, _, err := k.GetStringValue(name)
-	if err != nil {
-		if errors.Is(err, registry.ErrNotExist) {
-			return ""
-		}
-		panic(err)
-	}
-	return val
 }
 
 func driverInfoFromKey(k registry.Key, driverName string, lvl ConfigLevel) (di DriverInfo, err error) {
@@ -121,39 +109,48 @@ func driverInfoFromKey(k registry.Key, driverName string, lvl ConfigLevel) (di D
 		return di, err
 	}
 	defer dkey.Close()
+	return decodeDriverInfoKey(dkey, driverName, lvl)
+}
 
-	defer func() {
-		if r := recover(); r != nil {
-			switch r := r.(type) {
-			case string:
-				err = errors.New(r)
-			case error:
-				err = r
-			default:
-				err = fmt.Errorf("unknown error type: %v", r)
-			}
-		}
-	}()
-
-	ver := keyIntOptional(dkey, "manifest_version")
+// decodeDriverInfoKey reads the registration in an already opened key.
+func decodeDriverInfoKey(dkey registry.Key, driverName string, lvl ConfigLevel) (DriverInfo, error) {
+	ver, _, err := dkey.GetIntegerValue("manifest_version")
+	if err := registrationValueReadError("manifest_version", false, err); err != nil {
+		return DriverInfo{}, err
+	}
 	if ver > currentManifestVersion {
 		return DriverInfo{}, fmt.Errorf("manifest version %d is unsupported, only %d and lower are supported by this version of dbc", ver, currentManifestVersion)
 	}
 
-	di.ID = driverName
-	di.Name = keyMust(dkey, "name")
-	di.Publisher = keyOptional(dkey, "publisher")
-	di.License = keyOptional(dkey, "license")
-	di.Version = semver.MustParse(keyMust(dkey, "version"))
-	di.Source = keyOptional(dkey, "source")
-	di.Driver.Shared.defaultPath = keyMust(dkey, "driver")
-	di.Driver.Entrypoint = keyOptional(dkey, "entrypoint")
+	di := DriverInfo{ID: driverName}
+	var version string
+	for _, field := range []struct {
+		name     string
+		dest     *string
+		required bool
+	}{
+		{"name", &di.Name, true},
+		{"version", &version, true},
+		{"driver", &di.Driver.Shared.defaultPath, true},
+		{"publisher", &di.Publisher, false},
+		{"license", &di.License, false},
+		{"source", &di.Source, false},
+		{"entrypoint", &di.Driver.Entrypoint, false},
+	} {
+		value, _, err := dkey.GetStringValue(field.name)
+		if err := registrationValueReadError(field.name, field.required, err); err != nil {
+			return DriverInfo{}, err
+		}
+		*field.dest = value
+	}
+	di.Version, err = semver.NewVersion(version)
+	if err != nil {
+		return DriverInfo{}, fmt.Errorf("%w: invalid driver version: %w", ErrInvalidRegistration, err)
+	}
 
-	// For drivers in the registry, set FilePath to the registry key instead
-	// of the filesystem path since that's technically where the driver exists.
+	// Registry registrations live in the key, not at a filesystem path.
 	di.FilePath = fmt.Sprintf("%s\\%s", lvl.rootKeyString(), regKeyADBC)
-
-	return
+	return di, nil
 }
 
 func loadRegistryConfig(lvl ConfigLevel) Config {

@@ -269,7 +269,19 @@ type progressiveInstallModel struct {
 	// signatureVerified is whether the installed package's signature was
 	// verified.
 	signatureVerified bool
+	// versionConstraint is the version constraint of the DRIVER argument,
+	// trimmed, or empty for none.
+	versionConstraint string
+	// request is what the install receipt records for later updates.
+	request *config.InstallationRequest
+	// alreadyInstalled is set when the selected package is not installed
+	// again since the installed driver already is that package.
+	alreadyInstalled bool
 }
+
+// sameVersionDecisionMsg carries whether to leave a driver with the
+// selected version in place.
+type sameVersionDecisionMsg sameVersionDecision
 
 func (m progressiveInstallModel) Init() tea.Cmd {
 	if m.inputErr != nil {
@@ -371,12 +383,11 @@ func (m progressiveInstallModel) hasConflict() bool {
 	return m.conflictingInfo.ID != "" && m.conflictingInfo.Version != nil
 }
 
-// isAlreadyInstalled reports whether the selected version is installed.
-// Versions compare as the install checks them: a "v" prefix is ignored, but
-// build metadata must match, unlike semver's Equal.
-func (m progressiveInstallModel) isAlreadyInstalled() bool {
-	// An installed driver does not record the registry it came from, so the
-	// same version from the registry that --registry selects may be a
+// sameVersionFound reports whether the driver found by name has the selected
+// version. Versions compare as the install checks them: a "v" prefix is
+// ignored, but build metadata must match, unlike semver's Equal.
+func (m progressiveInstallModel) sameVersionFound() bool {
+	// The same version from the registry that --registry selects may be a
 	// different package; install it again.
 	if m.registrySource != nil {
 		return false
@@ -390,7 +401,7 @@ func (m progressiveInstallModel) FinalOutput() string {
 	if m.status != 0 {
 		return m.jsonErrorOutput // empty string for non-JSON errors; structured envelope for JSON mode
 	}
-	if m.isAlreadyInstalled() {
+	if m.alreadyInstalled {
 		if m.jsonOutput {
 			payload := jsonschema.InstallStatus{
 				Status:   "already installed",
@@ -529,10 +540,12 @@ func (m progressiveInstallModel) searchForDriver(index dbc.Index) (tea.Model, te
 		return m, errCmd("%w", err)
 	}
 
-	m.Driver = driverName
 	if vers != nil {
 		vers.IncludePrerelease = m.Pre
+		// parseDriverConstraint splits the trimmed argument after the name.
+		m.versionConstraint = strings.TrimSpace(strings.TrimSpace(m.Driver)[len(driverName):])
 	}
+	m.Driver = driverName
 	if m.signing == nil {
 		m.signing = &dbc.SigningOperation{}
 	}
@@ -606,23 +619,33 @@ func policySigner(signing *dbc.SigningOperation, policy dbc.SigningPolicy) (pack
 	return packageSigner{key: key, unsigned: key == nil}, nil
 }
 
-func (m progressiveInstallModel) startDownloading() (tea.Model, tea.Cmd) {
-	m.state = stDownloading
-	if m.isAlreadyInstalled() {
-		m.state = stDone
-		if m.jsonOutput && !m.insecureNoChecksum && m.conflictingInfo.Driver.Shared.Get(config.PlatformTuple()) != "" {
-			driverPath := m.conflictingInfo.Driver.Shared.Get(config.PlatformTuple())
-			return m, func() tea.Msg {
-				chksum, err := checksum(driverPath)
-				if err != nil {
-					return fmt.Errorf("checksum_failed: %w", err)
-				}
-				return alreadyInstalledChecksumMsg(chksum)
-			}
+// finishAlreadyInstalled ends an install that leaves the driver that
+// decision kept in place; the output describes that driver.
+func (m progressiveInstallModel) finishAlreadyInstalled(decision sameVersionDecision) (tea.Model, tea.Cmd) {
+	m.state = stDone
+	m.alreadyInstalled = true
+	m.conflictingInfo = decision.installed
+	if decision.librarySHA256 != "" {
+		if m.jsonOutput && !m.insecureNoChecksum {
+			m.alreadyInstalledChecksum = decision.librarySHA256
 		}
 		return m, tea.Quit
 	}
+	if m.jsonOutput && !m.insecureNoChecksum && m.conflictingInfo.Driver.Shared.Get(config.PlatformTuple()) != "" {
+		driverPath := m.conflictingInfo.Driver.Shared.Get(config.PlatformTuple())
+		return m, func() tea.Msg {
+			chksum, err := checksum(driverPath)
+			if err != nil {
+				return fmt.Errorf("checksum_failed: %w", err)
+			}
+			return alreadyInstalledChecksumMsg(chksum)
+		}
+	}
+	return m, tea.Quit
+}
 
+func (m progressiveInstallModel) startDownloading() (tea.Model, tea.Cmd) {
+	m.state = stDownloading
 	if m.check.kind == checkWithRegistryKey {
 		// A key that cannot be loaded fails before the package is fetched,
 		// and never falls back to another key or to no verification.
@@ -634,7 +657,23 @@ func (m progressiveInstallModel) startDownloading() (tea.Model, tea.Cmd) {
 		}
 		m.signer = signer
 	}
+	m.request = m.registryInstallationRequest(m.DriverPackage.Driver.Registry)
 
+	if m.sameVersionFound() {
+		cfg, driver, pkg, request, verifier := m.cfg, m.Driver, m.DriverPackage, m.request, m.packageVerifier()
+		return m, func() tea.Msg {
+			decision, err := decideSameVersion(context.Background(), cfg, driver, pkg, request, verifier)
+			if err != nil {
+				return fmt.Errorf("could not check the installed driver %s: %w", driver, err)
+			}
+			return sameVersionDecisionMsg(decision)
+		}
+	}
+	return m.download()
+}
+
+// download fetches the selected package.
+func (m progressiveInstallModel) download() (tea.Model, tea.Cmd) {
 	m = m.addEvent("download.start")
 	return m, func() tea.Msg {
 		output, err := m.downloadPkg(m.DriverPackage)
@@ -643,6 +682,17 @@ func (m progressiveInstallModel) startDownloading() (tea.Model, tea.Cmd) {
 		}
 		return downloadedArchive(output)
 	}
+}
+
+// packageVerifier returns how this install verifies the package signature,
+// or nil when it does not. As in sync, a signer without a key fails the
+// verification rather than falling back to another key or to none.
+func (m progressiveInstallModel) packageVerifier() config.PackageVerifier {
+	verifier := signatureVerifier(m.signer, m.check.kind == checkSkipped)
+	if verifier != nil && m.verifyStagedPackage != nil {
+		verifier = m.verifyStagedPackage
+	}
+	return verifier
 }
 
 // resolveDirectSigner resolves the key that checks an archive file or URL,
@@ -673,6 +723,7 @@ func (m progressiveInstallModel) resolveDirectSigner() (progressiveInstallModel,
 		}
 		m.signer = signer
 	}
+	m.request = m.directInstallationRequest()
 	return m, nil
 }
 
@@ -693,12 +744,7 @@ func (m progressiveInstallModel) startInstalling(archive fetchedArchive) (tea.Mo
 	m.state = stInstalling
 
 	program := prog
-	// As in sync, a signer without a key fails the verification rather than
-	// falling back to another key or to none.
-	verifier := signatureVerifier(m.signer, m.check.kind == checkSkipped)
-	if verifier != nil && m.verifyStagedPackage != nil {
-		verifier = m.verifyStagedPackage
-	}
+	verifier := m.packageVerifier()
 	return m, func() tea.Msg {
 		// InstallPackage closes the file on every return; the directory
 		// that holds a download goes afterwards.
@@ -721,6 +767,7 @@ func (m progressiveInstallModel) startInstalling(archive fetchedArchive) (tea.Mo
 			},
 		}
 		options.SignatureVerifier = verifier
+		options.InstallationRequest = m.request
 		manifest, err := config.InstallPackage(context.Background(), m.cfg, m.Driver, archive.file, options)
 		if err != nil {
 			return err
@@ -734,6 +781,11 @@ func (m progressiveInstallModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case alreadyInstalledChecksumMsg:
 		m.alreadyInstalledChecksum = string(msg)
 		return m, tea.Quit
+	case sameVersionDecisionMsg:
+		if msg.keep {
+			return m.finishAlreadyInstalled(sameVersionDecision(msg))
+		}
+		return m.download()
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 	case spinner.TickMsg:
@@ -843,7 +895,7 @@ func (m progressiveInstallModel) View() tea.View {
 		return tea.NewView("")
 	}
 
-	if m.isAlreadyInstalled() {
+	if m.alreadyInstalled {
 		return tea.NewView("")
 	}
 

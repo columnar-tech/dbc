@@ -58,6 +58,11 @@ type InstallPackageOptions struct {
 	// this caller-supplied callback succeeded; config does not guarantee the
 	// verification method, key, source trust, or provenance.
 	SignatureVerifier PackageVerifier
+	// InstallationRequest, when set, is recorded in the install receipt of
+	// the new generation for later updates. It must describe the package
+	// being installed; an invalid request fails the install before anything
+	// is published.
+	InstallationRequest *InstallationRequest
 }
 
 // ArchiveHashMismatchError reports that the SHA-256 of the downloaded archive
@@ -156,6 +161,12 @@ func installPackageWithContextAndOperations(ctx context.Context, cfg Config, run
 	}
 	if err := validatePackageFilename(runtimeID); err != nil {
 		return Manifest{}, fmt.Errorf("invalid runtime ID: %w", err)
+	}
+	var request rawInstallationRequest
+	if options.InstallationRequest != nil {
+		if request, err = encodeInstallationRequest(*options.InstallationRequest); err != nil {
+			return Manifest{}, err
+		}
 	}
 
 	location, err := EnsureLocation(cfg)
@@ -290,6 +301,7 @@ func installPackageWithContextAndOperations(ctx context.Context, cfg Config, run
 		return Manifest{}, fmt.Errorf("prepare package install receipt: %w", err)
 	}
 	receipt.ArchiveSHA256 = archiveSHA256
+	receipt.InstallationRequest = request
 	receipt.SignatureVerified = signatureVerified
 	if signatureVerified {
 		receipt.SignatureFilename = manifest.Files.Signature
