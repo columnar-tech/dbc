@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
@@ -531,4 +532,101 @@ func TestUpgradePartialIndexWarningSurvivesDryRunAndApply(t *testing.T) {
 	require.NotNil(t, applied.response.Drivers[0].Result)
 	assert.Equal(t, "updated", applied.response.Drivers[0].Result.Status)
 	assert.Equal(t, row.Warning, applied.response.Drivers[0].Warning)
+}
+
+func (suite *SubcommandTestSuite) TestUpgradeQuietOutput() {
+	for _, tc := range []struct {
+		name                    string
+		ordinary, blocked, fail bool
+		namedSkip, json, shown  bool
+		loud, completeIndex     bool
+		status                  int
+		stdout, stderr          string
+	}{
+		{name: "ordinary skip", ordinary: true},
+		{name: "successful update", completeIndex: true},
+		{name: "undetermined", blocked: true, status: 1, stderr: "undetermined: test-driver-1 (index_unavailable):"},
+		{name: "failed update", fail: true, status: 1, stderr: "Failed to update test-driver-1 (download_failed): archive offline"},
+		{name: "named skip", namedSkip: true, status: 1, stderr: "skipped: missing (not_installed):"},
+		{name: "warning without a plan", stderr: "warning: test-driver-1 (partial_index):"},
+		{name: "warning already shown", shown: true, stderr: "warning partial_index:"},
+		{name: "json contains diagnostics", json: true, fail: true, status: 1, stdout: "upgrade.response"},
+		{name: "normal output", loud: true, fail: true, status: 1, stdout: "Failed to update test-driver-1 (download_failed): archive offline"},
+	} {
+		suite.Run(tc.name, func() {
+			t := suite.T()
+			cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+			c := UpgradeCmd{All: true, Yes: true, Json: tc.json}
+			r := upgradeTestRequest(t)
+			if tc.ordinary {
+				r = config.InstallationRequest{ManagedBy: config.ManagedBySync}
+			}
+			if tc.namedSkip {
+				c.All, c.Drivers = false, []string{"missing"}
+			} else {
+				seedUpgrade(t, cfg, upgradeTestDriver, &r)
+			}
+
+			alternate := dbc.Registry{BaseURL: must(url.Parse("https://alternate.example"))}
+			base := testBaseModel()
+			base.getRegistries = func() ([]dbc.Registry, error) {
+				if tc.completeIndex {
+					return []dbc.Registry{testRegistry}, nil
+				}
+				return []dbc.Registry{testRegistry, alternate}, nil
+			}
+			base.getRegistryIndex = testSingleIndexFetcher(func(r dbc.Registry) ([]dbc.Driver, error) {
+				if tc.blocked || r.BaseURL == alternate.BaseURL {
+					return nil, &dbc.RegistryIndexError{Registry: &r, Err: errors.New("index offline")}
+				}
+				return upgradeIndex(r, "1.1.0")
+			})
+			if tc.fail {
+				base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) { return nil, errors.New("archive offline") }
+			}
+
+			m := c.getModel(!tc.loud).(upgradeModel)
+			m.baseModel, m.cfg, m.planOutput = base, cfg, nil
+			var stdout bytes.Buffer
+			stderr := captureStderr(suite, func() {
+				if tc.shown {
+					m.planOutput = os.Stderr
+				}
+				program := tea.NewProgram(m, tea.WithoutRenderer(), tea.WithInput(nil), tea.WithOutput(&stdout), tea.WithContext(t.Context()))
+				model, err := program.Run()
+				require.NoError(t, err)
+				result := model.(upgradeModel)
+				printExitWarning(result)
+				assert.Equal(t, tc.status, result.Status())
+				if !m.quiet || result.IsJSONMode() {
+					fmt.Fprintln(&stdout, result.FinalOutput())
+				}
+			})
+
+			if tc.stdout == "" {
+				assert.Empty(t, stdout.String())
+			} else {
+				assert.Contains(t, stdout.String(), tc.stdout)
+			}
+			if tc.stderr == "" {
+				assert.Empty(t, stderr)
+			} else {
+				assert.Contains(t, stderr, tc.stderr)
+			}
+			if tc.shown {
+				assert.Equal(t, 1, strings.Count(stderr, "partial_index"))
+			}
+			if tc.json {
+				row := readUpgradeResponse(t, stdout.String()).Drivers[0]
+				require.NotNil(t, row.Warning)
+				assert.Equal(t, "partial_index", row.Warning.Code)
+				require.NotNil(t, row.Result)
+				assert.Equal(t, "download_failed", row.Result.Reason)
+			}
+			if tc.loud {
+				assert.Equal(t, 1, strings.Count(stdout.String(), "archive offline"))
+				assert.Equal(t, 1, strings.Count(stdout.String(), "partial_index"))
+			}
+		})
+	}
 }

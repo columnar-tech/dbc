@@ -48,6 +48,7 @@ func (c UpgradeCmd) GetModel() tea.Model {
 
 func (c UpgradeCmd) getModel(quiet bool) tea.Model {
 	m := c.GetModelCustom(defaultBaseModel()).(upgradeModel)
+	m.quiet = quiet
 	switch {
 	case c.Json || quiet || !isatty.IsTerminal(os.Stdout.Fd()):
 		// stdout is for JSON, quiet or redirected: ask on stderr, where
@@ -76,6 +77,7 @@ func (c UpgradeCmd) GetModelCustom(base baseModel) tea.Model {
 type upgradeModel struct {
 	baseModel
 	command    UpgradeCmd
+	quiet      bool
 	cfg        config.Config
 	terminal   bool
 	input      io.Reader
@@ -152,7 +154,7 @@ func (m upgradeModel) run(ctx context.Context) tea.Msg {
 		switch {
 		case item.row.Status == upgradePlanned:
 			hasUpdates = true
-		case item.row.Status == upgradeBlocked || (!c.All && !upToDate(item.row)):
+		case m.planRowFailed(item.row):
 			finished.status = 1
 		}
 	}
@@ -222,10 +224,41 @@ func (m upgradeModel) FinalOutput() string {
 		if row.Result.Status == "updated" {
 			fmt.Fprintf(&out, "Updated %s to %s\n", upgradeCell(row.Driver), upgradeCell(row.CandidateVersion))
 		} else {
-			fmt.Fprintf(&out, "Failed to update %s (%s): %s\n", upgradeCell(row.Driver), row.Result.Reason, upgradeCell(row.Result.Message))
+			out.WriteString(upgradeFailure(row))
 		}
 	}
 	return strings.TrimRight(out.String(), "\n")
+}
+
+// ExitWarning preserves row diagnostics when quiet suppresses the plan and
+// results. JSON already carries those diagnostics in the response envelope.
+func (m upgradeModel) ExitWarning() string {
+	if !m.quiet || m.command.Json {
+		return ""
+	}
+
+	var out strings.Builder
+	for _, row := range m.response.Drivers {
+		if !m.planShown && row.Warning != nil {
+			fmt.Fprintf(&out, "warning: %s (%s): %s\n", upgradeCell(row.Driver), row.Warning.Code, upgradeCell(row.Warning.Message))
+		}
+		if m.planRowFailed(row) {
+			fmt.Fprintf(&out, "%s: %s (%s): %s\n", row.Status, upgradeCell(row.Driver), row.Reason, upgradeCell(row.Message))
+		}
+		if row.Result != nil && row.Result.Status == "failed" {
+			out.WriteString(upgradeFailure(row))
+		}
+	}
+	return strings.TrimRight(out.String(), "\n")
+}
+
+func (m upgradeModel) planRowFailed(row jsonschema.UpgradeRow) bool {
+	return row.Status == upgradeBlocked ||
+		(row.Status == upgradeSkipped && !m.command.All && !upToDate(row))
+}
+
+func upgradeFailure(row jsonschema.UpgradeRow) string {
+	return fmt.Sprintf("Failed to update %s (%s): %s\n", upgradeCell(row.Driver), row.Result.Reason, upgradeCell(row.Result.Message))
 }
 
 func upgradePlanTable(response jsonschema.UpgradeResponse) string {
