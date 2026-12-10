@@ -36,7 +36,7 @@ import (
 // the candidate package files.
 type PackageVerifier func(stagingDir string, manifest Manifest) error
 
-// InstallPackageOptions controls optional package verification.
+// InstallPackageOptions controls package verification and replacement.
 type InstallPackageOptions struct {
 	// ExpectedArchiveSHA256 is the optional lowercase hex SHA-256 (64
 	// characters) the caller requires the downloaded archive to have. A
@@ -63,6 +63,13 @@ type InstallPackageOptions struct {
 	// being installed; an invalid request fails the install before anything
 	// is published.
 	InstallationRequest *InstallationRequest
+	// ExpectedGeneration, when set, requires the current primary
+	// registration, package generation and receipt to match the snapshot
+	// returned by ReadInstallationRequest. InstallPackage checks under both
+	// installation locks before publication and returns an error matching
+	// ErrInstalledGenerationChanged if it cannot confirm the match. A nil
+	// expectation permits installation without this check.
+	ExpectedGeneration *InstalledGeneration
 }
 
 // ArchiveHashMismatchError reports that the SHA-256 of the downloaded archive
@@ -295,6 +302,11 @@ func installPackageWithContextAndOperations(ctx context.Context, cfg Config, run
 		return Manifest{}, err
 	}
 	defer func() { err = errors.Join(err, namespaceLock.release()) }()
+	if options.ExpectedGeneration != nil {
+		if err := checkExpectedGeneration(cfg, location, registrationLocation, runtimeID, options.ExpectedGeneration); err != nil {
+			return Manifest{}, err
+		}
+	}
 	legacyCandidate, hasLegacyCandidate := legacyPackageReplacementCandidate(cfg, location, registrationLocation, runtimeID)
 	receipt, err := makePackageInstallReceipt(cfg, stageDir, hostpath.Base(generationDir), runtimeID, PlatformTuple(), manifest.DriverInfo, driverFilename)
 	if err != nil {

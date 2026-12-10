@@ -366,6 +366,7 @@ type currentPackageGeneration struct {
 	generationRoot *os.Root
 	name           string
 	receipt        packageInstallReceipt
+	receiptDigest  [sha256.Size]byte
 }
 
 func (g *currentPackageGeneration) close() {
@@ -415,7 +416,7 @@ func openCurrentPackageGeneration(cfg Config, root, runtimeID string, registered
 		return nil, errors.New("the registered library is not in a package generation of the install location")
 	}
 	current := &currentPackageGeneration{root: rootHandle, generationRoot: generationRoot, name: generation}
-	receipt, ok := readPackageInstallReceiptAtRoot(generationRoot, generation)
+	receipt, receiptData, ok := readPackageInstallReceiptWithBytes(generationRoot, generation)
 	if !ok {
 		current.close()
 		return nil, errors.New("the package generation has no valid install receipt")
@@ -435,6 +436,7 @@ func openCurrentPackageGeneration(cfg Config, root, runtimeID string, registered
 		return nil, errors.New("the install receipt is for another version than the registration")
 	}
 	current.receipt = receipt
+	current.receiptDigest = sha256.Sum256(receiptData)
 	return current, nil
 }
 
