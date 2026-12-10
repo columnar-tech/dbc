@@ -150,11 +150,15 @@ func (p *upgradePlanner) resolve(item upgradeItem, installed config.InstalledIns
 	if _, conflict := errors.AsType[*dbc.SignerConflictError](err); conflict {
 		return item.withStatus(upgradeBlocked, "signer_conflict", redactRegistryError(err, p.registries).Error())
 	}
-	if failures := registryindex.Failures(index); failures != nil {
-		// Any missing index within scope may have a newer eligible release.
-		return item.withStatus(upgradeBlocked, "index_unavailable", redactRegistryError(failures, p.registries).Error())
+	if errors.Is(err, dbc.ErrIncompleteIndex) {
+		return item.withStatus(upgradeBlocked, "index_unavailable",
+			"Could not confirm signer consistency: "+redactRegistryError(err, p.registries).Error())
 	}
+	failures := registryindex.Failures(index)
 	if errors.Is(err, dbc.ErrPackageMiss) {
+		if failures != nil {
+			return item.withStatus(upgradeBlocked, "index_unavailable", redactRegistryError(failures, p.registries).Error())
+		}
 		return item.withStatus(upgradeSkipped, "no_candidate", redactRegistryError(err, p.registries).Error())
 	}
 	if err != nil {
@@ -172,7 +176,12 @@ func (p *upgradePlanner) resolve(item upgradeItem, installed config.InstalledIns
 		return item.withStatus(upgradeBlocked, "invalid_candidate", "The candidate's registry URL is invalid")
 	}
 	item.row.Source = source.URL
-	switch version.Compare(installed.Version) {
+	order := version.Compare(installed.Version)
+	if order <= 0 && failures != nil {
+		// A missing index may contain a newer eligible release.
+		return item.withStatus(upgradeBlocked, "index_unavailable", redactRegistryError(failures, p.registries).Error())
+	}
+	switch order {
 	case 0:
 		return item.withStatus(upgradeSkipped, "same_version", "The selected version is already installed")
 	case -1:
@@ -192,6 +201,12 @@ func (p *upgradePlanner) resolve(item upgradeItem, installed config.InstalledIns
 	item.packageInfo = pkg
 	item.request.Source = source
 	item.signer = signer
+	if failures != nil {
+		item.row.Warning = &jsonschema.UpgradeWarning{
+			Code:    "partial_index",
+			Message: "Selected from the registry indexes that could be fetched: " + redactRegistryError(failures, p.registries).Error(),
+		}
+	}
 	return item.withStatus(upgradePlanned, "newer_version", "")
 }
 

@@ -178,7 +178,8 @@ func TestUpgradeSelectionScope(t *testing.T) {
 		failedIndex             bool
 	}{
 		{name: "signed group", reason: "newer_version", candidate: "1.9.0", registries: []dbc.Registry{testRegistry, other, alternate}},
-		{name: "same signer index failure", reason: "index_unavailable", failedIndex: true, registries: []dbc.Registry{testRegistry, alternate}},
+		{name: "same signer index failure", reason: "newer_version", candidate: "1.1.0", failedIndex: true, registries: []dbc.Registry{testRegistry, alternate}},
+		{name: "higher priority index failure", reason: "newer_version", candidate: "1.1.0", failedIndex: true, registries: []dbc.Registry{alternate, testRegistry}},
 		{name: "unsigned origin only", reason: "newer_version", candidate: "1.1.0", unsigned: true, registries: []dbc.Registry{
 			{BaseURL: testRegistry.BaseURL, Signing: dbc.Unsigned()}, {BaseURL: alternate.BaseURL, Signing: dbc.Unsigned()},
 		}},
@@ -198,7 +199,7 @@ func TestUpgradeSelectionScope(t *testing.T) {
 				switch r.BaseURL.Host {
 				case alternate.BaseURL.Host:
 					if tc.failedIndex {
-						return nil, errors.New("index offline")
+						return nil, &dbc.RegistryIndexError{Registry: &r, Err: errors.New("index offline")}
 					}
 					return upgradeIndex(r, "1.9.0")
 				case other.BaseURL.Host:
@@ -212,6 +213,12 @@ func TestUpgradeSelectionScope(t *testing.T) {
 				row := p.plan(t.Context(), cfg, upgradeTestDriver, true).row
 				assert.Equal(t, tc.reason, row.Reason)
 				assert.Equal(t, tc.candidate, row.CandidateVersion)
+				if tc.failedIndex {
+					require.NotNil(t, row.Warning)
+					assert.Equal(t, "partial_index", row.Warning.Code)
+				} else {
+					assert.Nil(t, row.Warning)
+				}
 			}
 			assert.Equal(t, 1, fetches[testRegistry.BaseURL.Host])
 			assert.Zero(t, fetches[other.BaseURL.Host])
@@ -361,6 +368,19 @@ func TestUpgradeBlocksConflictingCertificates(t *testing.T) {
 	item := newUpgradePlanner(base).plan(t.Context(), cfg, upgradeTestDriver, true)
 	assert.Equal(t, upgradeBlocked, item.row.Status)
 	assert.Equal(t, "signer_conflict", item.row.Reason)
+	fetch := base.getRegistryIndex
+	base.getRegistryIndex = func(r dbc.Registry) (dbc.Index, error) {
+		if r.BaseURL == regs[1].BaseURL {
+			return nil, &dbc.RegistryIndexError{Registry: &r, Err: errors.New("index offline")}
+		}
+		return fetch(r)
+	}
+	item = newUpgradePlanner(base).plan(t.Context(), cfg, upgradeTestDriver, true)
+	assert.Equal(t, upgradeBlocked, item.row.Status)
+	assert.Equal(t, "index_unavailable", item.row.Reason)
+	assert.Contains(t, item.row.Message, "Could not confirm signer consistency")
+	assert.Nil(t, item.row.Warning)
+
 }
 
 func TestUpgradeAllRunsActionableRowsAlongsidePlanFailures(t *testing.T) {
@@ -407,4 +427,108 @@ func (suite *SubcommandTestSuite) TestUpgradeBaseURLOverride() {
 	require.Len(t, response.Drivers, 1)
 	assert.Equal(t, "https://override.example", response.Drivers[0].Source)
 	assert.Equal(t, 1, strings.Count(stderr, "DBC_BASE_URL is deprecated"))
+}
+
+func TestUpgradePartialIndexPreservesBlockedOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, message string
+		versions              []string
+		allFailed, unknown    bool
+	}{
+		{name: "no candidate", reason: "index_unavailable", versions: []string{"9.0.0"}},
+		{name: "same version", reason: "index_unavailable", versions: []string{"1.0.0"}},
+		{name: "older version", reason: "index_unavailable", versions: []string{"0.9.0"}},
+		{name: "all failed", reason: "index_unavailable", allFailed: true},
+		{name: "unknown failure source", reason: "index_unavailable", versions: []string{"1.1.0"}, unknown: true,
+			message: "Could not confirm signer consistency"},
+		{name: "invalid candidate", reason: "invalid_candidate", versions: []string{"1.1.0", "1.1.0"},
+			message: "more than one record"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+			r := upgradeTestRequest(t)
+			r.VersionConstraint = "<2"
+			seedUpgrade(t, cfg, upgradeTestDriver, &r)
+			m := upgradeModel{cfg: cfg, command: UpgradeCmd{All: true, Yes: true}}
+			alternate := dbc.Registry{BaseURL: must(url.Parse("https://alternate.example"))}
+			m.getRegistries = func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry, alternate}, nil }
+			m.getRegistryIndex = testSingleIndexFetcher(func(r dbc.Registry) ([]dbc.Driver, error) {
+				if tc.allFailed || r.BaseURL == alternate.BaseURL {
+					err := errors.New("index offline")
+					if tc.unknown {
+						return nil, err
+					}
+					return nil, &dbc.RegistryIndexError{Registry: &r, Err: err}
+				}
+				return upgradeIndex(r, tc.versions...)
+			})
+			m.downloadPkg = func(dbc.PkgInfo) (*os.File, error) {
+				t.Fatal("an undetermined row must not download an archive")
+				return nil, nil
+			}
+			finished := m.run(t.Context()).(upgradeFinished)
+			require.Len(t, finished.response.Drivers, 1)
+			row := finished.response.Drivers[0]
+			assert.Equal(t, 1, finished.status)
+			assert.Equal(t, upgradeBlocked, row.Status)
+			assert.Equal(t, tc.reason, row.Reason)
+			assert.Contains(t, row.Message, tc.message)
+			assert.Nil(t, row.Warning)
+			assert.Nil(t, row.Result)
+		})
+	}
+}
+
+func TestUpgradePartialIndexWarningSurvivesDryRunAndApply(t *testing.T) {
+	cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+	r := upgradeTestRequest(t)
+	seedUpgrade(t, cfg, upgradeTestDriver, &r)
+	seedUpgrade(t, cfg, "missing-candidate", &r)
+	base := testBaseModel()
+	alternate := dbc.Registry{BaseURL: must(url.Parse("https://alternate.example?token=SECRET_TOKEN"))}
+	base.getRegistries = func() ([]dbc.Registry, error) { return []dbc.Registry{alternate, testRegistry}, nil }
+	base.getRegistryIndex = testSingleIndexFetcher(func(r dbc.Registry) ([]dbc.Driver, error) {
+		if r.BaseURL == alternate.BaseURL {
+			return nil, &dbc.RegistryIndexError{Registry: &r, Err: fmt.Errorf("index offline: %s echoed SECRET_TOKEN", r.BaseURL)}
+		}
+		return upgradeIndex(r, "1.1.0")
+	})
+	downloads := 0
+	base.downloadPkg = func(p dbc.PkgInfo) (*os.File, error) {
+		downloads++
+		return downloadTestPkg(p)
+	}
+	m := upgradeModel{baseModel: base, cfg: cfg, command: UpgradeCmd{All: true, DryRun: true, Json: true}}
+	dry := m.run(t.Context()).(upgradeFinished)
+	require.Len(t, dry.response.Drivers, 2)
+	assert.Equal(t, 1, dry.status)
+	assert.Equal(t, "index_unavailable", dry.response.Drivers[0].Reason)
+	assert.Zero(t, downloads)
+	m.response = dry.response
+	out := m.FinalOutput()
+	assert.NotContains(t, out, "SECRET_TOKEN")
+	row := readUpgradeResponse(t, out).Drivers[1]
+	require.NotNil(t, row.Warning)
+	assert.Equal(t, "partial_index", row.Warning.Code)
+	assert.Contains(t, row.Warning.Message, "index offline")
+	assert.Nil(t, row.Result)
+
+	var plan bytes.Buffer
+	m.command = UpgradeCmd{All: true, Yes: true}
+	m.planOutput = &plan
+	mixed := m.run(t.Context()).(upgradeFinished)
+	assert.Equal(t, 1, mixed.status, "the undetermined row still fails the command")
+	require.NotNil(t, mixed.response.Drivers[1].Result)
+	assert.Equal(t, "updated", mixed.response.Drivers[1].Result.Status)
+	assert.Contains(t, plan.String(), row.Warning.Code+": "+row.Warning.Message)
+	assert.NotContains(t, plan.String(), "SECRET_TOKEN")
+	assert.Equal(t, 1, downloads)
+
+	m.command = UpgradeCmd{Drivers: []string{upgradeTestDriver}, Yes: true, Json: true}
+	seedUpgrade(t, cfg, upgradeTestDriver, &r)
+	applied := m.run(t.Context()).(upgradeFinished)
+	assert.Zero(t, applied.status, "a successful update with a warning is successful")
+	require.NotNil(t, applied.response.Drivers[0].Result)
+	assert.Equal(t, "updated", applied.response.Drivers[0].Result.Status)
+	assert.Equal(t, row.Warning, applied.response.Drivers[0].Warning)
 }

@@ -241,6 +241,9 @@ func upgradePlanTable(response jsonschema.UpgradeResponse) string {
 		if row.Message != "" {
 			reason += ": " + row.Message
 		}
+		if row.Warning != nil {
+			reason += " (warning " + row.Warning.Code + ": " + row.Warning.Message + ")"
+		}
 		fmt.Fprintf(w, "%s	%s	%s	%s	%s	%s\n", upgradeCell(row.Driver), upgradeCell(row.CurrentVersion),
 			upgradeCell(row.CandidateVersion), upgradeCell(row.Source), row.Status, upgradeCell(reason))
 	}
