@@ -612,7 +612,10 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/libdbc"
           mkdir -p "$dir"
-          unzip -q "$RUNNER_TEMP"/devel-archives/libdbc-dev_*_windows_amd64.zip -d "$dir"
+          # Git for Windows no longer ships unzip
+          # (https://github.com/git-for-windows/git/issues/6585), and its own
+          # GNU tar cannot read zip files, so use the BSD tar bundled with Windows.
+          /c/Windows/System32/tar.exe -xf "$RUNNER_TEMP"/devel-archives/libdbc-dev_*_windows_amd64.zip -C "$dir"
           lib_dir=$(cd "$dir"/libdbc-dev_*_windows_amd64 && pwd -W)
           test -f "$lib_dir/libdbc.lib" && test -f "$lib_dir/libdbc.h"
           DBC_SYS_LIB_DIR="$lib_dir" cargo test --manifest-path rust/Cargo.toml -p columnar-dbc --target ${{ matrix.target }}
