@@ -145,7 +145,7 @@ Use [`dbc upgrade`](../reference/cli.md#upgrade) to update a driver within the v
 
 For example, if `dbc install "mysql<1"` installed 0.1.0, `dbc upgrade mysql` selects 0.2.0 but not 1.0.0.
 
-Drivers installed by dbc v0.3.1 and earlier, including those installed by `dbc sync`, have no recorded version constraint or source. `dbc upgrade` warns about this and upgrades them from the enabled built-in registries, verified with the Columnar signing key. This does not change project lock files. From then on, they are upgraded with no version constraint and stable releases only. If the selected version is already installed, run the `dbc install` command that `dbc upgrade` suggests. To use another registry, run `dbc install --registry`.
+Drivers installed by dbc v0.3.1 and earlier, including those installed by `dbc sync`, have no recorded version constraint or source. `dbc upgrade` warns about this and upgrades them from the enabled built-in registries, verified with the Columnar signing key. This does not change project lock files. From then on, they are upgraded like drivers installed by `dbc install`, with no version constraint and stable releases only. If the selected version is already installed, run the `dbc install` command that `dbc upgrade` suggests. To use another registry, run `dbc install --registry`.
 
 Running `dbc install mysql` again also updates the driver. It records the command's version constraint, so here the `<1` constraint is removed.
 
