@@ -117,7 +117,7 @@ func (p *upgradePlanner) plan(ctx context.Context, cfg config.Config, name strin
 	return p.resolve(item, installed)
 }
 
-const legacyUpgradeWarning = "The original installation source and version constraint are unknown"
+const legacyUpgradeWarning = "The original installation source and version constraint are unknown. This may include drivers installed by older versions of dbc sync."
 
 func (p *upgradePlanner) planLegacy(item upgradeItem, installed config.InstalledInstallationRequest, level config.ConfigLevel, preview bool) upgradeItem {
 	item.row.Warning = &jsonschema.UpgradeWarning{Code: "legacy_installation", Message: legacyUpgradeWarning}

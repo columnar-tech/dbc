@@ -339,7 +339,11 @@ func inspectLegacyInstallation(cfg Config, location string, registered DriverInf
 		}
 		id, valid := parsePackageGenerationName(name)
 		if !valid || sameRuntimeID(id, registered.ID) {
-			return legacyInstallSnapshot{}, errors.New("cannot confirm legacy installation with package transaction evidence")
+			return legacyInstallSnapshot{}, fmt.Errorf(
+				"cannot confirm legacy installation with package transaction evidence at %q. "+
+					"Wait for any dbc install in this location to finish, then retry. "+
+					"If the problem persists, reinstall the driver explicitly from its intended registry at the same install level",
+				hostpath.Join(location, name))
 		}
 	}
 	directory, err := legacy.directory.Stat(".")

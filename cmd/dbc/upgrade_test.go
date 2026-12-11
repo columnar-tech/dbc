@@ -877,10 +877,11 @@ func TestUpgradeLegacyPrivateIndexUnavailable(t *testing.T) {
 func TestUpgradeLegacyAmbiguousTransaction(t *testing.T) {
 	cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
 	seedLegacyUpgrade(t, cfg)
-	require.NoError(t, os.Mkdir(filepath.Join(cfg.Location, ".dbc-package-stage-leftover"), 0o755))
+	stage := filepath.Join(cfg.Location, ".dbc-package-stage-leftover")
+	require.NoError(t, os.Mkdir(stage, 0o755))
 	base := legacyUpgradeBase("1.1.0")
 	item := newUpgradePlanner(base).plan(t.Context(), cfg, upgradeTestDriver, true)
 	assert.Equal(t, upgradeBlocked, item.row.Status)
 	assert.Equal(t, "unusable_receipt", item.row.Reason)
-	assert.Contains(t, item.row.Message, "transaction evidence")
+	assert.Contains(t, item.row.Message, fmt.Sprintf("package transaction evidence at %q", stage))
 }
