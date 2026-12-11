@@ -139,9 +139,15 @@ To install `0.1.1-beta.1` in this case, you must either:
 
 ## Updating a Driver
 
-dbc doesn't offer a specific "update" or "upgrade" command but `dbc install` can do essentially the same thing.
+{{ since_version('v0.4.0') }}
 
-For example, if you were to run `dbc install mysql` and get version 0.1.0, if — at some point in the future — version 0.2.0 were to be released, re-running `dbc install mysql` would upgrade your installed version to 0.2.0.
+Use [`dbc upgrade`](../reference/cli.md#upgrade) to update a driver within the version constraint it was installed with, or `dbc upgrade --all` to check every driver at the configuration level. Add `--dry-run` to preview the plan.
+
+For example, if `dbc install "mysql<1"` installed 0.1.0, `dbc upgrade mysql` selects 0.2.0 but not 1.0.0.
+
+Drivers installed by dbc v0.3.1 and earlier, including those installed by `dbc sync`, have no recorded version constraint or source. `dbc upgrade` warns about this and upgrades them from the built-in registries, verified with the Columnar signing key. This does not change project lock files. From then on, they are upgraded with no version constraint and stable releases only. If the selected version is already installed, run the `dbc install` command that `dbc upgrade` suggests. To use another registry, run `dbc install --registry`.
+
+Running `dbc install mysql` again also updates the driver. It records the command's version constraint, so here the `<1` constraint is removed.
 
 If the selected version is already installed, dbc keeps it when it can reuse the installed package and `--registry` is not given. dbc installs it again to record the request if the version constraint, `--pre`, registry or signing key differs, or to verify its signature if it was installed without verification.
 

@@ -39,6 +39,7 @@ $ dbc [OPTIONS] <COMMAND>
 <dl class="cli-overview">
 <dt><a href="#search">dbc search</a></dt><dd><p>Search for a driver to install</p></dd>
 <dt><a href="#install">dbc install</a></dt><dd><p>Install a driver</p></dd>
+<dt><a href="#upgrade">dbc upgrade</a></dt><dd><p>Upgrade installed drivers</p></dd>
 <dt><a href="#uninstall">dbc uninstall</a></dt><dd><p>Uninstall a driver</p></dd>
 <dt><a href="#list">dbc list</a></dt><dd><p>List installed drivers</p></dd>
 <dt><a href="#info">dbc info</a></dt><dd><p>Get information about a driver</p></dd>
@@ -136,6 +137,51 @@ $ dbc install [OPTIONS] <DRIVER>
 :   Install the driver only from this registry: the `name` of a `[[registries]]` entry in the user `config.toml`, or the URL of a configured registry. dbc does not fall back to another registry, and installs the package again even when the same version is already installed. See [Configuring registries](../concepts/driver_registry.md#configuring-registries).
 
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
+
+:   Suppress all output
+
+## upgrade
+
+{{ since_version('v0.4.0') }}
+
+Upgrade drivers installed by `dbc install`, within the version constraint, `--pre` setting and signing key they were installed with. Drivers managed by `dbc sync` and drivers installed from an archive are skipped. For drivers installed by dbc v0.3.1 and earlier, see [Updating a Driver](../guides/installing.md#updating-a-driver).
+
+<h3>Usage</h3>
+
+```console
+$ dbc upgrade [OPTIONS] <DRIVER>...
+$ dbc upgrade [OPTIONS] --all
+```
+
+<h3>Arguments</h3>
+
+`DRIVER`
+
+:   Name of an installed driver to upgrade. Give one or more names, or use `--all`.
+
+<h3>Options</h3>
+
+`--all`
+
+:   Consider every driver at the configuration level.
+
+`--level LEVEL`, `-l LEVEL`
+
+:   The configuration level of the drivers to upgrade (`user`, or `system`). See [Config Level](config_level.md).
+
+`--yes`, `-y`
+
+:   Apply the plan without asking for confirmation. Required to apply the plan when stdin or stderr is not a terminal.
+
+`--dry-run`
+
+:   Show the plan without downloading or installing driver packages.
+
+`--json`
+
+:   Print the plan and results as JSON.
+
+`--quiet`, `-q`
 
 :   Suppress all output
 
