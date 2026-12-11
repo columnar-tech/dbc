@@ -739,6 +739,31 @@ func TestUpgradeLegacySkip(t *testing.T) {
 	}
 }
 
+func TestUpgradeLegacySameVersionInstallLevel(t *testing.T) {
+	cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+	seedLegacyUpgrade(t, cfg)
+	installed, err := config.PreviewInstallationRequest(t.Context(), cfg, upgradeTestDriver)
+	require.NoError(t, err)
+	require.ErrorIs(t, installed.Err, config.ErrLegacyInstallation)
+
+	for _, tc := range []struct {
+		level config.ConfigLevel
+		flags string
+	}{
+		{config.ConfigSystem, " --level system"},
+		{config.ConfigUser, " --level user"},
+		{config.ConfigEnv, ""},
+	} {
+		t.Run(tc.level.String(), func(t *testing.T) {
+			item := upgradeItem{row: jsonschema.UpgradeRow{Driver: upgradeTestDriver}}
+			row := newUpgradePlanner(legacyUpgradeBase("1.0.0")).planLegacy(item, installed, tc.level, true).row
+			require.Equal(t, "same_version", row.Reason)
+			assert.Equal(t, "The selected version is already installed. To record an installation request, run "+
+				"dbc install"+tc.flags+" --registry "+testRegistry.BaseURL.String()+" "+upgradeTestDriver, row.Message)
+		})
+	}
+}
+
 type upgradeConfirmationReader func([]byte) (int, error)
 
 func (f upgradeConfirmationReader) Read(p []byte) (int, error) { return f(p) }

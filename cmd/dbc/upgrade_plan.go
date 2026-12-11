@@ -86,7 +86,7 @@ func (p *upgradePlanner) plan(ctx context.Context, cfg config.Config, name strin
 		return item.withStatus(upgradeSkipped, "not_managed", "The registration is outside dbc's management")
 	case config.InstallationRequestUnusableReceipt:
 		if errors.Is(installed.Err, config.ErrLegacyInstallation) {
-			return p.planLegacy(item, installed, preview)
+			return p.planLegacy(item, installed, cfg.Level, preview)
 		}
 		return item.withStatus(upgradeBlocked, "unusable_receipt", installed.Err.Error())
 	case config.InstallationRequestMissing:
@@ -119,7 +119,7 @@ func (p *upgradePlanner) plan(ctx context.Context, cfg config.Config, name strin
 
 const legacyUpgradeWarning = "The original installation source and version constraint are unknown"
 
-func (p *upgradePlanner) planLegacy(item upgradeItem, installed config.InstalledInstallationRequest, preview bool) upgradeItem {
+func (p *upgradePlanner) planLegacy(item upgradeItem, installed config.InstalledInstallationRequest, level config.ConfigLevel, preview bool) upgradeItem {
 	item.row.Warning = &jsonschema.UpgradeWarning{Code: "legacy_installation", Message: legacyUpgradeWarning}
 	if installed.Version == nil {
 		return item.withStatus(upgradeBlocked, "legacy_version_unknown", "The legacy registration has no installed version")
@@ -143,9 +143,18 @@ func (p *upgradePlanner) planLegacy(item upgradeItem, installed config.Installed
 		ManagedBy: config.ManagedByInstall,
 		Signer:    &config.InstallationSigner{Type: config.InstallationSignerOpenPGP, Fingerprint: key.Fingerprint()},
 	}
-	return p.selectCandidate(item, installed, registries, recordedSigner{signer: lockedSigner{
+	item = p.selectCandidate(item, installed, registries, recordedSigner{signer: lockedSigner{
 		Type: lockSignerOpenPGP, Fingerprint: key.Fingerprint(),
 	}}, true)
+	if item.row.Reason == "same_version" {
+		command := "dbc install"
+		if level == config.ConfigUser || level == config.ConfigSystem {
+			command += " --level " + level.String()
+		}
+		command += " --registry " + item.row.Source + " " + legacyInstallArgument(item.row.Driver)
+		item.row.Message += ". To record an installation request, run " + command
+	}
+	return item
 }
 
 func (p *upgradePlanner) resolve(item upgradeItem, installed config.InstalledInstallationRequest) upgradeItem {
@@ -227,10 +236,6 @@ func (p *upgradePlanner) selectCandidate(item upgradeItem, installed config.Inst
 	}
 	switch order {
 	case 0:
-		if legacy {
-			command := "dbc install --registry " + source.URL + " " + legacyInstallArgument(item.row.Driver)
-			return item.withStatus(upgradeSkipped, "same_version", "The selected version is already installed. To record an installation request, run "+command)
-		}
 		return item.withStatus(upgradeSkipped, "same_version", "The selected version is already installed")
 	case -1:
 		return item.withStatus(upgradeSkipped, "current_newer", "The installed version is newer")
