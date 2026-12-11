@@ -167,7 +167,7 @@ func (c *Client) getDriverListFromIndex(ctx context.Context, index *Registry) ([
 func (c *Client) FetchIndex(ctx context.Context) (Index, error) {
 	registries := make([]Registry, len(c.registries))
 	for i := range c.registries {
-		registries[i] = copyRegistryMetadata(&c.registries[i])
+		registries[i] = copyRegistryMetadata(&c.registries[i].Registry)
 	}
 	index := c.fetchIndexes(ctx, registries)
 	if registryindex.Succeeded(index) == 0 && registryindex.Failures(index) != nil {
@@ -183,8 +183,8 @@ func (c *Client) FetchRegistryIndex(ctx context.Context, endpoint *url.URL) (Ind
 	var matches []Registry
 	if endpoint != nil {
 		for i := range c.registries {
-			if registryURLKey(c.registries[i].BaseURL) == registryURLKey(endpoint) {
-				matches = append(matches, copyRegistryMetadata(&c.registries[i]))
+			if registryURLKey(c.registries[i].Registry.BaseURL) == registryURLKey(endpoint) {
+				matches = append(matches, copyRegistryMetadata(&c.registries[i].Registry))
 			}
 		}
 	}
@@ -222,7 +222,7 @@ func (c *Client) fetchIndexes(ctx context.Context, registries []Registry) Index 
 
 // Search searches for drivers matching the given pattern across all registries.
 func (c *Client) Search(ctx context.Context, pattern string) ([]Driver, error) {
-	index := c.fetchIndexes(ctx, c.registries)
+	index := c.fetchIndexes(ctx, c.Registries())
 	allDrivers, totalErr := registryindex.Entries(index), registryindex.Failures(index)
 	if pattern == "" {
 		return allDrivers, totalErr

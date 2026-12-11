@@ -276,7 +276,13 @@ func configuredBuiltinRegistries() ([]dbc.Registry, error) {
 	if _, err := configuredRegistries(); err != nil {
 		return nil, err
 	}
-	return dbcClient.BuiltinRegistries(), nil
+	var builtins []dbc.Registry
+	for _, entry := range dbcClient.ConfiguredRegistries() {
+		if entry.Origin == dbc.RegistryOriginBuiltin && entry.Registry.Signing.Equal(dbc.SigningPolicy{}) {
+			builtins = append(builtins, entry.Registry)
+		}
+	}
+	return builtins, nil
 }
 
 // fetchRegistryIndex fetches the index of one registry of the process-wide

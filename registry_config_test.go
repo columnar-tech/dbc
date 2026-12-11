@@ -33,11 +33,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func urls(regs []Registry) []string {
+func urls(regs []ConfiguredRegistry) []string {
 	out := make([]string, len(regs))
 	for i, r := range regs {
-		if r.BaseURL != nil {
-			out[i] = r.BaseURL.String()
+		if r.Registry.BaseURL != nil {
+			out[i] = r.Registry.BaseURL.String()
 		}
 	}
 	return out
@@ -416,7 +416,7 @@ func TestMergeRegistries(t *testing.T) {
 			assert.Equal(t, tc.wantURLsInOrder, urls(got))
 			if tc.wantFirstName != "" {
 				require.NotEmpty(t, got)
-				assert.Equal(t, tc.wantFirstName, got[0].Name)
+				assert.Equal(t, tc.wantFirstName, got[0].Registry.Name)
 			}
 		})
 	}
@@ -672,14 +672,12 @@ func TestSearchPriorityAcrossRegistryTiers(t *testing.T) {
 	defaultTier := makeServer("default-pkg.tar.gz")
 	defer defaultTier.Close()
 
-	c := &Client{
-		httpClient: http.DefaultClient,
-		registries: []Registry{
-			{Name: "tier-project", BaseURL: mustParseURL(projectTier.URL)},
-			{Name: "tier-global", BaseURL: mustParseURL(globalTier.URL)},
-			{Name: "tier-default", BaseURL: mustParseURL(defaultTier.URL)},
-		},
-	}
+	c, err := NewClient(WithHTTPClient(http.DefaultClient), WithRegistries([]Registry{
+		{Name: "tier-project", BaseURL: mustParseURL(projectTier.URL)},
+		{Name: "tier-global", BaseURL: mustParseURL(globalTier.URL)},
+		{Name: "tier-default", BaseURL: mustParseURL(defaultTier.URL)},
+	}))
+	require.NoError(t, err)
 
 	drivers, err := c.Search(t.Context(), "")
 	require.NoError(t, err)

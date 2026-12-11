@@ -431,6 +431,26 @@ func registryURLForMessage(u *url.URL) string {
 	return cp.String()
 }
 
+// RegistryOrigin identifies where an effective registry was configured.
+type RegistryOrigin string
+
+const (
+	// RegistryOriginProject identifies a registry from the project's configuration.
+	RegistryOriginProject RegistryOrigin = "project"
+	// RegistryOriginUser identifies a registry from the user's configuration.
+	RegistryOriginUser RegistryOrigin = "user"
+	// RegistryOriginBuiltin identifies a registry supplied by dbc.
+	RegistryOriginBuiltin RegistryOrigin = "built-in"
+	// RegistryOriginExplicit identifies a registry supplied through a client option.
+	RegistryOriginExplicit RegistryOrigin = "explicit"
+)
+
+// ConfiguredRegistry pairs a registry with the origin of its effective configuration.
+type ConfiguredRegistry struct {
+	Registry Registry
+	Origin   RegistryOrigin
+}
+
 // mergeRegistries combines project, global, and default registries into a
 // deduplicated list in priority order: project first, then global, then
 // built-in defaults (unless excludeBuiltin is set). A registry is kept whole,
@@ -440,11 +460,11 @@ func mergeRegistries(
 	globalRegs []Registry,
 	excludeBuiltin bool,
 	defaults []Registry,
-) []Registry {
+) []ConfiguredRegistry {
 	seen := make(map[string]bool)
-	var result []Registry
+	var result []ConfiguredRegistry
 
-	add := func(registries []Registry) {
+	add := func(registries []Registry, origin RegistryOrigin) {
 		for _, r := range registries {
 			if r.BaseURL == nil {
 				continue
@@ -454,14 +474,14 @@ func mergeRegistries(
 				continue
 			}
 			seen[key] = true
-			result = append(result, r)
+			result = append(result, ConfiguredRegistry{Registry: r, Origin: origin})
 		}
 	}
 
-	add(projectRegs)
-	add(globalRegs)
+	add(projectRegs, RegistryOriginProject)
+	add(globalRegs, RegistryOriginUser)
 	if !excludeBuiltin {
-		add(defaults)
+		add(defaults, RegistryOriginBuiltin)
 	}
 
 	return result
