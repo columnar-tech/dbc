@@ -272,35 +272,49 @@ func readRootDirectoryEntries(root *os.Root) ([]fs.DirEntry, error) {
 }
 
 func openVerifiedGeneration(parent *os.Root, name, rootPath string, operations packageCleanupOperations) (*os.Root, bool) {
+	generation, err := inspectGenerationDirectory(parent, name, rootPath, operations)
+	return generation, err == nil
+}
+
+var errUnverifiedGenerationDirectory = errors.New("not a verified package directory")
+
+func inspectGenerationDirectory(parent *os.Root, name, rootPath string, operations packageCleanupOperations) (*os.Root, error) {
 	if name == "" || name == "." || name == ".." || hostpath.Base(name) != name {
-		return nil, false
+		return nil, errUnverifiedGenerationDirectory
 	}
 	path := hostpath.Join(rootPath, name)
 	if operations.beforeGenerationOpen != nil {
 		if err := operations.beforeGenerationOpen(path); err != nil {
-			return nil, false
+			return nil, err
 		}
 	}
 	before, err := parent.Lstat(name)
-	if err != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
-		return nil, false
+	if err != nil {
+		return nil, err
+	}
+	if !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
+		return nil, errUnverifiedGenerationDirectory
 	}
 	if operations.afterGenerationLstat != nil {
 		operations.afterGenerationLstat(path)
 	}
 	generation, err := parent.OpenRoot(name)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	opened, err := generation.Stat(".")
-	if err != nil || !os.SameFile(before, opened) {
+	if err != nil {
 		_ = generation.Close()
-		return nil, false
+		return nil, err
+	}
+	if !os.SameFile(before, opened) {
+		_ = generation.Close()
+		return nil, errUnverifiedGenerationDirectory
 	}
 	if operations.afterGenerationVerified != nil {
 		operations.afterGenerationVerified(path)
 	}
-	return generation, true
+	return generation, nil
 }
 
 func removePackageGenerationAtRoot(parent *os.Root, generation verifiedPackageGeneration, rootPath string, operations packageCleanupOperations) error {

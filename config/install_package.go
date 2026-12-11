@@ -64,7 +64,7 @@ type InstallPackageOptions struct {
 	// is published.
 	InstallationRequest *InstallationRequest
 	// ExpectedGeneration, when set, requires the current primary
-	// registration, package generation and receipt to match the snapshot
+	// registration and package generation or legacy layout to match the snapshot
 	// returned by ReadInstallationRequest. InstallPackage checks under both
 	// installation locks before publication and returns an error matching
 	// ErrInstalledGenerationChanged if it cannot confirm the match. A nil
@@ -303,7 +303,7 @@ func installPackageWithContextAndOperations(ctx context.Context, cfg Config, run
 	}
 	defer func() { err = errors.Join(err, namespaceLock.release()) }()
 	if options.ExpectedGeneration != nil {
-		if err := checkExpectedGeneration(cfg, location, registrationLocation, runtimeID, options.ExpectedGeneration); err != nil {
+		if err := checkExpectedGeneration(cfg, location, registrationLocation, runtimeID, stageDir, options.ExpectedGeneration); err != nil {
 			return Manifest{}, err
 		}
 	}
