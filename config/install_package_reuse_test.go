@@ -493,3 +493,59 @@ func TestInstallPackageRejectsChangedExpectedGeneration(t *testing.T) {
 		})
 	}
 }
+
+func TestInstallPackageExpectedLegacyGeneration(t *testing.T) {
+	requireReuseSupported(t)
+	for _, change := range []string{"unchanged", "registration", "directory", "library", "receipt"} {
+		t.Run(change, func(t *testing.T) {
+			cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
+			dir := filepath.Join(cfg.Location, "driver-1.0.0")
+			library := filepath.Join(dir, "driver.so")
+			require.NoError(t, os.Mkdir(dir, 0o700))
+			require.NoError(t, os.WriteFile(library, []byte("legacy"), 0o600))
+			registration := DriverInfo{ID: "driver", Name: "Driver", Source: "dbc", Version: semver.MustParse("1.0.0")}
+			registration.Driver.Shared.Set(PlatformTuple(), library)
+			require.NoError(t, CreateManifest(cfg, registration))
+
+			preview, err := PreviewInstallationRequest(t.Context(), cfg, registration.ID)
+			require.NoError(t, err)
+			require.ErrorIs(t, preview.Err, ErrLegacyInstallation)
+			require.Nil(t, preview.Generation)
+			observed := readTestInstallationRequest(t, cfg)
+			require.ErrorIs(t, observed.Err, ErrLegacyInstallation)
+			require.NotNil(t, observed.Generation)
+
+			switch change {
+			case "registration":
+				registration.Name = "Changed"
+				require.NoError(t, CreateManifest(cfg, registration))
+			case "directory":
+				require.NoError(t, os.Rename(dir, dir+".previous"))
+				require.NoError(t, os.Mkdir(dir, 0o700))
+				require.NoError(t, os.Rename(filepath.Join(dir+".previous", "driver.so"), library))
+			case "library":
+				require.NoError(t, os.Rename(library, library+".previous"))
+				require.NoError(t, os.WriteFile(library, []byte("legacy"), 0o600))
+			case "receipt":
+				require.NoError(t, os.WriteFile(filepath.Join(dir, packageInstallReceiptFilename), []byte("{}"), 0o600))
+			}
+
+			before := reuseTreeSnapshot(t, cfg.Location)
+			request := testRegistryRequest()
+			archive := writeCustomPackageArchive(t, "name = 'Driver'\nversion = '2.0.0'\n[Files]\ndriver = 'driver.so'\n", packageFile("driver.so", "updated"))
+			_, err = InstallPackage(t.Context(), cfg, registration.ID, archive, InstallPackageOptions{
+				ExpectedGeneration: observed.Generation, InstallationRequest: &request,
+			})
+			if change != "unchanged" {
+				require.ErrorIs(t, err, ErrInstalledGenerationChanged)
+				assert.Equal(t, before, reuseTreeSnapshot(t, cfg.Location))
+				return
+			}
+			require.NoError(t, err)
+			assert.NoFileExists(t, library)
+			updated := readTestInstallationRequest(t, cfg)
+			require.Equal(t, InstallationRequestRecorded, updated.Status)
+			assert.Equal(t, "2.0.0", updated.Version.String())
+		})
+	}
+}
