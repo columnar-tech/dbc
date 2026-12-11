@@ -20,6 +20,7 @@ function _dbc {
         subcommand)
             _values "dbc command" \
                 'install[Install a driver]' \
+                'upgrade[Upgrade installed drivers]' \
                 'uninstall[Uninstall a driver]' \
                 'list[List all currently installed drivers]' \
                 'init[Create new driver list]' \
@@ -37,6 +38,9 @@ function _dbc {
             case $line[1] in
                 install)
                     _dbc_install_completions
+                ;;
+                upgrade)
+                    _dbc_upgrade_completions
                 ;;
                 uninstall)
                     _dbc_uninstall_completions
@@ -92,6 +96,19 @@ function _dbc_install_completions {
         '(-l)--level[installation level]: :(user system)' \
         '(--level)-l[installation level]: :(user system)' \
         ':driver name: '
+}
+
+function _dbc_upgrade_completions {
+    _arguments \
+        '(--help)-h[Help]' \
+        '(-h)--help[Help]' \
+        '(*)--all[Consider all drivers at the install level]' \
+        '(-l)--level[installation level]: :(user system)' \
+        '(--level)-l[installation level]: :(user system)' \
+        '(-y --yes)'{-y,--yes}'[Apply the plan without confirmation]' \
+        '--dry-run[Show the plan without downloading or installing packages]' \
+        '--json[Print the plan and results as JSON]' \
+        '(--all)*:driver name: '
 }
 
 function _dbc_uninstall_completions {
