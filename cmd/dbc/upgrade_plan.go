@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 
 	"github.com/columnar-tech/dbc"
@@ -47,13 +48,18 @@ func (item upgradeItem) withStatus(status, reason, message string) upgradeItem {
 
 type upgradePlanner struct {
 	registries func() ([]dbc.Registry, error)
+	builtins   func() ([]dbc.Registry, error)
 	indexes    registryIndexes
 	signing    dbc.SigningOperation
 }
 
 func newUpgradePlanner(base baseModel) *upgradePlanner {
+	if base.getBuiltinRegistries == nil {
+		base.getBuiltinRegistries = func() ([]dbc.Registry, error) { return nil, nil }
+	}
 	return &upgradePlanner{
 		registries: sync.OnceValues(base.getRegistries),
+		builtins:   sync.OnceValues(base.getBuiltinRegistries),
 		indexes:    registryIndexes{fetch: base.getRegistryIndex},
 	}
 }
@@ -80,7 +86,7 @@ func (p *upgradePlanner) plan(ctx context.Context, cfg config.Config, name strin
 		return item.withStatus(upgradeSkipped, "not_managed", "The registration is outside dbc's management")
 	case config.InstallationRequestUnusableReceipt:
 		if errors.Is(installed.Err, config.ErrLegacyInstallation) {
-			return item.withStatus(upgradeSkipped, "legacy_installation", "Installed without a receipt in the legacy layout")
+			return p.planLegacy(item, installed, preview)
 		}
 		return item.withStatus(upgradeBlocked, "unusable_receipt", installed.Err.Error())
 	case config.InstallationRequestMissing:
@@ -111,6 +117,37 @@ func (p *upgradePlanner) plan(ctx context.Context, cfg config.Config, name strin
 	return p.resolve(item, installed)
 }
 
+const legacyUpgradeWarning = "The original installation source and version constraint are unknown"
+
+func (p *upgradePlanner) planLegacy(item upgradeItem, installed config.InstalledInstallationRequest, preview bool) upgradeItem {
+	item.row.Warning = &jsonschema.UpgradeWarning{Code: "legacy_installation", Message: legacyUpgradeWarning}
+	if installed.Version == nil {
+		return item.withStatus(upgradeBlocked, "legacy_version_unknown", "The legacy registration has no installed version")
+	}
+	if !preview && installed.Generation == nil {
+		return item.withStatus(upgradeBlocked, "generation_missing", "Could not capture the legacy installation")
+	}
+	registries, err := p.builtins()
+	if err != nil {
+		return item.withStatus(upgradeBlocked, "registry_configuration", redactRegistryError(err, p.registries).Error())
+	}
+	if len(registries) == 0 {
+		return item.withStatus(upgradeSkipped, "no_candidate", "No built-in registry is enabled for legacy upgrades")
+	}
+	key, err := dbc.ColumnarSigningKey()
+	if err != nil {
+		return item.withStatus(upgradeBlocked, "signer_unavailable", redactURLSecrets(err, nil).Error())
+	}
+	item.generation = installed.Generation
+	item.request = config.InstallationRequest{
+		ManagedBy: config.ManagedByInstall,
+		Signer:    &config.InstallationSigner{Type: config.InstallationSignerOpenPGP, Fingerprint: key.Fingerprint()},
+	}
+	return p.selectCandidate(item, installed, registries, recordedSigner{signer: lockedSigner{
+		Type: lockSignerOpenPGP, Fingerprint: key.Fingerprint(),
+	}}, true)
+}
+
 func (p *upgradePlanner) resolve(item upgradeItem, installed config.InstalledInstallationRequest) upgradeItem {
 	registries, err := p.registries()
 	if err != nil {
@@ -138,6 +175,10 @@ func (p *upgradePlanner) resolve(item upgradeItem, installed config.InstalledIns
 			return item.withStatus(upgradeSkipped, "unsigned_credentials", "Reinstall explicitly to select an unsigned registry that uses credentials or a query")
 		}
 	}
+	return p.selectCandidate(item, installed, scoped, want, false)
+}
+
+func (p *upgradePlanner) selectCandidate(item upgradeItem, installed config.InstalledInstallationRequest, scoped []dbc.Registry, want recordedSigner, legacy bool) upgradeItem {
 	index, err := p.indexes.merged(scoped)
 	if err != nil {
 		return item.withStatus(upgradeBlocked, "index_unavailable", redactRegistryError(err, p.registries).Error())
@@ -176,6 +217,9 @@ func (p *upgradePlanner) resolve(item upgradeItem, installed config.InstalledIns
 		return item.withStatus(upgradeBlocked, "invalid_candidate", "The candidate's registry URL is invalid")
 	}
 	item.row.Source = source.URL
+	if legacy && !registry.Signing.Equal(dbc.SigningPolicy{}) {
+		return item.withStatus(upgradeBlocked, "signer_conflict", "The candidate does not use the built-in Columnar signing policy")
+	}
 	order := version.Compare(installed.Version)
 	if order <= 0 && failures != nil {
 		// A missing index may contain a newer eligible release.
@@ -183,6 +227,10 @@ func (p *upgradePlanner) resolve(item upgradeItem, installed config.InstalledIns
 	}
 	switch order {
 	case 0:
+		if legacy {
+			command := "dbc install --registry " + source.URL + " " + legacyInstallArgument(item.row.Driver)
+			return item.withStatus(upgradeSkipped, "same_version", "The selected version is already installed. To record an installation request, run "+command)
+		}
 		return item.withStatus(upgradeSkipped, "same_version", "The selected version is already installed")
 	case -1:
 		return item.withStatus(upgradeSkipped, "current_newer", "The installed version is newer")
@@ -202,12 +250,24 @@ func (p *upgradePlanner) resolve(item upgradeItem, installed config.InstalledIns
 	item.request.Source = source
 	item.signer = signer
 	if failures != nil {
-		item.row.Warning = &jsonschema.UpgradeWarning{
-			Code:    "partial_index",
-			Message: "Selected from the registry indexes that could be fetched: " + redactRegistryError(failures, p.registries).Error(),
+		message := "Selected from the registry indexes that could be fetched: " + redactRegistryError(failures, p.registries).Error()
+		if legacy {
+			message = legacyUpgradeWarning + ". " + message
 		}
+		item.row.Warning = &jsonschema.UpgradeWarning{Code: "partial_index", Message: message}
 	}
 	return item.withStatus(upgradePlanned, "newer_version", "")
+}
+
+func legacyInstallArgument(name string) string {
+	optionLike := strings.HasPrefix(name, "-")
+	if strings.ContainsAny(name, " \t'$&();!#*?[]{}<>|`~") {
+		name = "'" + strings.ReplaceAll(name, "'", "'\"'\"'") + "'"
+	}
+	if optionLike {
+		return "-- " + name
+	}
+	return name
 }
 
 func (p *upgradePlanner) apply(ctx context.Context, cfg config.Config, base baseModel, item upgradeItem) jsonschema.UpgradeResult {

@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,6 +62,7 @@ type Option func(*clientConfig)
 type Client struct {
 	httpClient         *http.Client
 	registries         []Registry
+	builtinRegistries  []Registry
 	userAgent          string
 	mid                string
 	uid                uuid.UUID
@@ -127,6 +129,8 @@ func NewClient(opts ...Option) (*Client, error) {
 		},
 		userAgent: fmt.Sprintf("dbc-cli/%s (%s; %s)", Version, runtime.GOOS, runtime.GOARCH),
 	}
+
+	defaults := cfg.registries
 
 	if ci := os.Getenv("CI"); ci != "" {
 		if val, _ := strconv.ParseBool(ci); val {
@@ -222,9 +226,22 @@ func NewClient(opts ...Option) (*Client, error) {
 		credResolver = auth.GetCredentials
 	}
 
+	// The merge retains each winning entry's URL pointer. A declaration
+	// with equal URL text still has its own pointer and provenance.
+	var builtins []Registry
+	for _, registry := range cfg.registries {
+		for _, builtin := range defaults {
+			if registry.BaseURL == builtin.BaseURL {
+				builtins = append(builtins, registry)
+				break
+			}
+		}
+	}
+
 	return &Client{
 		httpClient:         httpClient,
 		registries:         cfg.registries,
+		builtinRegistries:  builtins,
 		userAgent:          cfg.userAgent,
 		credentialResolver: credResolver,
 		router:             router,
@@ -264,6 +281,12 @@ func (c *Client) HTTPClient() *http.Client { return c.httpClient }
 
 // Registries returns the list of driver registries configured for this client.
 func (c *Client) Registries() []Registry { return c.registries }
+
+// BuiltinRegistries returns the built-in registries that remain enabled
+// after applying configuration and client options.
+func (c *Client) BuiltinRegistries() []Registry {
+	return slices.Clone(c.builtinRegistries)
+}
 
 // ProjectSigningPolicy returns the policy of the [signing_keys] definition
 // name of the project configuration (see WithProjectConfig), for a source

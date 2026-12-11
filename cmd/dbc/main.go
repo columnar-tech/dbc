@@ -272,6 +272,13 @@ func configuredRegistries() ([]dbc.Registry, error) {
 	return dbcClient.Registries(), nil
 }
 
+func configuredBuiltinRegistries() ([]dbc.Registry, error) {
+	if _, err := configuredRegistries(); err != nil {
+		return nil, err
+	}
+	return dbcClient.BuiltinRegistries(), nil
+}
+
 // fetchRegistryIndex fetches the index of one registry of the process-wide
 // client only. Unlike a search over all registries, any failure is an error.
 // r must be one of the client's registries, as configuredRegistries lists
@@ -325,7 +332,8 @@ type baseModel struct {
 	// its own and returns the file. The caller removes the whole directory.
 	downloadPkg func(p dbc.PkgInfo) (*os.File, error)
 	// getRegistries lists the configured registries without fetching an index.
-	getRegistries func() ([]dbc.Registry, error)
+	getRegistries        func() ([]dbc.Registry, error)
+	getBuiltinRegistries func() ([]dbc.Registry, error)
 	// getRegistryIndex fetches the index of a single registry.
 	getRegistryIndex func(dbc.Registry) (dbc.Index, error)
 	// downloadHTTP downloads an archive without registry credentials into a

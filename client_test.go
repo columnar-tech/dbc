@@ -130,3 +130,31 @@ func TestNewClientUserAgentSuffixAppliesToCustomUserAgent(t *testing.T) {
 		assert.Equal(t, "custom-agent/1.0 my-tool/2.0", c.UserAgent())
 	}
 }
+
+func TestClientBuiltinRegistryProvenance(t *testing.T) {
+	defaults, err := dbc.NewClient()
+	require.NoError(t, err)
+	require.Len(t, defaults.BuiltinRegistries(), 2)
+	first, second := defaults.BuiltinRegistries()[0], defaults.BuiltinRegistries()[1]
+
+	for _, tc := range []struct {
+		name string
+		opts []dbc.Option
+		want []dbc.Registry
+	}{
+		{name: "matching configured URL", opts: []dbc.Option{dbc.WithGlobalConfig(&dbc.GlobalConfig{
+			Registries: []dbc.RegistryEntry{{URL: first.BaseURL.String()}},
+		})}, want: []dbc.Registry{second}},
+		{name: "excluded with matching configured URL", opts: []dbc.Option{dbc.WithGlobalConfig(&dbc.GlobalConfig{
+			Registries: []dbc.RegistryEntry{{URL: first.BaseURL.String()}}, ExcludeBuiltinRegistries: true,
+		})}},
+		{name: "matching base URL override", opts: []dbc.Option{dbc.WithBaseURL(first.BaseURL.String())}},
+		{name: "explicit registry", opts: []dbc.Option{dbc.WithRegistries([]dbc.Registry{first})}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := dbc.NewClient(tc.opts...)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, client.BuiltinRegistries())
+		})
+	}
+}
