@@ -310,7 +310,9 @@ func TestUpgradeDryRunInspectsBrokenAndLegacyRegistrationsWithoutWrites(t *testi
 	finished := m.run(t.Context()).(upgradeFinished)
 	require.Len(t, finished.response.Drivers, 2)
 	assert.Equal(t, "registration_error", finished.response.Drivers[0].Reason)
-	assert.Equal(t, "legacy_installation", finished.response.Drivers[1].Reason)
+	assert.Equal(t, "no_candidate", finished.response.Drivers[1].Reason)
+	require.NotNil(t, finished.response.Drivers[1].Warning)
+	assert.Equal(t, "legacy_installation", finished.response.Drivers[1].Warning.Code)
 	assert.Equal(t, 1, finished.status)
 	entries, err := os.ReadDir(cfg.Location)
 	require.NoError(t, err)
@@ -649,4 +651,241 @@ func (suite *SubcommandTestSuite) TestUpgradeQuietOutput() {
 			}
 		})
 	}
+}
+
+func seedLegacyUpgrade(t *testing.T, cfg config.Config) (registration, library string) {
+	t.Helper()
+	dir := filepath.Join(cfg.Location, "legacy")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	library = filepath.Join(dir, "driver.so")
+	require.NoError(t, os.WriteFile(library, []byte("legacy library"), 0o600))
+	registration = filepath.Join(cfg.Location, upgradeTestDriver+".toml")
+	require.NoError(t, os.WriteFile(registration, []byte(
+		"name = 'Legacy'\nversion = '1.0.0'\nsource = 'dbc'\n[Driver]\nshared = 'legacy/driver.so'\n"), 0o600))
+	return registration, library
+}
+
+func legacyUpgradeBase(versions ...string) baseModel {
+	base := testBaseModel()
+	base.getBuiltinRegistries = base.getRegistries
+	base.getRegistryIndex = testSingleIndexFetcher(func(registry dbc.Registry) ([]dbc.Driver, error) {
+		return upgradeIndex(registry, versions...)
+	})
+	return base
+}
+
+func TestUpgradeMigratesLegacyInstallation(t *testing.T) {
+	cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+	_, library := seedLegacyUpgrade(t, cfg)
+	stage := filepath.Join(cfg.Location, ".dbc-package-stage-leftover")
+	require.NoError(t, os.Mkdir(stage, 0o755))
+	base := legacyUpgradeBase("1.0.0", "1.1.0", "2.0.0-beta.1")
+	m := upgradeModel{baseModel: base, cfg: cfg, command: UpgradeCmd{All: true, Yes: true, Json: true}}
+	finished := m.run(t.Context()).(upgradeFinished)
+	require.Zero(t, finished.status)
+	m.response = finished.response
+	response := readUpgradeResponse(t, m.FinalOutput())
+	require.Len(t, response.Drivers, 1)
+	row := response.Drivers[0]
+	require.NotNil(t, row.Warning)
+	assert.Equal(t, "legacy_installation", row.Warning.Code)
+	assert.Equal(t, "1.1.0", row.CandidateVersion)
+	require.NotNil(t, row.Result)
+	assert.Equal(t, "updated", row.Result.Status)
+	assert.NoFileExists(t, library)
+	assert.DirExists(t, stage)
+
+	installed, err := config.ReadInstallationRequest(t.Context(), cfg, upgradeTestDriver)
+	require.NoError(t, err)
+	require.Equal(t, config.InstallationRequestRecorded, installed.Status)
+	assert.True(t, installed.SignatureVerified)
+	want := upgradeTestRequest(t)
+	want.VersionConstraint = ""
+	assert.Equal(t, &want, installed.Request)
+}
+
+func TestUpgradeLegacySkip(t *testing.T) {
+	for _, sameVersion := range []bool{true, false} {
+		name := "user registry only"
+		if sameVersion {
+			name = "same version"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+			_, library := seedLegacyUpgrade(t, cfg)
+			base := legacyUpgradeBase("1.0.0")
+			reason := "same_version"
+			if !sameVersion {
+				reason = "no_candidate"
+				base.getBuiltinRegistries = nil
+				base.getRegistryIndex = func(dbc.Registry) (dbc.Index, error) {
+					t.Fatal("a user registry must not be fetched for legacy upgrades")
+					return nil, nil
+				}
+			}
+			base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) {
+				t.Fatal("a skipped upgrade must not download an archive")
+				return nil, nil
+			}
+			m := upgradeModel{baseModel: base, cfg: cfg, command: UpgradeCmd{All: true, Yes: true}}
+			finished := m.run(t.Context()).(upgradeFinished)
+			require.Zero(t, finished.status)
+			require.Len(t, finished.response.Drivers, 1)
+			row := finished.response.Drivers[0]
+			assert.Equal(t, upgradeSkipped, row.Status)
+			assert.Equal(t, reason, row.Reason)
+			if sameVersion {
+				assert.Contains(t, row.Message, "dbc install --registry "+testRegistry.BaseURL.String()+" "+upgradeTestDriver)
+			}
+			assert.FileExists(t, library)
+		})
+	}
+}
+
+func TestUpgradeLegacySameVersionInstallLevel(t *testing.T) {
+	cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+	seedLegacyUpgrade(t, cfg)
+	installed, err := config.PreviewInstallationRequest(t.Context(), cfg, upgradeTestDriver)
+	require.NoError(t, err)
+	require.ErrorIs(t, installed.Err, config.ErrLegacyInstallation)
+
+	for _, tc := range []struct {
+		level config.ConfigLevel
+		flags string
+	}{
+		{config.ConfigSystem, " --level system"},
+		{config.ConfigUser, " --level user"},
+		{config.ConfigEnv, ""},
+	} {
+		t.Run(tc.level.String(), func(t *testing.T) {
+			item := upgradeItem{row: jsonschema.UpgradeRow{Driver: upgradeTestDriver}}
+			row := newUpgradePlanner(legacyUpgradeBase("1.0.0")).planLegacy(item, installed, tc.level, true).row
+			require.Equal(t, "same_version", row.Reason)
+			assert.Equal(t, "The selected version is already installed. To record an installation request, run "+
+				"dbc install"+tc.flags+" --registry "+testRegistry.BaseURL.String()+" "+upgradeTestDriver, row.Message)
+		})
+	}
+}
+
+type upgradeConfirmationReader func([]byte) (int, error)
+
+func (f upgradeConfirmationReader) Read(p []byte) (int, error) { return f(p) }
+
+func TestUpgradeRejectsChangedLegacyInstallation(t *testing.T) {
+	for _, change := range []string{"receipt appears", "registration disappears", "library replaced"} {
+		t.Run(change, func(t *testing.T) {
+			cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+			registration, library := seedLegacyUpgrade(t, cfg)
+			var output bytes.Buffer
+			m := upgradeModel{
+				baseModel: legacyUpgradeBase("1.1.0"), cfg: cfg, command: UpgradeCmd{All: true},
+				terminal: true, planOutput: &output,
+			}
+			m.input = upgradeConfirmationReader(func(p []byte) (int, error) {
+				switch change {
+				case "receipt appears":
+					require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(library), "dbc-install-receipt.json"), []byte("{}"), 0o600))
+				case "registration disappears":
+					require.NoError(t, os.Remove(registration))
+				case "library replaced":
+					require.NoError(t, os.Rename(library, library+".previous"))
+					require.NoError(t, os.WriteFile(library, []byte("legacy library"), 0o600))
+				}
+				return copy(p, "y\n"), nil
+			})
+
+			finished := m.run(t.Context()).(upgradeFinished)
+			require.Equal(t, 1, finished.status)
+			assert.Contains(t, output.String(), legacyUpgradeWarning)
+			require.Len(t, finished.response.Drivers, 1)
+			result := finished.response.Drivers[0].Result
+			require.NotNil(t, result)
+			assert.Equal(t, "generation_changed", result.Reason)
+			assert.FileExists(t, library)
+			if change == "registration disappears" {
+				assert.NoFileExists(t, registration)
+			}
+			entries, err := os.ReadDir(cfg.Location)
+			require.NoError(t, err)
+			for _, entry := range entries {
+				assert.False(t, strings.HasPrefix(entry.Name(), ".dbc-package-"), entry.Name())
+			}
+		})
+	}
+}
+
+func TestUpgradeDoesNotMigrateBrokenCurrentReceipt(t *testing.T) {
+	for _, removeReceipt := range []bool{false, true} {
+		cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+		seedUpgrade(t, cfg, upgradeTestDriver, nil)
+		driver, err := config.GetDriver(cfg, upgradeTestDriver)
+		require.NoError(t, err)
+		receipt := filepath.Join(filepath.Dir(driver.Driver.Shared.Get(config.PlatformTuple())), "dbc-install-receipt.json")
+		if removeReceipt {
+			require.NoError(t, os.Remove(receipt))
+		} else {
+			require.NoError(t, os.WriteFile(receipt, []byte("{"), 0o600))
+		}
+		base := legacyUpgradeBase("1.1.0")
+		base.getBuiltinRegistries = func() ([]dbc.Registry, error) {
+			t.Fatal("a broken current generation must not enter legacy planning")
+			return nil, nil
+		}
+		m := upgradeModel{baseModel: base, cfg: cfg, command: UpgradeCmd{All: true, DryRun: true}}
+		finished := m.run(t.Context()).(upgradeFinished)
+		require.Equal(t, 1, finished.status)
+		require.Len(t, finished.response.Drivers, 1)
+		assert.Equal(t, "unusable_receipt", finished.response.Drivers[0].Reason)
+	}
+}
+
+func TestUpgradeLegacyPrivateIndexUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version string
+		status  string
+		reason  string
+	}{
+		{name: "newer candidate", version: "1.1.0", status: upgradePlanned, reason: "newer_version"},
+		{name: "same version", version: "1.0.0", status: upgradeBlocked, reason: "index_unavailable"},
+		{name: "no candidate", status: upgradeBlocked, reason: "index_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+			seedLegacyUpgrade(t, cfg)
+			private := dbc.Registry{BaseURL: must(url.Parse("https://private.example"))}
+			base := legacyUpgradeBase()
+			base.getBuiltinRegistries = func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry, private}, nil }
+			base.getRegistryIndex = testSingleIndexFetcher(func(r dbc.Registry) ([]dbc.Driver, error) {
+				if r.BaseURL == private.BaseURL {
+					return nil, &dbc.RegistryIndexError{Registry: &r, Err: errors.New("private index offline")}
+				}
+				if tc.version == "" {
+					return nil, nil
+				}
+				return upgradeIndex(r, tc.version)
+			})
+			row := newUpgradePlanner(base).plan(t.Context(), cfg, upgradeTestDriver, true).row
+			assert.Equal(t, tc.status, row.Status)
+			assert.Equal(t, tc.reason, row.Reason)
+			require.NotNil(t, row.Warning)
+			assert.Contains(t, row.Warning.Message, legacyUpgradeWarning)
+			if tc.status == upgradePlanned {
+				assert.Equal(t, "partial_index", row.Warning.Code)
+				assert.Contains(t, row.Warning.Message, legacyUpgradeWarning+" Selected from")
+			}
+		})
+	}
+}
+
+func TestUpgradeLegacyAmbiguousTransaction(t *testing.T) {
+	cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
+	seedLegacyUpgrade(t, cfg)
+	generation := filepath.Join(cfg.Location, fmt.Sprintf(".dbc-package-g-%d-%s-leftover", len(upgradeTestDriver), upgradeTestDriver))
+	require.NoError(t, os.Mkdir(generation, 0o755))
+	base := legacyUpgradeBase("1.1.0")
+	item := newUpgradePlanner(base).plan(t.Context(), cfg, upgradeTestDriver, true)
+	assert.Equal(t, upgradeBlocked, item.row.Status)
+	assert.Equal(t, "unusable_receipt", item.row.Reason)
+	assert.Contains(t, item.row.Message, fmt.Sprintf("package transaction evidence at %q", generation))
 }

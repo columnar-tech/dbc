@@ -96,10 +96,11 @@ func registryWarning(selected dbc.Selection, configured func() ([]dbc.Registry, 
 
 func defaultBaseModel() baseModel {
 	return baseModel{
-		getDriverRegistry: getDriverRegistry,
-		downloadPkg:       downloadPkg,
-		getRegistries:     listRegistries,
-		getRegistryIndex:  getSingleRegistryIndex,
+		getDriverRegistry:    getDriverRegistry,
+		downloadPkg:          downloadPkg,
+		getRegistries:        listRegistries,
+		getBuiltinRegistries: configuredBuiltinRegistries,
+		getRegistryIndex:     getSingleRegistryIndex,
 
 		downloadHTTP:         downloadHTTPPkg,
 		fetchHTTP:            fetchHTTPFile,

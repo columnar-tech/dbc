@@ -64,7 +64,7 @@ type InstallPackageOptions struct {
 	// is published.
 	InstallationRequest *InstallationRequest
 	// ExpectedGeneration, when set, requires the current primary
-	// registration, package generation and receipt to match the snapshot
+	// registration and package generation or legacy layout to match the snapshot
 	// returned by ReadInstallationRequest. InstallPackage checks under both
 	// installation locks before publication and returns an error matching
 	// ErrInstalledGenerationChanged if it cannot confirm the match. A nil

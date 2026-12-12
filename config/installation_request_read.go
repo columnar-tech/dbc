@@ -19,7 +19,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 
 	"github.com/Masterminds/semver/v3"
@@ -55,13 +54,14 @@ const (
 )
 
 // InstalledGeneration is an opaque snapshot of a primary registration and
-// its receipt-backed package generation. Pass a snapshot obtained from
-// ReadInstallationRequest to InstallPackageOptions.ExpectedGeneration for
-// the same driver and install target.
+// its receipt-backed package generation or verified legacy layout. Pass a
+// snapshot obtained from ReadInstallationRequest to
+// InstallPackageOptions.ExpectedGeneration for the same driver and target.
 type InstalledGeneration struct {
 	registration  DriverInfo
 	directory     os.FileInfo
 	receiptDigest [sha256.Size]byte
+	legacy        *legacyInstallSnapshot
 }
 
 // ErrInstalledGenerationChanged indicates that InstallPackage could not
@@ -75,7 +75,7 @@ type InstalledInstallationRequest struct {
 	Status InstallationRequestStatus
 	// RuntimeID is the runtime ID as the receipt spells it, and Version the
 	// installed driver version. Both are set from InstallationRequestMissing
-	// on.
+	// on and for legacy packages with a known version.
 	RuntimeID string
 	Version   *semver.Version
 	// SignatureVerified is whether the signature of the installed package
@@ -85,7 +85,8 @@ type InstalledInstallationRequest struct {
 	// Request is set for InstallationRequestRecorded.
 	Request *InstallationRequest
 	// Generation is set by ReadInstallationRequest from
-	// InstallationRequestMissing on, but not by PreviewInstallationRequest.
+	// InstallationRequestMissing on and for verified legacy packages, but
+	// not by PreviewInstallationRequest.
 	// It identifies the generation and receipt read under the installation
 	// locks, even when the receipt's request is missing or invalid.
 	Generation *InstalledGeneration
@@ -107,8 +108,9 @@ var ErrInvalidRegistration = errors.New("invalid registration")
 var ErrLegacyInstallation = errors.New("installed in the legacy layout without a receipt")
 
 // ReadInstallationRequest reads the installation request of runtimeID from
-// the install receipt of the generation that its primary registration at
-// cfg's level points to. It takes the driver and registration namespace
+// the install receipt of its primary registration at cfg's level. It also
+// identifies verified legacy installations without receipts. It takes the
+// driver and registration namespace
 // locks. It returns errors for invalid input, cancellation, and failures to
 // lock or inspect the installation. A malformed primary registration returns
 // an error matching ErrInvalidRegistration. Receipt and request problems are
@@ -174,10 +176,23 @@ func inspectInstallationRequest(ctx context.Context, cfg Config, runtimeID, loca
 	}
 	current, err := openCurrentPackageGeneration(cfg, location, runtimeID, registered)
 	if err != nil {
-		if hasReceiptlessLegacyLayout(location, registered) {
-			err = ErrLegacyInstallation
+		result := InstalledInstallationRequest{Status: InstallationRequestUnusableReceipt, Err: err}
+		legacy, legacyErr := inspectLegacyInstallation(cfg, location, registered)
+		switch {
+		case legacyErr == nil:
+			result.Err = ErrLegacyInstallation
+			result.RuntimeID = registered.ID
+			if registered.Version != nil {
+				version := *registered.Version
+				result.Version = &version
+			}
+			if !preview {
+				result.Generation = &InstalledGeneration{registration: registered, legacy: &legacy}
+			}
+		case !errors.Is(legacyErr, errNotLegacyPackage):
+			result.Err = fmt.Errorf("%w: %w", err, legacyErr)
 		}
-		return InstalledInstallationRequest{Status: InstallationRequestUnusableReceipt, Err: err}, nil
+		return result, ctx.Err()
 	}
 	defer current.close()
 	// The receipt validated its driver version.
@@ -252,7 +267,7 @@ func (g *currentPackageGeneration) snapshot(registered DriverInfo) (*InstalledGe
 
 // checkExpectedGeneration is called under both installation locks.
 func checkExpectedGeneration(cfg Config, location, registrationLocation, runtimeID string, expected *InstalledGeneration) error {
-	if expected.directory == nil || !supportsPinnedCleanup() {
+	if (expected.directory == nil && expected.legacy == nil) || !supportsPinnedCleanup() {
 		return ErrInstalledGenerationChanged
 	}
 	registered, found, err := lookupPrimaryRuntimeRegistration(cfg, registrationLocation, runtimeID)
@@ -261,6 +276,16 @@ func checkExpectedGeneration(cfg Config, location, registrationLocation, runtime
 	}
 	if !found || !sameDriverRegistration(registered, expected.registration) {
 		return ErrInstalledGenerationChanged
+	}
+	if expected.legacy != nil {
+		current, err := inspectLegacyInstallation(cfg, location, registered)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrInstalledGenerationChanged, err)
+		}
+		if !expected.legacy.matches(current) {
+			return ErrInstalledGenerationChanged
+		}
+		return nil
 	}
 	current, err := openCurrentPackageGeneration(cfg, location, runtimeID, registered)
 	if err != nil {
@@ -277,32 +302,45 @@ func checkExpectedGeneration(cfg Config, location, registrationLocation, runtime
 	return nil
 }
 
-// hasReceiptlessLegacyLayout recognizes an unambiguous legacy layout for
-// reporting only. Transaction paths and directories with any receipt are
-// left to the normal receipt diagnostics.
-func hasReceiptlessLegacyLayout(location string, registered DriverInfo) bool {
-	shared := registered.Driver.Shared.Get(PlatformTuple())
-	if location == "" || shared == "" || hasParentTraversal(shared) {
-		return false
-	}
-	path := resolvePackagePath(location, shared)
-	dir := hostpath.Dir(path)
-	if !sameResolvedFilesystemPath(hostpath.Dir(dir), location) || hasReservedTransactionAncestor(dir) {
-		return false
-	}
-	root, err := os.OpenRoot(location)
+type legacyInstallSnapshot struct {
+	location  string
+	level     ConfigLevel
+	directory os.FileInfo
+	library   os.FileInfo
+}
+
+func (expected legacyInstallSnapshot) matches(current legacyInstallSnapshot) bool {
+	return expected.level == current.level && sameResolvedFilesystemPath(expected.location, current.location) &&
+		os.SameFile(expected.directory, current.directory) && os.SameFile(expected.library, current.library) &&
+		expected.library.Size() == current.library.Size() && expected.library.ModTime().Equal(current.library.ModTime())
+}
+
+func inspectLegacyInstallation(cfg Config, location string, registered DriverInfo) (legacyInstallSnapshot, error) {
+	parent, err := os.OpenRoot(location)
 	if err != nil {
-		return false
+		return legacyInstallSnapshot{}, fmt.Errorf("open legacy install root: %w", err)
 	}
-	defer root.Close()
-	generation, ok := openVerifiedGeneration(root, hostpath.Base(dir), location, packageCleanupOperations{})
-	if !ok {
-		return false
+	defer parent.Close()
+	legacy, err := inspectLegacyPackage(parent, location, registered, packageCleanupOperations{})
+	if err != nil {
+		return legacyInstallSnapshot{}, err
 	}
-	defer generation.Close()
-	if _, err := generation.Lstat(packageInstallReceiptFilename); !errors.Is(err, fs.ErrNotExist) {
-		return false
+	defer legacy.directory.Close()
+
+	entries, err := readRootDirectoryEntries(parent)
+	if err != nil {
+		return legacyInstallSnapshot{}, fmt.Errorf("check legacy installation for transaction evidence: %w", err)
 	}
-	info, err := generation.Lstat(hostpath.Base(path))
-	return err == nil && info.Mode().IsRegular()
+	if name := findTransactionEvidence(entries, registered.ID); name != "" {
+		return legacyInstallSnapshot{}, fmt.Errorf(
+			"cannot confirm legacy installation with package transaction evidence at %q. "+
+				"Wait for any dbc operation modifying this driver to finish, then retry. "+
+				"If the problem persists, reinstall the driver explicitly from its intended registry at the same install level",
+			hostpath.Join(location, name))
+	}
+	directory, err := legacy.directory.Stat(".")
+	if err != nil {
+		return legacyInstallSnapshot{}, fmt.Errorf("inspect legacy directory identity: %w", err)
+	}
+	return legacyInstallSnapshot{location: location, level: cfg.Level, directory: directory, library: legacy.libraryInfo}, nil
 }

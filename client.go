@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,7 +61,7 @@ type Option func(*clientConfig)
 // Client is a dbc client for searching registries and managing ADBC drivers.
 type Client struct {
 	httpClient         *http.Client
-	registries         []Registry
+	registries         []ConfiguredRegistry
 	userAgent          string
 	mid                string
 	uid                uuid.UUID
@@ -174,12 +175,13 @@ func NewClient(opts ...Option) (*Client, error) {
 		}
 	}
 
+	var registries []ConfiguredRegistry
 	if cfg.baseURL != "" {
 		baseURL, err := registryurl.Parse(cfg.baseURL)
 		if err != nil {
 			return nil, errors.New("invalid registry base URL: expected an absolute HTTP or HTTPS URL with a host")
 		}
-		cfg.registries = []Registry{{BaseURL: baseURL}}
+		registries = []ConfiguredRegistry{{Registry: Registry{BaseURL: baseURL}, Origin: RegistryOriginExplicit}}
 	} else if cfg.explicitRegistries {
 		// WithRegistries was passed — use the caller's list verbatim and
 		// do not merge with global/project configuration.
@@ -187,8 +189,9 @@ func NewClient(opts ...Option) (*Client, error) {
 			if err := r.Signing.validate(); err != nil {
 				return nil, fmt.Errorf("registry %s: %w", r.BaseURL, err)
 			}
+			registries = append(registries, ConfiguredRegistry{Registry: r, Origin: RegistryOriginExplicit})
 		}
-	} else if cfg.globalConfig != nil || cfg.project != nil {
+	} else {
 		// A project can exclude the built-in registries but cannot bring
 		// back ones that the global config excludes.
 		var projectRegs []Registry
@@ -214,7 +217,7 @@ func NewClient(opts ...Option) (*Client, error) {
 		}
 		// The merge may leave no registries: a project can take every driver
 		// from another source, such as an HTTP source.
-		cfg.registries = mergeRegistries(projectRegs, globalRegs, excludeBuiltin || globalExclude, cfg.registries)
+		registries = mergeRegistries(projectRegs, globalRegs, excludeBuiltin || globalExclude, cfg.registries)
 	}
 
 	credResolver := cfg.credentialResolver
@@ -224,7 +227,7 @@ func NewClient(opts ...Option) (*Client, error) {
 
 	return &Client{
 		httpClient:         httpClient,
-		registries:         cfg.registries,
+		registries:         registries,
 		userAgent:          cfg.userAgent,
 		credentialResolver: credResolver,
 		router:             router,
@@ -263,7 +266,31 @@ func (c *Client) setup() {
 func (c *Client) HTTPClient() *http.Client { return c.httpClient }
 
 // Registries returns the list of driver registries configured for this client.
-func (c *Client) Registries() []Registry { return c.registries }
+func (c *Client) Registries() []Registry {
+	if c.registries == nil {
+		return nil
+	}
+	registries := make([]Registry, len(c.registries))
+	for i, entry := range c.registries {
+		registries[i] = entry.Registry
+	}
+	return registries
+}
+
+// ConfiguredRegistries returns the effective registries and their origins in
+// resolution order without fetching indexes. The returned slice, URL values,
+// and Drivers slices are copies. Nested data within caller-supplied Driver
+// values, such as their Registry pointers, remains shared.
+func (c *Client) ConfiguredRegistries() []ConfiguredRegistry {
+	registries := slices.Clone(c.registries)
+	for i := range registries {
+		r := &registries[i].Registry
+		drivers := r.Drivers
+		*r = copyRegistryMetadata(r)
+		r.Drivers = slices.Clone(drivers)
+	}
+	return registries
+}
 
 // ProjectSigningPolicy returns the policy of the [signing_keys] definition
 // name of the project configuration (see WithProjectConfig), for a source
