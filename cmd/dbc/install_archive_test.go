@@ -554,6 +554,26 @@ func TestSigningFlagsFromCommandLine(t *testing.T) {
 	}
 }
 
+func TestResolveDirectSignerWithBuiltInKeyAndInvalidUserConfig(t *testing.T) {
+	saved, savedErr := globalRegistryConfig, startupRegistryConfigErr
+	t.Cleanup(func() { globalRegistryConfig, startupRegistryConfigErr = saved, savedErr })
+	globalRegistryConfig = nil
+	startupRegistryConfigErr = errors.New("invalid user config")
+
+	model := progressiveInstallModel{signing: &dbc.SigningOperation{}, input: installInput{source: sourceLocal}}
+	model.check = signatureCheck{kind: checkWithColumnarKey}
+	implicit, err := model.resolveDirectSigner()
+	require.NoError(t, err)
+	model.check = signatureCheck{kind: checkWithNamedKey, keyName: "columnar"}
+	explicit, err := model.resolveDirectSigner()
+	require.NoError(t, err)
+	assert.Same(t, implicit.signer.key, explicit.signer.key)
+	assert.Equal(t, implicit.request, explicit.request)
+	model.check.keyName = "custom"
+	_, err = model.resolveDirectSigner()
+	assert.ErrorIs(t, err, startupRegistryConfigErr)
+}
+
 func (suite *SubcommandTestSuite) TestInstallWithoutResolvedKeyFails() {
 	// Every check but unsigned and skipped resolves a key before the fetch.
 	// Should one not have, the install fails rather than use another key.

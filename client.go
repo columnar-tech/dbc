@@ -123,8 +123,8 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 func NewClient(opts ...Option) (*Client, error) {
 	cfg := &clientConfig{
 		registries: []Registry{
-			{BaseURL: mustParseURL("https://dbc-cdn.columnar.tech")},
-			{BaseURL: mustParseURL("https://" + auth.DefaultOauthURI())},
+			{BaseURL: mustParseURL("https://dbc-cdn.columnar.tech"), Signing: defaultSigningKey.policy()},
+			{BaseURL: mustParseURL("https://" + auth.DefaultOauthURI()), Signing: defaultSigningKey.policy()},
 		},
 		userAgent: fmt.Sprintf("dbc-cli/%s (%s; %s)", Version, runtime.GOOS, runtime.GOARCH),
 	}
@@ -292,13 +292,10 @@ func (c *Client) ConfiguredRegistries() []ConfiguredRegistry {
 	return registries
 }
 
-// ProjectSigningPolicy returns the policy of the [signing_keys] definition
-// name of the project configuration (see WithProjectConfig), for a source
-// of the project that names it, such as an HTTP source in dbc.toml. A name
-// is looked up only in the project, never in the global config, and also
-// when WithBaseURL or WithRegistries replaces the registries; a name that
-// the project does not define is an error, as is any name when no project
-// configuration was given. It does not read a key file.
+// ProjectSigningPolicy looks up a named key in the project configuration
+// (see WithProjectConfig) or among built-in keys. It requires a project
+// configuration and works even when WithBaseURL or WithRegistries replaces
+// the project's registries. It does not read key files.
 // The project's registries that name the same definition share the policy,
 // so within one SigningOperation the first key read from that definition
 // serves both.
@@ -306,9 +303,9 @@ func (c *Client) ProjectSigningPolicy(name string) (SigningPolicy, error) {
 	if !c.hasProject {
 		return SigningPolicy{}, fmt.Errorf("signing_key %q cannot be looked up without a project configuration", name)
 	}
-	policy, ok := c.projectSigning[name]
+	policy, ok := lookupSigningPolicy(name, c.projectSigning)
 	if !ok {
-		return SigningPolicy{}, fmt.Errorf("signing_key %q is not defined in [signing_keys] of the project", name)
+		return SigningPolicy{}, fmt.Errorf("signing_key %q is not defined in [signing_keys] of the project or among built-in keys", name)
 	}
 	return policy, nil
 }

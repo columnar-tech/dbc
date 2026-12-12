@@ -35,18 +35,14 @@ type RegistryEntry struct {
 	Name string `toml:"name,omitempty"`
 	// SigningKey selects the key that the registry's driver packages are
 	// verified with. When it is omitted (nil), the built-in Columnar key is
-	// used. A string names a [signing_keys] definition in the same file; the
-	// name is never looked up in another file. false declares that the
+	// used. A string names a [signing_keys] definition in the same file or a
+	// built-in key. false declares that the
 	// registry's packages are not signed. Any other value is an error.
 	SigningKey any `toml:"signing_key,omitempty"`
 }
 
 // SigningKeyTypeOpenPGP is the only supported SigningKeyDefinition.Type.
 const SigningKeyTypeOpenPGP = "openpgp"
-
-// reservedSigningKeyName is the name of the built-in Columnar key. It cannot
-// be defined or referenced; omitting signing_key selects that key.
-const reservedSigningKeyName = "columnar"
 
 // SigningKeyDefinition is a [signing_keys.<name>] table. Exactly one of
 // PublicKey (an ASCII-armored OpenPGP public key) and PublicKeyFile (the path
@@ -74,17 +70,12 @@ type GlobalConfig struct {
 	Path string `toml:"-"`
 }
 
-// SigningPolicy returns the policy of the [signing_keys] definition name of
-// the global config, for a source that the user names on the command line,
-// such as the archive of dbc install --signing-key. A key file is read only
-// when the key is resolved. "columnar" is reserved for the built-in key,
-// which is the default anyway. A nil config defines no keys.
+// SigningPolicy looks up a named key in the user config or among built-in
+// keys, for example for dbc install --signing-key. A nil config looks up
+// only built-in keys. Key files are read when the key is resolved.
 func (c *GlobalConfig) SigningPolicy(name string) (SigningPolicy, error) {
-	switch {
-	case name == "":
+	if name == "" {
 		return SigningPolicy{}, errors.New("signing key name must not be empty")
-	case name == reservedSigningKeyName:
-		return SigningPolicy{}, fmt.Errorf("signing key %q is the built-in Columnar key, which is used by default", name)
 	}
 	var def SigningKeyDefinition
 	var ok bool
@@ -92,7 +83,10 @@ func (c *GlobalConfig) SigningPolicy(name string) (SigningPolicy, error) {
 		def, ok = c.SigningKeys[name]
 	}
 	if !ok {
-		return SigningPolicy{}, fmt.Errorf("signing key %q is not defined in [signing_keys] of the user config", name)
+		if policy, found := lookupSigningPolicy(name, nil); found {
+			return policy, nil
+		}
+		return SigningPolicy{}, fmt.Errorf("signing key %q is not defined in [signing_keys] of the user config or among built-in keys", name)
 	}
 	policy, err := signingPolicyFromDefinition(name, def, c.Path, false)
 	if err != nil {
@@ -274,8 +268,8 @@ func signingPolicyFromDefinition(name string, def SigningKeyDefinition, path str
 	switch {
 	case name == "":
 		return SigningPolicy{}, errors.New("name must not be empty")
-	case name == reservedSigningKeyName:
-		return SigningPolicy{}, fmt.Errorf("the name %q is reserved for the built-in Columnar key, which is used when signing_key is omitted", name)
+	case findBuiltInSigningKey(name) != nil:
+		return SigningPolicy{}, fmt.Errorf("the name %q is reserved for a built-in signing key", name)
 	case def.Type == "":
 		return SigningPolicy{}, fmt.Errorf("type is required; the supported type is %q", SigningKeyTypeOpenPGP)
 	case def.Type != SigningKeyTypeOpenPGP:
@@ -298,31 +292,39 @@ func signingPolicyFromDefinition(name string, def SigningKeyDefinition, path str
 	return SigningPolicy{kind: signingWithKey, key: key, name: name}, nil
 }
 
+// lookupSigningPolicy searches a file's validated definitions and the built-ins.
+func lookupSigningPolicy(name string, policies map[string]SigningPolicy) (SigningPolicy, bool) {
+	if policy, ok := policies[name]; ok {
+		return policy, true
+	}
+	if def := findBuiltInSigningKey(name); def != nil {
+		return def.policy(), true
+	}
+	return SigningPolicy{}, false
+}
+
 // entrySigningPolicy returns the policy that a registry entry's signing_key
-// selects, looking a name up in the policies of the same file.
+// selects, looking a name up in the same file or among built-in keys.
 func entrySigningPolicy(value any, policies map[string]SigningPolicy) (SigningPolicy, error) {
 	switch v := value.(type) {
 	case nil:
-		return SigningPolicy{}, nil
+		return defaultSigningKey.policy(), nil
 	case bool:
 		if v {
-			return SigningPolicy{}, errors.New("signing_key = true is not valid; name a [signing_keys] definition, omit signing_key for the Columnar key, or set it to false for an unsigned registry")
+			return SigningPolicy{}, errors.New("signing_key = true is not valid; name a [signing_keys] definition or a built-in key, omit signing_key for the Columnar key, or set it to false for an unsigned registry")
 		}
 		return Unsigned(), nil
 	case string:
-		switch {
-		case v == "":
+		if v == "" {
 			return SigningPolicy{}, errors.New("signing_key must not be empty")
-		case v == reservedSigningKeyName:
-			return SigningPolicy{}, errors.New(`signing_key = "columnar" is not valid; omit signing_key to use the built-in Columnar key`)
 		}
-		policy, ok := policies[v]
+		policy, ok := lookupSigningPolicy(v, policies)
 		if !ok {
-			return SigningPolicy{}, fmt.Errorf("signing_key %q is not defined in [signing_keys] of the same file", v)
+			return SigningPolicy{}, fmt.Errorf("signing_key %q is not defined in [signing_keys] of the same file or among built-in keys", v)
 		}
 		return policy, nil
 	default:
-		return SigningPolicy{}, fmt.Errorf("signing_key must be the name of a [signing_keys] definition or false, not %T", value)
+		return SigningPolicy{}, fmt.Errorf("signing_key must be a [signing_keys] name, a built-in key name, or false, not %T", value)
 	}
 }
 

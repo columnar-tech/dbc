@@ -260,8 +260,8 @@ const (
 	// checkWithColumnarKey uses the built-in Columnar key, the default for an
 	// archive file or URL.
 	checkWithColumnarKey
-	// checkWithNamedKey uses a [signing_keys] definition of the user config,
-	// given with --signing-key.
+	// checkWithNamedKey uses a built-in key or a user config definition
+	// selected with --signing-key.
 	checkWithNamedKey
 	// checkUnsigned treats an archive file or URL as unsigned, with
 	// --no-signing-key.

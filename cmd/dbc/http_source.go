@@ -82,25 +82,22 @@ func (s driverSource) http() (httpSource, error) {
 	case nil:
 	case bool:
 		if v {
-			return httpSource{}, errors.New("signing_key = true is not valid; name a [signing_keys] definition, omit signing_key for the Columnar key, or set it to false for unsigned packages")
+			return httpSource{}, errors.New("signing_key = true is not valid; name a [signing_keys] definition or a built-in key, omit signing_key for the Columnar key, or set it to false for unsigned packages")
 		}
 		src.signingKey = false
 	case string:
-		switch v {
-		case "":
+		if v == "" {
 			return httpSource{}, errors.New("signing_key must not be empty")
-		case "columnar":
-			return httpSource{}, errors.New(`signing_key = "columnar" is not valid; omit signing_key to use the built-in Columnar key`)
 		}
 		src.signingKey = v
 	default:
-		return httpSource{}, fmt.Errorf("signing_key must be the name of a [signing_keys] definition or false, not %T", s.SigningKey)
+		return httpSource{}, fmt.Errorf("signing_key must be a [signing_keys] name, a built-in key name, or false, not %T", s.SigningKey)
 	}
 	return src, nil
 }
 
 // policy returns the signing policy that the source selects. A key name is
-// looked up in the project's [signing_keys] only.
+// looked up in the project's [signing_keys] or among built-in keys.
 func (s httpSource) policy(lookup func(string) (dbc.SigningPolicy, error)) (dbc.SigningPolicy, error) {
 	switch v := s.signingKey.(type) {
 	case nil:

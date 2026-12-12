@@ -99,7 +99,7 @@ func (o *SigningOperation) signerIdentity(r *Registry) (signerIdentity, error) {
 	digest := hex.EncodeToString(key.digest[:])
 	id := signerIdentity{key: "openpgp " + digest}
 	if columnar, err := ColumnarSigningKey(); err == nil && columnar.digest == key.digest {
-		id.label = "the Columnar signing key"
+		id.label = defaultSigningKey.label
 	} else {
 		// r is not nil: a nil registry uses the Columnar key.
 		id.label = fmt.Sprintf("%s (OpenPGP key %s, certificate sha256:%s)", r.Signing, key.Fingerprint(), digest[:16])

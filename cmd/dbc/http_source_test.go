@@ -107,12 +107,22 @@ func TestHTTPSourceValidation(t *testing.T) {
 		"has no name":                 {Type: sourceTypeHTTP, URL: &https, Name: &name},
 		"checksum_url must use https": {Type: sourceTypeHTTP, URL: &https, ChecksumURL: &http},
 		"signing_key = true":          {Type: sourceTypeHTTP, URL: &https, SigningKey: true},
-		`"columnar" is not valid`:     {Type: sourceTypeHTTP, URL: &https, SigningKey: "columnar"},
 		"not int64":                   {Type: sourceTypeHTTP, URL: &https, SigningKey: int64(1)},
 	} {
 		_, err := src.http()
 		assert.ErrorContains(t, err, want)
 	}
+}
+
+func TestHTTPSourceWithBuiltInSigningKey(t *testing.T) {
+	raw := "https://example.com/drv.tar.gz"
+	src, err := (driverSource{Type: sourceTypeHTTP, URL: &raw, SigningKey: "columnar"}).http()
+	require.NoError(t, err)
+	client, err := dbc.NewClient(dbc.WithProjectConfig(&dbc.ProjectConfig{}))
+	require.NoError(t, err)
+	policy, err := src.policy(client.ProjectSigningPolicy)
+	require.NoError(t, err)
+	assert.True(t, policy.Equal(dbc.SigningPolicy{}))
 }
 
 func TestExactHTTPVersion(t *testing.T) {
