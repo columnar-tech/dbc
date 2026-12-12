@@ -44,6 +44,34 @@ type RegistryEntry struct {
 // SigningKeyTypeOpenPGP is the only supported SigningKeyDefinition.Type.
 const SigningKeyTypeOpenPGP = "openpgp"
 
+type builtInSigningKeyDefinition struct {
+	name string
+	load func() (*SigningKey, error)
+}
+
+var builtInSigningKeys = [...]builtInSigningKeyDefinition{
+	{name: "columnar", load: ColumnarSigningKey},
+}
+
+var defaultSigningKey = &builtInSigningKeys[0]
+
+func findBuiltInSigningKey(name string) *builtInSigningKeyDefinition {
+	for i := range builtInSigningKeys {
+		if builtInSigningKeys[i].name == name {
+			return &builtInSigningKeys[i]
+		}
+	}
+	return nil
+}
+
+func (d *builtInSigningKeyDefinition) policy() (SigningPolicy, error) {
+	key, err := d.load()
+	if err != nil {
+		return SigningPolicy{}, fmt.Errorf("load built-in signing key %q: %w", d.name, err)
+	}
+	return SigningPolicy{kind: signingWithKey, key: key, name: d.name}, nil
+}
+
 // SigningKeyDefinition is a [signing_keys.<name>] table. Exactly one of
 // PublicKey (an ASCII-armored OpenPGP public key) and PublicKeyFile (the path
 // of a file holding one, armored or binary) must be set. A relative
@@ -83,8 +111,8 @@ func (c *GlobalConfig) SigningPolicy(name string) (SigningPolicy, error) {
 		def, ok = c.SigningKeys[name]
 	}
 	if !ok {
-		if policy, found := lookupSigningPolicy(name, nil); found {
-			return policy, nil
+		if builtIn := findBuiltInSigningKey(name); builtIn != nil {
+			return builtIn.policy()
 		}
 		return SigningPolicy{}, fmt.Errorf("signing key %q is not defined in [signing_keys] of the user config or among built-in keys", name)
 	}
@@ -293,14 +321,15 @@ func signingPolicyFromDefinition(name string, def SigningKeyDefinition, path str
 }
 
 // lookupSigningPolicy searches a file's validated definitions and the built-ins.
-func lookupSigningPolicy(name string, policies map[string]SigningPolicy) (SigningPolicy, bool) {
+func lookupSigningPolicy(name string, policies map[string]SigningPolicy) (SigningPolicy, bool, error) {
 	if policy, ok := policies[name]; ok {
-		return policy, true
+		return policy, true, nil
 	}
 	if def := findBuiltInSigningKey(name); def != nil {
-		return def.policy(), true
+		policy, err := def.policy()
+		return policy, true, err
 	}
-	return SigningPolicy{}, false
+	return SigningPolicy{}, false, nil
 }
 
 // entrySigningPolicy returns the policy that a registry entry's signing_key
@@ -308,7 +337,7 @@ func lookupSigningPolicy(name string, policies map[string]SigningPolicy) (Signin
 func entrySigningPolicy(value any, policies map[string]SigningPolicy) (SigningPolicy, error) {
 	switch v := value.(type) {
 	case nil:
-		return defaultSigningKey.policy(), nil
+		return SigningPolicy{}, nil
 	case bool:
 		if v {
 			return SigningPolicy{}, errors.New("signing_key = true is not valid; name a [signing_keys] definition or a built-in key, omit signing_key for the Columnar key, or set it to false for an unsigned registry")
@@ -318,11 +347,11 @@ func entrySigningPolicy(value any, policies map[string]SigningPolicy) (SigningPo
 		if v == "" {
 			return SigningPolicy{}, errors.New("signing_key must not be empty")
 		}
-		policy, ok := lookupSigningPolicy(v, policies)
+		policy, ok, err := lookupSigningPolicy(v, policies)
 		if !ok {
 			return SigningPolicy{}, fmt.Errorf("signing_key %q is not defined in [signing_keys] of the same file or among built-in keys", v)
 		}
-		return policy, nil
+		return policy, err
 	default:
 		return SigningPolicy{}, fmt.Errorf("signing_key must be a [signing_keys] name, a built-in key name, or false, not %T", value)
 	}
@@ -425,6 +454,9 @@ func checkProjectRedeclarations(projectRegs []Registry, globalRegs []Registry, g
 // registryURLForMessage returns u without the user information and query,
 // which can hold credentials, for use in error messages.
 func registryURLForMessage(u *url.URL) string {
+	if u == nil {
+		return "<nil>"
+	}
 	cp := *u
 	cp.User = nil
 	cp.RawQuery = ""

@@ -702,28 +702,22 @@ func (m progressiveInstallModel) resolveDirectSigner() (progressiveInstallModel,
 	switch m.check.kind {
 	case checkUnsigned:
 		m.signer = packageSigner{unsigned: true}
-	case checkWithColumnarKey:
-		signer, err := policySigner(m.signing, dbc.SigningPolicy{})
-		if err != nil {
-			return m, err
-		}
-		m.signer = signer
-	case checkWithNamedKey:
+	case checkWithDirectKey:
+		var policy dbc.SigningPolicy
 		name := m.check.keyName
-		// A built-in key is available even when the user config failed to load.
-		policy, err := (*dbc.GlobalConfig)(nil).SigningPolicy(name)
-		if err != nil {
-			if startupRegistryConfigErr != nil {
-				return m, startupRegistryConfigErr
-			}
+		if name != "" {
+			var err error
 			policy, err = globalRegistryConfig.SigningPolicy(name)
 			if err != nil {
-				return m, fmt.Errorf("--signing-key: %w", err)
+				return m, fmt.Errorf("--signing-key: %w", errors.Join(err, startupRegistryConfigErr))
 			}
 		}
 		signer, err := policySigner(m.signing, policy)
 		if err != nil {
-			return m, fmt.Errorf("--signing-key: could not load signing key %q: %w", name, err)
+			if name != "" {
+				return m, fmt.Errorf("--signing-key: could not load signing key %q: %w", name, err)
+			}
+			return m, err
 		}
 		m.signer = signer
 	}

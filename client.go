@@ -35,10 +35,7 @@ import (
 
 type clientConfig struct {
 	httpClient *http.Client
-	// registries holds the current registry list as options are applied.
-	// WithRegistries overwrites this; WithGlobalConfig/WithProjectConfig
-	// consult it as the "defaults" slice in the merge, which means callers
-	// who pass WithRegistries retain full control over that baseline.
+	// registries holds the explicit registry list passed by WithRegistries.
 	registries         []Registry
 	userAgent          string
 	userAgentSuffix    string
@@ -122,10 +119,6 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 // NewClient creates a new driver registry client with the given options.
 func NewClient(opts ...Option) (*Client, error) {
 	cfg := &clientConfig{
-		registries: []Registry{
-			{BaseURL: mustParseURL("https://dbc-cdn.columnar.tech"), Signing: defaultSigningKey.policy()},
-			{BaseURL: mustParseURL("https://" + auth.DefaultOauthURI()), Signing: defaultSigningKey.policy()},
-		},
 		userAgent: fmt.Sprintf("dbc-cli/%s (%s; %s)", Version, runtime.GOOS, runtime.GOARCH),
 	}
 
@@ -183,12 +176,8 @@ func NewClient(opts ...Option) (*Client, error) {
 		}
 		registries = []ConfiguredRegistry{{Registry: Registry{BaseURL: baseURL}, Origin: RegistryOriginExplicit}}
 	} else if cfg.explicitRegistries {
-		// WithRegistries was passed — use the caller's list verbatim and
-		// do not merge with global/project configuration.
+		// Explicit registries take precedence over global and project entries.
 		for _, r := range cfg.registries {
-			if err := r.Signing.validate(); err != nil {
-				return nil, fmt.Errorf("registry %s: %w", r.BaseURL, err)
-			}
 			registries = append(registries, ConfiguredRegistry{Registry: r, Origin: RegistryOriginExplicit})
 		}
 	} else {
@@ -212,12 +201,35 @@ func NewClient(opts ...Option) (*Client, error) {
 			}
 			globalExclude = cfg.globalConfig.ExcludeBuiltinRegistries
 		}
-		if err := checkProjectRedeclarations(projectRegs, globalRegs, globalExclude, cfg.registries); err != nil {
+		var defaults []Registry
+		if !globalExclude {
+			signing, err := defaultSigningKey.policy()
+			if err != nil {
+				return nil, err
+			}
+			defaults = []Registry{
+				{BaseURL: mustParseURL("https://dbc-cdn.columnar.tech"), Signing: signing},
+				{BaseURL: mustParseURL("https://" + auth.DefaultOauthURI()), Signing: signing},
+			}
+		}
+		if err := checkProjectRedeclarations(projectRegs, globalRegs, globalExclude, defaults); err != nil {
 			return nil, err
 		}
 		// The merge may leave no registries: a project can take every driver
 		// from another source, such as an HTTP source.
-		registries = mergeRegistries(projectRegs, globalRegs, excludeBuiltin || globalExclude, cfg.registries)
+		registries = mergeRegistries(projectRegs, globalRegs, excludeBuiltin || globalExclude, defaults)
+	}
+
+	for i := range registries {
+		r := &registries[i].Registry
+		policy, err := r.Signing.effectivePolicy()
+		if err != nil {
+			return nil, fmt.Errorf("registry %s: %w", registryURLForMessage(r.BaseURL), err)
+		}
+		if err := policy.validate(); err != nil {
+			return nil, fmt.Errorf("registry %s: %w", registryURLForMessage(r.BaseURL), err)
+		}
+		r.Signing = policy
 	}
 
 	credResolver := cfg.credentialResolver
@@ -265,7 +277,8 @@ func (c *Client) setup() {
 
 func (c *Client) HTTPClient() *http.Client { return c.httpClient }
 
-// Registries returns the list of driver registries configured for this client.
+// Registries returns the effective driver registries, including their
+// effective signing policies.
 func (c *Client) Registries() []Registry {
 	if c.registries == nil {
 		return nil
@@ -278,7 +291,8 @@ func (c *Client) Registries() []Registry {
 }
 
 // ConfiguredRegistries returns the effective registries and their origins in
-// resolution order without fetching indexes. The returned slice, URL values,
+// resolution order without fetching indexes. Signing policies include any
+// defaults applied by NewClient. The returned slice, URL values,
 // and Drivers slices are copies. Nested data within caller-supplied Driver
 // values, such as their Registry pointers, remains shared.
 func (c *Client) ConfiguredRegistries() []ConfiguredRegistry {
@@ -303,11 +317,11 @@ func (c *Client) ProjectSigningPolicy(name string) (SigningPolicy, error) {
 	if !c.hasProject {
 		return SigningPolicy{}, fmt.Errorf("signing_key %q cannot be looked up without a project configuration", name)
 	}
-	policy, ok := lookupSigningPolicy(name, c.projectSigning)
+	policy, ok, err := lookupSigningPolicy(name, c.projectSigning)
 	if !ok {
 		return SigningPolicy{}, fmt.Errorf("signing_key %q is not defined in [signing_keys] of the project or among built-in keys", name)
 	}
-	return policy, nil
+	return policy, err
 }
 
 // UserAgent returns the user agent string used by this client.
@@ -327,8 +341,7 @@ func WithCredentialResolver(resolver func(*url.URL) (*auth.Credential, error)) O
 
 // WithRegistries sets the driver registries to use. When passed, this takes
 // precedence over the registries of any WithGlobalConfig / WithProjectConfig
-// options: the caller's explicit list is used as-is, not merged with
-// configuration files.
+// options. NewClient fills in default signing policies in its copy of the list.
 // Set Registry.Signing to verify a registry's packages with a key other than
 // the Columnar key; NewClient rejects an invalid policy such as
 // SignWith(nil).

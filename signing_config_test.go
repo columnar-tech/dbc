@@ -109,11 +109,14 @@ func TestBuiltInSigningKey(t *testing.T) {
 	}
 
 	u := mustParseURL("https://custom.example.com")
-	for _, opt := range []Option{WithBaseURL(u.String()), WithRegistries([]Registry{{BaseURL: u}})} {
+	explicit := []Registry{{BaseURL: u}}
+	for _, opt := range []Option{WithBaseURL(u.String()), WithRegistries(explicit)} {
 		c, err := NewClient(opt)
 		require.NoError(t, err)
 		require.Len(t, c.Registries(), 1)
-		assert.Zero(t, c.Registries()[0].Signing)
+		assert.Equal(t, named, c.Registries()[0].Signing)
+		assert.Equal(t, named, c.ConfiguredRegistries()[0].Registry.Signing)
+		assert.Zero(t, explicit[0].Signing)
 		key, err := c.Registries()[0].Signing.ResolveKey()
 		require.NoError(t, err)
 		assert.Equal(t, columnarFingerprint, key.Fingerprint())
@@ -435,6 +438,9 @@ func TestSigningPolicyEqual(t *testing.T) {
 	b, err := NewOpenPGPSigningKey([]byte(publicArmored(t, generateTestKey(t, "b"))))
 	require.NoError(t, err)
 	assert.True(t, SigningPolicy{}.Equal(SigningPolicy{}))
+	assert.False(t, SignWith(nil).Equal(SignWith(nil)))
+	assert.False(t, SigningPolicy{}.Equal(SignWith(nil)))
+	assert.Equal(t, `signing key "columnar"`, SigningPolicy{}.String())
 	assert.True(t, Unsigned().Equal(Unsigned()))
 	assert.True(t, SignWith(a).Equal(SignWith(a)))
 	assert.False(t, SignWith(a).Equal(SignWith(b)))

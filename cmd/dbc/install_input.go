@@ -257,12 +257,8 @@ const (
 	// checkWithRegistryKey uses the key that the package's registry
 	// configures.
 	checkWithRegistryKey signatureCheckKind = iota
-	// checkWithColumnarKey uses the built-in Columnar key, the default for an
-	// archive file or URL.
-	checkWithColumnarKey
-	// checkWithNamedKey uses a built-in key or a user config definition
-	// selected with --signing-key.
-	checkWithNamedKey
+	// checkWithDirectKey verifies a local or URL archive with a signing key.
+	checkWithDirectKey
 	// checkUnsigned treats an archive file or URL as unsigned, with
 	// --no-signing-key.
 	checkUnsigned
@@ -274,7 +270,7 @@ const (
 // once from the options.
 type signatureCheck struct {
 	kind signatureCheckKind
-	// keyName is the --signing-key name of checkWithNamedKey.
+	// keyName is the --signing-key value. An empty name selects the default.
 	keyName string
 }
 
@@ -296,10 +292,8 @@ func selectSignatureCheck(key signingKeyFlag, noKey, skip bool, in installInput)
 		return signatureCheck{kind: checkSkipped}, nil
 	case !in.direct():
 		return signatureCheck{kind: checkWithRegistryKey}, nil
-	case key.set:
-		return signatureCheck{kind: checkWithNamedKey, keyName: key.name}, nil
 	case noKey:
 		return signatureCheck{kind: checkUnsigned}, nil
 	}
-	return signatureCheck{kind: checkWithColumnarKey}, nil
+	return signatureCheck{kind: checkWithDirectKey, keyName: key.name}, nil
 }

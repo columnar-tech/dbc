@@ -97,12 +97,12 @@ func (o *SigningOperation) signerIdentity(r *Registry) (signerIdentity, error) {
 		return signerIdentity{}, errors.New("signing policy selected no key")
 	}
 	digest := hex.EncodeToString(key.digest[:])
-	id := signerIdentity{key: "openpgp " + digest}
-	if columnar, err := ColumnarSigningKey(); err == nil && columnar.digest == key.digest {
-		id.label = defaultSigningKey.label
-	} else {
-		// r is not nil: a nil registry uses the Columnar key.
-		id.label = fmt.Sprintf("%s (OpenPGP key %s, certificate sha256:%s)", r.Signing, key.Fingerprint(), digest[:16])
+	var policy SigningPolicy
+	if r != nil {
+		policy = r.Signing
 	}
-	return id, nil
+	return signerIdentity{
+		key:   "openpgp " + digest,
+		label: fmt.Sprintf("%s (OpenPGP key %s, certificate sha256:%s)", policy, key.Fingerprint(), digest[:16]),
+	}, nil
 }

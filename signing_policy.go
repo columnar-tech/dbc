@@ -28,40 +28,14 @@ const (
 	signingFromFile
 )
 
-type builtInSigningKeyDefinition struct {
-	name  string
-	load  func() (*SigningKey, error)
-	label string
-}
-
-var builtInSigningKeys = [...]builtInSigningKeyDefinition{
-	{name: "columnar", load: ColumnarSigningKey, label: "the Columnar signing key"},
-}
-
-var defaultSigningKey = &builtInSigningKeys[0]
-
-func findBuiltInSigningKey(name string) *builtInSigningKeyDefinition {
-	for i := range builtInSigningKeys {
-		if builtInSigningKeys[i].name == name {
-			return &builtInSigningKeys[i]
-		}
-	}
-	return nil
-}
-
-func (d *builtInSigningKeyDefinition) policy() SigningPolicy {
-	return SigningPolicy{kind: signingWithKey, builtIn: d, name: d.name}
-}
-
 // SigningPolicy says how the driver packages from a source, such as a
 // registry, are verified with a detached OpenPGP signature. The zero value
 // verifies them with the built-in Columnar key. Use SignWith for another key
 // and Unsigned for a source whose packages are not signed.
 type SigningPolicy struct {
-	kind    signingPolicyKind
-	key     *SigningKey
-	file    *signingKeyFile
-	builtIn *builtInSigningKeyDefinition
+	kind signingPolicyKind
+	key  *SigningKey
+	file *signingKeyFile
 	// name is the name of the key definition the policy came from, if any.
 	name string
 }
@@ -81,29 +55,25 @@ func Unsigned() SigningPolicy {
 // IsUnsigned reports whether the policy is Unsigned.
 func (p SigningPolicy) IsUnsigned() bool { return p.kind == signingUnsigned }
 
-func (p SigningPolicy) effectivePolicy() SigningPolicy {
+func (p SigningPolicy) effectivePolicy() (SigningPolicy, error) {
 	if p.kind == signingDefault {
 		return defaultSigningKey.policy()
 	}
-	return p
+	return p, nil
 }
 
 // validate checks the policy's structure without loading a key.
 func (p SigningPolicy) validate() error {
-	p = p.effectivePolicy()
 	switch p.kind {
 	case signingWithKey:
-		if p.builtIn != nil && p.key == nil && p.builtIn.load != nil {
-			return nil
-		}
-		if p.builtIn != nil || p.key == nil || p.key.verifier == nil {
+		if p.key == nil || p.key.verifier == nil {
 			return errors.New("signing policy has no key; create the key with NewOpenPGPSigningKey")
 		}
 	case signingFromFile:
 		if p.file == nil {
 			return errors.New("signing policy has no key file")
 		}
-	case signingUnsigned:
+	case signingDefault, signingUnsigned:
 	default:
 		return fmt.Errorf("unknown signing policy %d", p.kind)
 	}
@@ -117,24 +87,25 @@ func (p SigningPolicy) validate() error {
 // files are not read. The name of the definition a key came from does not
 // matter.
 func (p SigningPolicy) Equal(q SigningPolicy) bool {
-	p, q = p.effectivePolicy(), q.effectivePolicy()
+	if p.kind == signingDefault && q.kind == signingDefault {
+		return true
+	}
+	if p.kind == signingDefault {
+		p, q = q, p
+	}
+	if p.kind == signingWithKey && q.kind == signingDefault {
+		var err error
+		q, err = q.effectivePolicy()
+		if err != nil {
+			return false
+		}
+	}
 	if p.kind != q.kind {
 		return false
 	}
 	switch p.kind {
 	case signingWithKey:
-		if p.builtIn != nil && p.builtIn == q.builtIn && p.key == nil && q.key == nil {
-			return p.builtIn.load != nil
-		}
-		if p.builtIn == nil && q.builtIn == nil && (p.key == nil || q.key == nil) {
-			return p.key == q.key
-		}
-		pk, err := p.ResolveKey()
-		if err != nil {
-			return false
-		}
-		qk, err := q.ResolveKey()
-		return err == nil && pk.digest == qk.digest
+		return p.validate() == nil && q.validate() == nil && p.key.digest == q.key.digest
 	case signingFromFile:
 		// The content of the files is not read here; a file that a
 		// configuration names is the same setting even when it changes.
@@ -168,11 +139,11 @@ func (p SigningPolicy) sameKeyWithoutFiles(q SigningPolicy) (bool, error) {
 	return pk.digest == qk.digest, nil
 }
 
-// String describes the policy for messages.
+// String describes the policy for messages using the key definition name
+// when available. The zero value uses the name of the default key.
 func (p SigningPolicy) String() string {
-	p = p.effectivePolicy()
-	if p.builtIn != nil {
-		return p.builtIn.label
+	if p.kind == signingDefault {
+		return fmt.Sprintf("signing key %q", defaultSigningKey.name)
 	}
 	switch p.kind {
 	case signingUnsigned:
@@ -195,7 +166,10 @@ func (p SigningPolicy) String() string {
 // every call; to verify several packages with the same certificate, resolve
 // the key through a SigningOperation or keep the returned key.
 func (p SigningPolicy) ResolveKey() (*SigningKey, error) {
-	p = p.effectivePolicy()
+	p, err := p.effectivePolicy()
+	if err != nil {
+		return nil, err
+	}
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
@@ -203,9 +177,6 @@ func (p SigningPolicy) ResolveKey() (*SigningKey, error) {
 	case signingUnsigned:
 		return nil, nil
 	case signingWithKey:
-		if p.builtIn != nil {
-			return p.builtIn.load()
-		}
 		return p.key, nil
 	case signingFromFile:
 		key, err := p.file.load()
