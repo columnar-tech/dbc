@@ -40,7 +40,6 @@ package main
 //
 // dbc_client_new options (keys and values are strings; unknown keys fail).
 // Pass the DBC_OPTION_* macros below as keys:
-//   DBC_OPTION_BASE_URL                    one explicit registry URL; empty means unset
 //   DBC_OPTION_REGISTRY_COUNT              non-negative decimal count of explicit registries
 //   DBC_OPTION_REGISTRY_PREFIX "<n>.url"    explicit registry URL at index n (0, 1, ...)
 //   DBC_OPTION_REGISTRY_PREFIX "<n>.name"   optional name for that registry
@@ -65,9 +64,8 @@ package main
 // URL each; duplicate URL/name options and names without URLs fail.
 // registry.count requires exactly that many entries; zero selects no registries.
 // Without registry.count, the count is inferred from the indexed entries.
-// A nonempty base_url is mutually exclusive with registry.<n> and registry.count,
-// including registry.count=0. Either explicit form ignores registry_config and
-// project_file entirely and uses only the supplied registries. Otherwise global
+// Set registry.0.url for a single registry. An explicit list ignores both
+// registry_config and project_file. Otherwise global
 // and project registries follow CLI precedence, falling back to dbc's built-in
 // registries. Loading a config file can fail client creation; unlike the CLI,
 // bindings have no construction warning channel.
@@ -110,7 +108,6 @@ typedef int32_t dbc_status;
 #define DBC_ERROR 1
 
 // dbc_client_new option keys (see above).
-#define DBC_OPTION_BASE_URL "base_url"
 #define DBC_OPTION_USER_AGENT_SUFFIX "user_agent_suffix"
 #define DBC_OPTION_REGISTRY_COUNT "registry.count"
 #define DBC_OPTION_REGISTRY_PREFIX "registry."
@@ -190,7 +187,6 @@ const (
 	installSkipPackageSignatureCheck = int32(C.DBC_INSTALL_SKIP_PACKAGE_SIGNATURE_CHECK)
 	licenseForce                     = int32(C.DBC_LICENSE_FORCE)
 
-	optBaseURL                = C.DBC_OPTION_BASE_URL
 	optUserAgentSuffix        = C.DBC_OPTION_USER_AGENT_SUFFIX
 	optRegistryCount          = C.DBC_OPTION_REGISTRY_COUNT
 	optRegistryPrefix         = C.DBC_OPTION_REGISTRY_PREFIX

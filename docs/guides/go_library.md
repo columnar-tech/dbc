@@ -143,12 +143,7 @@ In all three bindings, omit the signing option to use Columnar's key.
 Filesystem-enabled bindings load the user's global configuration by default,
 unlike the root Go client. In the Node binding, use `registryConfig: "none"`
 to skip global configuration; an explicitly named `projectFile` is still
-loaded. A nonempty `baseURL` or an explicit `registries` list skips both files
-entirely, including validation of `registryConfig`. An empty `baseURL` string
-is treated as omitted. An explicit `registries: []` means zero registries,
-not the defaults.
-
-The bindings reject supplying both a nonempty base URL and an explicit registry
-list, and validate explicit registry URLs before constructing the client. These
-checks differ from the root Go options described above. `registryConfig` and
-`projectFile` are binding settings, not root Go client options.
+loaded. An explicit `registries` list skips both files and takes precedence
+over `registryConfig`. Pass one entry to use a single registry or `[]` to
+disable all registries. The bindings validate explicit registry URLs before
+constructing the client. `registryConfig` and `projectFile` are binding settings.

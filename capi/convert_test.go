@@ -61,13 +61,13 @@ func TestTargetFor(t *testing.T) {
 func TestClientConfig(t *testing.T) {
 	t.Run("every documented key", func(t *testing.T) {
 		cfg, err := clientConfig(
-			[]string{"base_url", "user_agent_suffix", "credential.registry_url", "credential.auth_uri",
+			[]string{"registry.0.url", "user_agent_suffix", "credential.registry_url", "credential.auth_uri",
 				"credential.token", "credential.refresh_token", "credential.client_id"},
 			[]string{"https://registry.test", "app/1", "https://private.test", "https://auth.test", "t", "rt", "cid"},
 		)
 		require.NoError(t, err)
 		assert.Equal(t, api.ClientConfig{
-			BaseURL:         "https://registry.test",
+			Registries:      []api.Registry{{URL: "https://registry.test"}},
 			UserAgentSuffix: "app/1",
 			Credential: &api.Credential{
 				RegistryURL: "https://private.test", AuthURI: "https://auth.test",
@@ -77,14 +77,14 @@ func TestClientConfig(t *testing.T) {
 	})
 
 	t.Run("no credential keys means no credential", func(t *testing.T) {
-		cfg, err := clientConfig([]string{"base_url"}, []string{"https://registry.test"})
+		cfg, err := clientConfig([]string{"registry.0.url"}, []string{"https://registry.test"})
 		require.NoError(t, err)
 		assert.Nil(t, cfg.Credential)
 	})
 
-	t.Run("unknown key", func(t *testing.T) {
-		_, err := clientConfig([]string{"base-url"}, []string{"x"})
-		require.EqualError(t, err, `dbc: unknown client option "base-url"`)
+	t.Run("removed base URL key is unknown", func(t *testing.T) {
+		_, err := clientConfig([]string{"base_url"}, []string{"x"})
+		require.EqualError(t, err, `dbc: unknown client option "base_url"`)
 	})
 
 	t.Run("registry configuration keys", func(t *testing.T) {

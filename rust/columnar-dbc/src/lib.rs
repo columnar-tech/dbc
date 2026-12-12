@@ -65,12 +65,11 @@ impl Client {
         Self::with_config(&ClientConfig::default())
     }
 
-    /// Creates a client with explicit options. A nonempty `base_url` or explicit
-    /// `registries` list (even empty) overrides global and project files
-    /// without reading them; combining both explicit options is an error.
+    /// Creates a client with explicit options. An explicit `registries` list
+    /// overrides global and project configuration.
     pub fn with_config(config: &ClientConfig) -> Result<Self, Error> {
         let option_key = |key: &'static CStr| Cow::Borrowed(key);
-        let capacity = 11 + 3 * config.registries.as_ref().map_or(0, Vec::len);
+        let capacity = 10 + 3 * config.registries.as_ref().map_or(0, Vec::len);
         let mut options = Vec::with_capacity(capacity);
         let mut option = |key: Cow<'static, CStr>, value: &str| -> Result<(), Error> {
             options.push((key, cstring(value)?));
@@ -91,9 +90,6 @@ impl Client {
                 CredentialStore::None => "none",
             },
         )?;
-        if let Some(url) = &config.base_url {
-            option(option_key(sys::DBC_OPTION_BASE_URL), url)?;
-        }
         if let Some(registries) = &config.registries {
             let registry_prefix = sys::DBC_OPTION_REGISTRY_PREFIX.to_str().expect("registry prefix is UTF-8");
             for (i, registry) in registries.iter().enumerate() {
@@ -110,7 +106,7 @@ impl Client {
                 }
             }
         }
-        if config.base_url.as_deref().unwrap_or_default().is_empty() && config.registries.is_none() {
+        if config.registries.is_none() {
             if let Some(path) = &config.project_file {
                 option(option_key(sys::DBC_OPTION_PROJECT_FILE), path_str(path)?)?;
             }

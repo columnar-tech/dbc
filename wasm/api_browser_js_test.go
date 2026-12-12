@@ -81,7 +81,6 @@ func TestBrowserClientRejectsExplicitFileConfig(t *testing.T) {
 func TestBrowserExplicitRegistriesIgnoreFileConfig(t *testing.T) {
 	isolateBrowserConfig(t)
 	for _, cfg := range []string{
-		`{"baseURL":"https://example.test","registryConfig":"default","projectFile":"missing.toml"}`,
 		`{"registries":[{"url":"https://example.test","name":"explicit"}],"registryConfig":"default","projectFile":"missing.toml"}`,
 		`{"registries":[{"url":"https://example.test"}],"registryConfig":"invalid","projectFile":"missing.toml"}`,
 	} {

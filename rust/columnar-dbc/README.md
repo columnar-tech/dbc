@@ -215,13 +215,9 @@ let client = Client::with_config(&config)?;
 
 Registry precedence is explicit:
 
-- `base_url(url)` selects one registry when the URL is nonempty; an empty
-  string is treated as omitted. `registries(vec![...])` selects that exact
-  list, in order, including an empty list to disable all registries. Setting
-  both a nonempty base URL and an explicit list is an error.
-  Invalid registry URLs are errors.
-- Either explicit option bypasses global and project configuration
-  entirely: files are not read, even if missing or malformed.
+- `registries(vec![...])` uses the given list in order and skips global and
+  project configuration. Pass one entry to use a single registry or an empty
+  list to disable all registries. Invalid registry URLs are errors.
 - Otherwise, `registry_config(RegistryConfig::Default)` loads the global
   file. `RegistryConfig::None` skips only that file; it does not disable
   an explicitly selected project file or dbc's built-in registries.
@@ -261,7 +257,7 @@ perform browser-based or interactive authentication. Optional
 To inject a credential into one client instead of storing it:
 
 ```rust,no_run
-use columnar_dbc::{Client, ClientConfig, Credential};
+use columnar_dbc::{Client, ClientConfig, Credential, Registry};
 
 let credential = Credential {
     registry_url: "https://registry.example.com".into(),
@@ -270,7 +266,7 @@ let credential = Credential {
     ..Default::default()
 };
 let config = ClientConfig::default()
-    .base_url("https://registry.example.com")
+    .registries(vec![Registry::new("https://registry.example.com")])
     .credential(credential);
 let client = Client::with_config(&config)?;
 # Ok::<(), Box<dyn std::error::Error>>(())
