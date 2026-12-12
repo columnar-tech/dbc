@@ -66,8 +66,6 @@ func clientConfig(keys, values []string) (api.ClientConfig, error) {
 	for i, key := range keys {
 		value := values[i]
 		switch key {
-		case optBaseURL:
-			cfg.BaseURL = value
 		case optUserAgentSuffix:
 			cfg.UserAgentSuffix = value
 		case optRegistryCount:

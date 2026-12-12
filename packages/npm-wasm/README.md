@@ -40,7 +40,7 @@ The browser WASM target is experimental and has no published npm entrypoint or
 loader. It exposes search/resolve/signature verification, not filesystem
 operations. Its implicit `registryConfig` is always `"none"`; explicit
 `registryConfig: "default"` and `projectFile` reject as Node-only, unless an
-explicit `baseURL` or `registries` overrides those options entirely.
+explicit `registries` list takes precedence.
 
 ## Platform support
 
@@ -92,7 +92,7 @@ const { loadDbc } = require("@columnar-tech/dbc-wasm");
 
 ```js
 await loadDbc({
-  registries: [                               // used verbatim; do not also set baseURL
+  registries: [                               // used verbatim
     { url: "https://my-registry.example.com", name: "private" },
   ],
   platform: "linux_amd64",                     // defaults to the detected Node host
@@ -140,12 +140,9 @@ using the CLI's project → global → built-in registry precedence. Set
 `registryConfig: "none"` to skip the global file; it does not disable an explicit
 `projectFile`.
 
-Alternatively, set `baseURL` for one registry, or `registries` for an ordered list
-of `{ url, name? }` entries. These two options are mutually exclusive. An explicit
-list is used verbatim, including `[]` to disable all registries. Either explicit
-option ignores `registryConfig` and `projectFile`, without reading their files.
-Unrecognized `registryConfig` strings are ignored in this case; malformed JSON
-field types are still rejected.
+Set `registries` to use an explicit list of `{ url, name? }` entries. Pass one
+entry for a single registry or `[]` to disable all registries. An explicit list
+ignores `registryConfig` and `projectFile`. Invalid field types still cause errors.
 
 ### Stored credentials and licenses (Node-only)
 
