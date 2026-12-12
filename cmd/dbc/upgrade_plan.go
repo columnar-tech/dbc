@@ -257,7 +257,7 @@ func (p *upgradePlanner) selectCandidate(item upgradeItem, installed config.Inst
 	if failures != nil {
 		message := "Selected from the registry indexes that could be fetched: " + redactRegistryError(failures, p.registries).Error()
 		if legacy {
-			message = legacyUpgradeWarning + ". " + message
+			message = legacyUpgradeWarning + " " + message
 		}
 		item.row.Warning = &jsonschema.UpgradeWarning{Code: "partial_index", Message: message}
 	}

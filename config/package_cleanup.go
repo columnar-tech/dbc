@@ -406,13 +406,17 @@ func removePackageGenerationAtRoot(parent *os.Root, generation verifiedPackageGe
 }
 
 func hasTransactionEvidence(entries []fs.DirEntry, runtimeID string) bool {
+	return findTransactionEvidence(entries, runtimeID) != ""
+}
+
+func findTransactionEvidence(entries []fs.DirEntry, runtimeID string) string {
 	for _, entry := range entries {
 		generationID, valid := parsePackageGenerationName(entry.Name())
 		if valid && sameRuntimeID(generationID, runtimeID) {
-			return true
+			return entry.Name()
 		}
 	}
-	return false
+	return ""
 }
 
 func hasReservedTransactionAncestor(path string) bool {

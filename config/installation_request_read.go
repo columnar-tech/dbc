@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc/internal/hostpath"
@@ -178,7 +177,7 @@ func inspectInstallationRequest(ctx context.Context, cfg Config, runtimeID, loca
 	current, err := openCurrentPackageGeneration(cfg, location, runtimeID, registered)
 	if err != nil {
 		result := InstalledInstallationRequest{Status: InstallationRequestUnusableReceipt, Err: err}
-		legacy, legacyErr := inspectLegacyInstallation(cfg, location, registered, "")
+		legacy, legacyErr := inspectLegacyInstallation(cfg, location, registered)
 		switch {
 		case legacyErr == nil:
 			result.Err = ErrLegacyInstallation
@@ -191,7 +190,7 @@ func inspectInstallationRequest(ctx context.Context, cfg Config, runtimeID, loca
 				result.Generation = &InstalledGeneration{registration: registered, legacy: &legacy}
 			}
 		case !errors.Is(legacyErr, errNotLegacyPackage):
-			result.Err = errors.Join(err, legacyErr)
+			result.Err = fmt.Errorf("%w: %w", err, legacyErr)
 		}
 		return result, ctx.Err()
 	}
@@ -267,7 +266,7 @@ func (g *currentPackageGeneration) snapshot(registered DriverInfo) (*InstalledGe
 }
 
 // checkExpectedGeneration is called under both installation locks.
-func checkExpectedGeneration(cfg Config, location, registrationLocation, runtimeID, stageDir string, expected *InstalledGeneration) error {
+func checkExpectedGeneration(cfg Config, location, registrationLocation, runtimeID string, expected *InstalledGeneration) error {
 	if (expected.directory == nil && expected.legacy == nil) || !supportsPinnedCleanup() {
 		return ErrInstalledGenerationChanged
 	}
@@ -279,7 +278,7 @@ func checkExpectedGeneration(cfg Config, location, registrationLocation, runtime
 		return ErrInstalledGenerationChanged
 	}
 	if expected.legacy != nil {
-		current, err := inspectLegacyInstallation(cfg, location, registered, hostpath.Base(stageDir))
+		current, err := inspectLegacyInstallation(cfg, location, registered)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrInstalledGenerationChanged, err)
 		}
@@ -316,7 +315,7 @@ func (expected legacyInstallSnapshot) matches(current legacyInstallSnapshot) boo
 		expected.library.Size() == current.library.Size() && expected.library.ModTime().Equal(current.library.ModTime())
 }
 
-func inspectLegacyInstallation(cfg Config, location string, registered DriverInfo, ownStage string) (legacyInstallSnapshot, error) {
+func inspectLegacyInstallation(cfg Config, location string, registered DriverInfo) (legacyInstallSnapshot, error) {
 	parent, err := os.OpenRoot(location)
 	if err != nil {
 		return legacyInstallSnapshot{}, fmt.Errorf("open legacy install root: %w", err)
@@ -332,19 +331,12 @@ func inspectLegacyInstallation(cfg Config, location string, registered DriverInf
 	if err != nil {
 		return legacyInstallSnapshot{}, fmt.Errorf("check legacy installation for transaction evidence: %w", err)
 	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if name == ownStage || !strings.HasPrefix(strings.ToLower(name), ".dbc-package-") {
-			continue
-		}
-		id, valid := parsePackageGenerationName(name)
-		if !valid || sameRuntimeID(id, registered.ID) {
-			return legacyInstallSnapshot{}, fmt.Errorf(
-				"cannot confirm legacy installation with package transaction evidence at %q. "+
-					"Wait for any dbc operation modifying installations in this location to finish, then retry. "+
-					"If the problem persists, reinstall the driver explicitly from its intended registry at the same install level",
-				hostpath.Join(location, name))
-		}
+	if name := findTransactionEvidence(entries, registered.ID); name != "" {
+		return legacyInstallSnapshot{}, fmt.Errorf(
+			"cannot confirm legacy installation with package transaction evidence at %q. "+
+				"Wait for any dbc operation modifying this driver to finish, then retry. "+
+				"If the problem persists, reinstall the driver explicitly from its intended registry at the same install level",
+			hostpath.Join(location, name))
 	}
 	directory, err := legacy.directory.Stat(".")
 	if err != nil {

@@ -496,7 +496,7 @@ func TestInstallPackageRejectsChangedExpectedGeneration(t *testing.T) {
 
 func TestInstallPackageExpectedLegacyGeneration(t *testing.T) {
 	requireReuseSupported(t)
-	for _, change := range []string{"unchanged", "registration", "directory", "library", "receipt"} {
+	for _, change := range []string{"unchanged", "registration", "directory", "library", "receipt", "transaction evidence"} {
 		t.Run(change, func(t *testing.T) {
 			cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
 			dir := filepath.Join(cfg.Location, "driver-1.0.0")
@@ -506,6 +506,13 @@ func TestInstallPackageExpectedLegacyGeneration(t *testing.T) {
 			registration := DriverInfo{ID: "driver", Name: "Driver", Source: "dbc", Version: semver.MustParse("1.0.0")}
 			registration.Driver.Shared.Set(PlatformTuple(), library)
 			require.NoError(t, CreateManifest(cfg, registration))
+
+			stage := filepath.Join(cfg.Location, ".dbc-package-stage-leftover")
+			require.NoError(t, os.Mkdir(stage, 0o700))
+			otherPrefix, err := packageGenerationPrefix("driver-other")
+			require.NoError(t, err)
+			otherGeneration, err := os.MkdirTemp(cfg.Location, otherPrefix)
+			require.NoError(t, err)
 
 			preview, err := PreviewInstallationRequest(t.Context(), cfg, registration.ID)
 			require.NoError(t, err)
@@ -526,6 +533,18 @@ func TestInstallPackageExpectedLegacyGeneration(t *testing.T) {
 			case "library":
 				require.NoError(t, os.Rename(library, library+".previous"))
 				require.NoError(t, os.WriteFile(library, []byte("legacy"), 0o600))
+			case "transaction evidence":
+				prefix, err := packageGenerationPrefix(registration.ID)
+				require.NoError(t, err)
+				generation, err := os.MkdirTemp(cfg.Location, prefix)
+				require.NoError(t, err)
+
+				preview, err := PreviewInstallationRequest(t.Context(), cfg, registration.ID)
+				require.NoError(t, err)
+				require.Equal(t, InstallationRequestUnusableReceipt, preview.Status)
+				require.NotErrorIs(t, preview.Err, ErrLegacyInstallation)
+				assert.ErrorContains(t, preview.Err, filepath.Base(generation))
+				assert.NotContains(t, preview.Err.Error(), "\n")
 			case "receipt":
 				require.NoError(t, os.WriteFile(filepath.Join(dir, packageInstallReceiptFilename), []byte("{}"), 0o600))
 			}
@@ -543,6 +562,8 @@ func TestInstallPackageExpectedLegacyGeneration(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.NoFileExists(t, library)
+			assert.DirExists(t, stage)
+			assert.DirExists(t, otherGeneration)
 			updated := readTestInstallationRequest(t, cfg)
 			require.Equal(t, InstallationRequestRecorded, updated.Status)
 			assert.Equal(t, "2.0.0", updated.Version.String())

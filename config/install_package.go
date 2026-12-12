@@ -303,7 +303,7 @@ func installPackageWithContextAndOperations(ctx context.Context, cfg Config, run
 	}
 	defer func() { err = errors.Join(err, namespaceLock.release()) }()
 	if options.ExpectedGeneration != nil {
-		if err := checkExpectedGeneration(cfg, location, registrationLocation, runtimeID, stageDir, options.ExpectedGeneration); err != nil {
+		if err := checkExpectedGeneration(cfg, location, registrationLocation, runtimeID, options.ExpectedGeneration); err != nil {
 			return Manifest{}, err
 		}
 	}

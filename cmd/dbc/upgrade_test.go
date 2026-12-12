@@ -677,6 +677,8 @@ func legacyUpgradeBase(versions ...string) baseModel {
 func TestUpgradeMigratesLegacyInstallation(t *testing.T) {
 	cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
 	_, library := seedLegacyUpgrade(t, cfg)
+	stage := filepath.Join(cfg.Location, ".dbc-package-stage-leftover")
+	require.NoError(t, os.Mkdir(stage, 0o755))
 	base := legacyUpgradeBase("1.0.0", "1.1.0", "2.0.0-beta.1")
 	m := upgradeModel{baseModel: base, cfg: cfg, command: UpgradeCmd{All: true, Yes: true, Json: true}}
 	finished := m.run(t.Context()).(upgradeFinished)
@@ -691,6 +693,7 @@ func TestUpgradeMigratesLegacyInstallation(t *testing.T) {
 	require.NotNil(t, row.Result)
 	assert.Equal(t, "updated", row.Result.Status)
 	assert.NoFileExists(t, library)
+	assert.DirExists(t, stage)
 
 	installed, err := config.ReadInstallationRequest(t.Context(), cfg, upgradeTestDriver)
 	require.NoError(t, err)
@@ -869,6 +872,7 @@ func TestUpgradeLegacyPrivateIndexUnavailable(t *testing.T) {
 			assert.Contains(t, row.Warning.Message, legacyUpgradeWarning)
 			if tc.status == upgradePlanned {
 				assert.Equal(t, "partial_index", row.Warning.Code)
+				assert.Contains(t, row.Warning.Message, legacyUpgradeWarning+" Selected from")
 			}
 		})
 	}
@@ -877,11 +881,11 @@ func TestUpgradeLegacyPrivateIndexUnavailable(t *testing.T) {
 func TestUpgradeLegacyAmbiguousTransaction(t *testing.T) {
 	cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
 	seedLegacyUpgrade(t, cfg)
-	stage := filepath.Join(cfg.Location, ".dbc-package-stage-leftover")
-	require.NoError(t, os.Mkdir(stage, 0o755))
+	generation := filepath.Join(cfg.Location, fmt.Sprintf(".dbc-package-g-%d-%s-leftover", len(upgradeTestDriver), upgradeTestDriver))
+	require.NoError(t, os.Mkdir(generation, 0o755))
 	base := legacyUpgradeBase("1.1.0")
 	item := newUpgradePlanner(base).plan(t.Context(), cfg, upgradeTestDriver, true)
 	assert.Equal(t, upgradeBlocked, item.row.Status)
 	assert.Equal(t, "unusable_receipt", item.row.Reason)
-	assert.Contains(t, item.row.Message, fmt.Sprintf("package transaction evidence at %q", stage))
+	assert.Contains(t, item.row.Message, fmt.Sprintf("package transaction evidence at %q", generation))
 }
