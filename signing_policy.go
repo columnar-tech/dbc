@@ -22,7 +22,7 @@ import (
 type signingPolicyKind uint8
 
 const (
-	signingColumnar signingPolicyKind = iota
+	signingDefault signingPolicyKind = iota
 	signingWithKey
 	signingUnsigned
 	signingFromFile
@@ -36,7 +36,7 @@ type SigningPolicy struct {
 	kind signingPolicyKind
 	key  *SigningKey
 	file *signingKeyFile
-	// name is the [signing_keys] definition the policy came from, if any.
+	// name is the name of the key definition the policy came from, if any.
 	name string
 }
 
@@ -55,36 +55,66 @@ func Unsigned() SigningPolicy {
 // IsUnsigned reports whether the policy is Unsigned.
 func (p SigningPolicy) IsUnsigned() bool { return p.kind == signingUnsigned }
 
-// validate rejects a policy that cannot produce a key, such as SignWith(nil).
+func (p SigningPolicy) effectivePolicy() (SigningPolicy, error) {
+	if p.kind == signingDefault {
+		return defaultSigningKey.policy()
+	}
+	return p, nil
+}
+
+// validate checks the policy's structure without loading a key.
 func (p SigningPolicy) validate() error {
-	if p.kind == signingWithKey && (p.key == nil || p.key.verifier == nil) {
-		return errors.New("signing policy has no key; create the key with NewOpenPGPSigningKey")
+	switch p.kind {
+	case signingWithKey:
+		if p.key == nil || p.key.verifier == nil {
+			return errors.New("signing policy has no key; create the key with NewOpenPGPSigningKey")
+		}
+	case signingFromFile:
+		if p.file == nil {
+			return errors.New("signing policy has no key file")
+		}
+	case signingDefault, signingUnsigned:
+	default:
+		return fmt.Errorf("unknown signing policy %d", p.kind)
 	}
 	return nil
 }
 
 // Equal reports whether p and q select the same signing configuration. Two
-// keys given directly are the same only when their certificates are
+// keys given directly or built in are the same only when their certificates are
 // identical, so a new subkey or revocation of the same primary key makes
 // them differ. Two keys read from files are the same when the paths are; the
 // files are not read. The name of the definition a key came from does not
 // matter.
 func (p SigningPolicy) Equal(q SigningPolicy) bool {
+	if p.kind == signingDefault && q.kind == signingDefault {
+		return true
+	}
+	if p.kind == signingDefault {
+		p, q = q, p
+	}
+	if p.kind == signingWithKey && q.kind == signingDefault {
+		var err error
+		q, err = q.effectivePolicy()
+		if err != nil {
+			return false
+		}
+	}
 	if p.kind != q.kind {
 		return false
 	}
 	switch p.kind {
 	case signingWithKey:
-		if p.key == nil || q.key == nil {
-			return p.key == q.key
-		}
-		return p.key.digest == q.key.digest
+		return p.validate() == nil && q.validate() == nil && p.key.digest == q.key.digest
 	case signingFromFile:
 		// The content of the files is not read here; a file that a
 		// configuration names is the same setting even when it changes.
-		return p.file.path == q.file.path
+		return p.file != nil && q.file != nil && p.file.path == q.file.path
+	case signingUnsigned:
+		return true
+	default:
+		return false
 	}
-	return true
 }
 
 // sameKeyWithoutFiles reports whether p and q verify with the same
@@ -109,8 +139,12 @@ func (p SigningPolicy) sameKeyWithoutFiles(q SigningPolicy) (bool, error) {
 	return pk.digest == qk.digest, nil
 }
 
-// String describes the policy for messages.
+// String describes the policy for messages using the key definition name
+// when available. The zero value uses the name of the default key.
 func (p SigningPolicy) String() string {
+	if p.kind == signingDefault {
+		return fmt.Sprintf("signing key %q", defaultSigningKey.name)
+	}
 	switch p.kind {
 	case signingUnsigned:
 		return "unsigned"
@@ -119,8 +153,6 @@ func (p SigningPolicy) String() string {
 			return fmt.Sprintf("signing key %q", p.name)
 		}
 		return "a custom signing key"
-	case signingColumnar:
-		return "the Columnar signing key"
 	default:
 		return "an unknown signing policy"
 	}
@@ -134,12 +166,14 @@ func (p SigningPolicy) String() string {
 // every call; to verify several packages with the same certificate, resolve
 // the key through a SigningOperation or keep the returned key.
 func (p SigningPolicy) ResolveKey() (*SigningKey, error) {
+	p, err := p.effectivePolicy()
+	if err != nil {
+		return nil, err
+	}
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
 	switch p.kind {
-	case signingColumnar:
-		return ColumnarSigningKey()
 	case signingUnsigned:
 		return nil, nil
 	case signingWithKey:

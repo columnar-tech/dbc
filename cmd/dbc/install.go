@@ -78,7 +78,7 @@ type InstallCmd struct {
 	SkipPackageSignatureCheck bool `arg:"--skip-package-signature-check" help:"Skip package signature verification. The archive hash is still checked when the registry publishes one"`
 	// NoVerify is the deprecated former name of --skip-package-signature-check.
 	NoVerify     bool           `arg:"--no-verify,hidden"`
-	SigningKey   signingKeyFlag `arg:"--signing-key" placeholder:"NAME" help:"Verify a local or URL archive with a named signing key from the user config"`
+	SigningKey   signingKeyFlag `arg:"--signing-key" placeholder:"NAME" help:"Verify a local or URL archive with a built-in signing key or one from the user config"`
 	NoSigningKey bool           `arg:"--no-signing-key" help:"Treat a local or URL archive as unsigned"`
 }
 
@@ -697,29 +697,27 @@ func (m progressiveInstallModel) packageVerifier() config.PackageVerifier {
 
 // resolveDirectSigner resolves the key that checks an archive file or URL,
 // before anything is fetched. A named key is looked up in the user config
-// only, never in a project's dbc.toml, and its key file is read now.
+// or among built-in keys, and its key file is read now.
 func (m progressiveInstallModel) resolveDirectSigner() (progressiveInstallModel, error) {
 	switch m.check.kind {
 	case checkUnsigned:
 		m.signer = packageSigner{unsigned: true}
-	case checkWithColumnarKey:
-		signer, err := policySigner(m.signing, dbc.SigningPolicy{})
-		if err != nil {
-			return m, err
-		}
-		m.signer = signer
-	case checkWithNamedKey:
-		if startupRegistryConfigErr != nil {
-			return m, startupRegistryConfigErr
-		}
+	case checkWithDirectKey:
+		var policy dbc.SigningPolicy
 		name := m.check.keyName
-		policy, err := globalRegistryConfig.SigningPolicy(name)
-		if err != nil {
-			return m, fmt.Errorf("--signing-key: %w", err)
+		if name != "" {
+			var err error
+			policy, err = globalRegistryConfig.SigningPolicy(name)
+			if err != nil {
+				return m, fmt.Errorf("--signing-key: %w", errors.Join(err, startupRegistryConfigErr))
+			}
 		}
 		signer, err := policySigner(m.signing, policy)
 		if err != nil {
-			return m, fmt.Errorf("--signing-key: could not load signing key %q: %w", name, err)
+			if name != "" {
+				return m, fmt.Errorf("--signing-key: could not load signing key %q: %w", name, err)
+			}
+			return m, err
 		}
 		m.signer = signer
 	}

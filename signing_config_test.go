@@ -84,6 +84,65 @@ url = "https://columnar.example.com"
 	assert.Equal(t, columnarFingerprint, got.Fingerprint())
 }
 
+func TestBuiltInSigningKey(t *testing.T) {
+	var global *GlobalConfig
+	named, err := global.SigningPolicy("columnar")
+	require.NoError(t, err)
+	copyKey, err := NewArmoredOpenPGPSigningKey(armoredPubKey)
+	require.NoError(t, err)
+	assert.True(t, named.Equal(SigningPolicy{}))
+	assert.True(t, SigningPolicy{}.Equal(SignWith(copyKey)))
+
+	project := &ProjectConfig{Registries: []RegistryEntry{{
+		URL: "https://named.example.com", SigningKey: "columnar",
+	}}}
+	c, err := NewClient(WithProjectConfig(project))
+	require.NoError(t, err)
+	projectPolicy, err := c.ProjectSigningPolicy("columnar")
+	require.NoError(t, err)
+	assert.Equal(t, named, projectPolicy)
+	for _, entry := range c.ConfiguredRegistries() {
+		assert.Equal(t, named, entry.Registry.Signing)
+		key, err := entry.Registry.Signing.ResolveKey()
+		require.NoError(t, err)
+		assert.Equal(t, columnarFingerprint, key.Fingerprint())
+	}
+
+	u := mustParseURL("https://custom.example.com")
+	explicit := []Registry{{BaseURL: u}}
+	for _, opt := range []Option{WithBaseURL(u.String()), WithRegistries(explicit)} {
+		c, err := NewClient(opt)
+		require.NoError(t, err)
+		require.Len(t, c.Registries(), 1)
+		assert.Equal(t, named, c.Registries()[0].Signing)
+		assert.Equal(t, named, c.ConfiguredRegistries()[0].Registry.Signing)
+		assert.Zero(t, explicit[0].Signing)
+		key, err := c.Registries()[0].Signing.ResolveKey()
+		require.NoError(t, err)
+		assert.Equal(t, columnarFingerprint, key.Fingerprint())
+	}
+}
+
+func TestBuiltInSigningKeyCannotBeRedefined(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[signing_keys.columnar]\n"), 0o600))
+	_, err := LoadGlobalConfig(dir)
+	require.ErrorContains(t, err, "reserved for a built-in signing key")
+
+	keys := map[string]SigningKeyDefinition{"columnar": {}}
+	global := &GlobalConfig{SigningKeys: keys}
+	_, err = global.SigningPolicy("columnar")
+	require.ErrorContains(t, err, "reserved for a built-in signing key")
+	_, err = NewClient(WithGlobalConfig(global))
+	require.ErrorContains(t, err, "reserved for a built-in signing key")
+	_, err = NewClient(WithGlobalConfig(global), WithRegistries(nil))
+	require.NoError(t, err)
+	_, err = NewClient(WithGlobalConfig(global), WithBaseURL("https://custom.example.com"))
+	require.NoError(t, err)
+	_, err = NewClient(WithProjectConfig(&ProjectConfig{SigningKeys: keys}), WithRegistries(nil))
+	require.ErrorContains(t, err, "reserved for a built-in signing key")
+}
+
 func TestLoadProjectConfigSigningKeyErrors(t *testing.T) {
 	armored := publicArmored(t, generateTestKey(t, "acme"))
 	private, err := generateTestKey(t, "private").Armor()
@@ -104,7 +163,6 @@ func TestLoadProjectConfigSigningKeyErrors(t *testing.T) {
 		{"empty name", registry(`""`), "must not be empty"},
 		{"number", registry("1"), "not int64"},
 		{"table", registry("{ name = \"acme\" }"), "not map[string]interface {}"},
-		{"reference to columnar", registry(`"columnar"`), `omit signing_key to use the built-in Columnar key`},
 		{"columnar defined", def("columnar", openpgp), "reserved"},
 		{"missing type", def("acme", "public_key = "+tomlString(armored)), "type is required"},
 		{"unknown type", def("acme", "type = \"minisign\"\npublic_key = \"x\""), `unsupported type "minisign"`},
@@ -380,6 +438,9 @@ func TestSigningPolicyEqual(t *testing.T) {
 	b, err := NewOpenPGPSigningKey([]byte(publicArmored(t, generateTestKey(t, "b"))))
 	require.NoError(t, err)
 	assert.True(t, SigningPolicy{}.Equal(SigningPolicy{}))
+	assert.False(t, SignWith(nil).Equal(SignWith(nil)))
+	assert.False(t, SigningPolicy{}.Equal(SignWith(nil)))
+	assert.Equal(t, `signing key "columnar"`, SigningPolicy{}.String())
 	assert.True(t, Unsigned().Equal(Unsigned()))
 	assert.True(t, SignWith(a).Equal(SignWith(a)))
 	assert.False(t, SignWith(a).Equal(SignWith(b)))
@@ -465,7 +526,7 @@ func TestGlobalConfigSigningPolicy(t *testing.T) {
 		Path: filepath.Join(t.TempDir(), "config.toml"),
 	}
 
-	for _, name := range []string{"acme", "false"} {
+	for _, name := range []string{"acme", "false", "columnar"} {
 		policy, err := cfg.SigningPolicy(name)
 		require.NoError(t, err, name)
 		assert.False(t, policy.IsUnsigned(), name)
@@ -483,10 +544,9 @@ func TestGlobalConfigSigningPolicy(t *testing.T) {
 	}
 
 	for name, msg := range map[string]string{
-		"":         "must not be empty",
-		"columnar": "built-in Columnar key",
-		"missing":  "not defined in [signing_keys] of the user config",
-		"bad":      `unsupported type "minisign"`,
+		"":        "must not be empty",
+		"missing": "not defined in [signing_keys] of the user config",
+		"bad":     `unsupported type "minisign"`,
 	} {
 		_, err := cfg.SigningPolicy(name)
 		assert.ErrorContains(t, err, msg, name)

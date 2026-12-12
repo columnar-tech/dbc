@@ -195,6 +195,55 @@ func TestApplyProjectRegistriesNoopWhenBaseURLSet(t *testing.T) {
 	assert.Equal(t, "https://envvar.example.com", regs[0].BaseURL.String())
 }
 
+func TestConfiguredBuiltinRegistriesForLegacyUpgrade(t *testing.T) {
+	savedClient, savedOnce, savedClientErr := dbcClient, dbcClientOnce, dbcClientErr
+	savedConfig, savedConfigErr := globalRegistryConfig, startupRegistryConfigErr
+	t.Cleanup(func() {
+		dbcClient, dbcClientOnce, dbcClientErr = savedClient, savedOnce, savedClientErr
+		globalRegistryConfig, startupRegistryConfigErr = savedConfig, savedConfigErr
+	})
+	startupRegistryConfigErr = nil
+
+	for _, tc := range []struct {
+		name   string
+		config *dbc.GlobalConfig
+		envURL string
+		want   int
+	}{
+		{name: "defaults", want: 2},
+		{name: "user replaces public registry", config: &dbc.GlobalConfig{
+			Registries: []dbc.RegistryEntry{{URL: "https://dbc-cdn.columnar.tech", SigningKey: "columnar"}},
+		}, want: 1},
+		{name: "excluded", config: &dbc.GlobalConfig{ExcludeBuiltinRegistries: true}},
+		{name: "environment override", envURL: "https://override.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DBC_BASE_URL", tc.envURL)
+			globalRegistryConfig = tc.config
+			dbcClient, dbcClientOnce, dbcClientErr = nil, &sync.Once{}, nil
+			builtins, err := configuredBuiltinRegistries()
+			require.NoError(t, err)
+			require.Len(t, builtins, tc.want)
+			for _, registry := range builtins {
+				assert.NotEqual(t, dbc.SigningPolicy{}, registry.Signing)
+				assert.True(t, registry.Signing.Equal(dbc.SigningPolicy{}))
+				if tc.config != nil {
+					assert.NotEqual(t, "dbc-cdn.columnar.tech", registry.BaseURL.Host)
+				}
+			}
+			if tc.envURL != "" {
+				registries := dbcClient.Registries()
+				require.Len(t, registries, 1)
+				key, err := registries[0].Signing.ResolveKey()
+				require.NoError(t, err)
+				want, err := dbc.ColumnarSigningKey()
+				require.NoError(t, err)
+				assert.Same(t, want, key)
+			}
+		})
+	}
+}
+
 // TestGlobalExcludeBuiltinWithProjectSuppliedEntries exercises the CLI path
 // where the global config.toml declares exclude_builtin_registries=true with no entries
 // of its own, and the project dbc.toml supplies the registries. This used to

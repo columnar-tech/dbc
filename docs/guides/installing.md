@@ -321,7 +321,7 @@ In v0.4.0, `--no-verify` becomes a deprecated alias for `--skip-package-signatur
 
 {{ since_version('v0.4.0') }}
 
-By default, dbc verifies the package signature with the built-in Columnar key. To use another key, define it under [`[signing_keys]`](../concepts/driver_registry.md#signing-keys) in your user config and pass its name with `--signing-key`:
+dbc verifies the package signature with the built-in Columnar key by default (`--signing-key columnar`). To use another key, define it under [`[signing_keys]`](../concepts/driver_registry.md#signing-keys) in your user config and pass its name with `--signing-key`:
 
 ```console
 $ dbc install --signing-key acme some_driver.tar.gz

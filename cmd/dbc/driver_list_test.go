@@ -195,6 +195,12 @@ func TestRegistriesChanged(t *testing.T) {
 		}
 		withA := list("k", map[string]dbc.SigningKeyDefinition{"k": def(keyA)})
 
+		columnar, err := os.ReadFile("../../columnar.pubkey")
+		require.NoError(t, err)
+		assert.False(t, registriesChanged(list(nil, nil), list("columnar", nil)))
+		assert.False(t, registriesChanged(list("columnar", nil),
+			list("copy", map[string]dbc.SigningKeyDefinition{"copy": def(string(columnar))})))
+
 		assert.False(t, registriesChanged(withA, list("k", map[string]dbc.SigningKeyDefinition{"k": def(keyA)})))
 		assert.False(t, registriesChanged(withA, list("renamed", map[string]dbc.SigningKeyDefinition{"renamed": def(keyA)})),
 			"renaming a definition keeps the key")

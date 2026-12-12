@@ -46,7 +46,10 @@ func TestNewClientWithRegistries(t *testing.T) {
 	regs := []dbc.Registry{{BaseURL: u}}
 	c, err := dbc.NewClient(dbc.WithRegistries(regs))
 	require.NoError(t, err)
-	assert.Equal(t, regs, c.Registries())
+	policy, err := (*dbc.GlobalConfig)(nil).SigningPolicy("columnar")
+	require.NoError(t, err)
+	assert.Equal(t, []dbc.Registry{{BaseURL: u, Signing: policy}}, c.Registries())
+	assert.Zero(t, regs[0].Signing)
 }
 
 func TestNewClientWithBaseURL(t *testing.T) {

@@ -482,8 +482,8 @@ func TestSelectSignatureCheck(t *testing.T) {
 	}{
 		{name: "registry", in: registry, want: signatureCheck{kind: checkWithRegistryKey}},
 		{name: "registry_skip", skip: true, in: registry, want: signatureCheck{kind: checkSkipped}},
-		{name: "local_default", in: local, want: signatureCheck{kind: checkWithColumnarKey}},
-		{name: "local_named", key: key, in: local, want: signatureCheck{kind: checkWithNamedKey, keyName: "acme"}},
+		{name: "local_default", in: local, want: signatureCheck{kind: checkWithDirectKey}},
+		{name: "local_named", key: key, in: local, want: signatureCheck{kind: checkWithDirectKey, keyName: "acme"}},
 		{name: "local_unsigned", noKey: true, in: local, want: signatureCheck{kind: checkUnsigned}},
 		{name: "local_skip", skip: true, in: local, want: signatureCheck{kind: checkSkipped}},
 		{name: "key_and_no_key", key: key, noKey: true, in: local, err: "only one of"},
@@ -545,13 +545,33 @@ func TestSigningFlagsFromCommandLine(t *testing.T) {
 		want signatureCheck
 	}{
 		{[]string{"install", "--no-signing-key=", "drv.tar.gz"}, signatureCheck{kind: checkUnsigned}},
-		{[]string{"install", "--no-signing-key", "--no-signing-key=false", "drv.tar.gz"}, signatureCheck{kind: checkWithColumnarKey}},
-		{[]string{"install", "--signing-key=", "acme", "drv.tar.gz"}, signatureCheck{kind: checkWithNamedKey, keyName: "acme"}},
+		{[]string{"install", "--no-signing-key", "--no-signing-key=false", "drv.tar.gz"}, signatureCheck{kind: checkWithDirectKey}},
+		{[]string{"install", "--signing-key=", "acme", "drv.tar.gz"}, signatureCheck{kind: checkWithDirectKey, keyName: "acme"}},
 	} {
 		res := runStartup("", tc.argv)
 		require.Equal(t, startupModel, res.kind, tc.argv)
 		assert.Equal(t, tc.want, res.model.(progressiveInstallModel).check, tc.argv)
 	}
+}
+
+func TestResolveDirectSignerWithBuiltInKeyAndInvalidUserConfig(t *testing.T) {
+	saved, savedErr := globalRegistryConfig, startupRegistryConfigErr
+	t.Cleanup(func() { globalRegistryConfig, startupRegistryConfigErr = saved, savedErr })
+	globalRegistryConfig = nil
+	startupRegistryConfigErr = errors.New("invalid user config")
+
+	model := progressiveInstallModel{signing: &dbc.SigningOperation{}, input: installInput{source: sourceLocal}}
+	model.check = signatureCheck{kind: checkWithDirectKey}
+	implicit, err := model.resolveDirectSigner()
+	require.NoError(t, err)
+	model.check = signatureCheck{kind: checkWithDirectKey, keyName: "columnar"}
+	explicit, err := model.resolveDirectSigner()
+	require.NoError(t, err)
+	assert.Same(t, implicit.signer.key, explicit.signer.key)
+	assert.Equal(t, implicit.request, explicit.request)
+	model.check.keyName = "custom"
+	_, err = model.resolveDirectSigner()
+	assert.ErrorIs(t, err, startupRegistryConfigErr)
 }
 
 func (suite *SubcommandTestSuite) TestInstallWithoutResolvedKeyFails() {

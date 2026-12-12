@@ -114,10 +114,11 @@ sources. To avoid loading configuration files, skip the loader calls.
 ## Signing keys
 
 Each `dbc.Registry` has a `Signing` policy. The zero value uses Columnar's
-built-in key; registries loaded from configuration files follow their
-`signing_key` setting (see
-[Signing keys](../concepts/driver_registry.md#signing-keys)). For explicit
-registries, set it yourself:
+built-in key. Registries loaded from configuration files follow their
+[`signing_key` setting](../concepts/driver_registry.md#signing-keys).
+`Client.Registries` and `Client.ConfiguredRegistries` return registries with
+their effective signing policies. To use a different key for an explicit
+registry, set `Signing`:
 
 ```go
 key, err := dbc.NewOpenPGPSigningKey(publicKeyBytes) // one public key, armored or binary
