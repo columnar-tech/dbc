@@ -19,9 +19,11 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/columnar-tech/dbc/internal/hostpath"
 )
 
 // InstallationRequestStatus says what ReadInstallationRequest found for a
@@ -82,9 +84,10 @@ type InstalledInstallationRequest struct {
 	SignatureVerified bool
 	// Request is set for InstallationRequestRecorded.
 	Request *InstallationRequest
-	// Generation is set from InstallationRequestMissing on. It identifies
-	// the generation and receipt read under the installation locks, even
-	// when the receipt's request is missing or invalid.
+	// Generation is set by ReadInstallationRequest from
+	// InstallationRequestMissing on, but not by PreviewInstallationRequest.
+	// It identifies the generation and receipt read under the installation
+	// locks, even when the receipt's request is missing or invalid.
 	Generation *InstalledGeneration
 	// Err says why, for InstallationRequestUnusableReceipt and
 	// InstallationRequestInvalid.
@@ -99,6 +102,10 @@ var ErrInstallationRequestUnsupported = errors.New("reading installation request
 // It does not mark I/O failures or unsupported manifest versions.
 var ErrInvalidRegistration = errors.New("invalid registration")
 
+// ErrLegacyInstallation marks a receiptless package in the legacy layout.
+// ReadInstallationRequest reports it as the reason for an unusable receipt.
+var ErrLegacyInstallation = errors.New("installed in the legacy layout without a receipt")
+
 // ReadInstallationRequest reads the installation request of runtimeID from
 // the install receipt of the generation that its primary registration at
 // cfg's level points to. It takes the driver and registration namespace
@@ -106,7 +113,18 @@ var ErrInvalidRegistration = errors.New("invalid registration")
 // lock or inspect the installation. A malformed primary registration returns
 // an error matching ErrInvalidRegistration. Receipt and request problems are
 // reported in the status. It never modifies installation state.
-func ReadInstallationRequest(ctx context.Context, cfg Config, runtimeID string) (result InstalledInstallationRequest, err error) {
+func ReadInstallationRequest(ctx context.Context, cfg Config, runtimeID string) (InstalledInstallationRequest, error) {
+	return readInstallationRequest(ctx, cfg, runtimeID, false)
+}
+
+// PreviewInstallationRequest reads the primary installation without opening
+// or creating lock files. The result may race with installation changes and
+// does not carry a Generation snapshot for replacement.
+func PreviewInstallationRequest(ctx context.Context, cfg Config, runtimeID string) (InstalledInstallationRequest, error) {
+	return readInstallationRequest(ctx, cfg, runtimeID, true)
+}
+
+func readInstallationRequest(ctx context.Context, cfg Config, runtimeID string, preview bool) (result InstalledInstallationRequest, err error) {
 	if ctx == nil {
 		return InstalledInstallationRequest{}, errors.New("read context is nil")
 	}
@@ -118,6 +136,17 @@ func ReadInstallationRequest(ctx context.Context, cfg Config, runtimeID string) 
 	}
 	if !supportsPinnedCleanup() {
 		return InstalledInstallationRequest{}, ErrInstallationRequestUnsupported
+	}
+	if preview {
+		location := cfg.PrimaryLocation()
+		if location == "" {
+			return classifyRegistrationWithoutPackage(cfg, location, runtimeID, errors.New("the install location does not exist"))
+		}
+		location, err := hostpath.Abs(location)
+		if err != nil {
+			return InstalledInstallationRequest{}, fmt.Errorf("resolve install location: %w", err)
+		}
+		return inspectInstallationRequest(ctx, cfg, runtimeID, location, location, true)
 	}
 	locks, found, err := lockInstalledPackage(ctx, cfg, runtimeID, installedPackageLockMode{})
 	if err != nil {
@@ -135,12 +164,19 @@ func ReadInstallationRequest(ctx context.Context, cfg Config, runtimeID string) 
 		}
 	}()
 
-	registered, found, err := lookupPrimaryRuntimeRegistration(cfg, locks.registrationLocation, runtimeID)
+	return inspectInstallationRequest(ctx, cfg, runtimeID, locks.location, locks.registrationLocation, false)
+}
+
+func inspectInstallationRequest(ctx context.Context, cfg Config, runtimeID, location, registrationLocation string, preview bool) (InstalledInstallationRequest, error) {
+	registered, found, err := lookupPrimaryRuntimeRegistration(cfg, registrationLocation, runtimeID)
 	if status, ok, err := registrationStatus(registered, found, err, runtimeID); ok || err != nil {
 		return InstalledInstallationRequest{Status: status}, err
 	}
-	current, err := openCurrentPackageGeneration(cfg, locks.location, runtimeID, registered)
+	current, err := openCurrentPackageGeneration(cfg, location, runtimeID, registered)
 	if err != nil {
+		if hasReceiptlessLegacyLayout(location, registered) {
+			err = ErrLegacyInstallation
+		}
 		return InstalledInstallationRequest{Status: InstallationRequestUnusableReceipt, Err: err}, nil
 	}
 	defer current.close()
@@ -149,16 +185,17 @@ func ReadInstallationRequest(ctx context.Context, cfg Config, runtimeID string) 
 	if err != nil {
 		return InstalledInstallationRequest{Status: InstallationRequestUnusableReceipt, Err: err}, nil
 	}
-	generation, err := current.snapshot(registered)
-	if err != nil {
-		return InstalledInstallationRequest{Status: InstallationRequestUnusableReceipt, Err: err}, nil
-	}
-	result = InstalledInstallationRequest{
-		Generation:        generation,
+	result := InstalledInstallationRequest{
 		Status:            InstallationRequestMissing,
 		RuntimeID:         current.receipt.RuntimeID,
 		Version:           version,
 		SignatureVerified: current.receipt.SignatureVerified,
+	}
+	if !preview {
+		result.Generation, err = current.snapshot(registered)
+		if err != nil {
+			return InstalledInstallationRequest{Status: InstallationRequestUnusableReceipt, Err: err}, nil
+		}
 	}
 	request, err := current.request()
 	switch {
@@ -238,4 +275,34 @@ func checkExpectedGeneration(cfg Config, location, registrationLocation, runtime
 		return ErrInstalledGenerationChanged
 	}
 	return nil
+}
+
+// hasReceiptlessLegacyLayout recognizes an unambiguous legacy layout for
+// reporting only. Transaction paths and directories with any receipt are
+// left to the normal receipt diagnostics.
+func hasReceiptlessLegacyLayout(location string, registered DriverInfo) bool {
+	shared := registered.Driver.Shared.Get(PlatformTuple())
+	if location == "" || shared == "" || hasParentTraversal(shared) {
+		return false
+	}
+	path := resolvePackagePath(location, shared)
+	dir := hostpath.Dir(path)
+	if !sameResolvedFilesystemPath(hostpath.Dir(dir), location) || hasReservedTransactionAncestor(dir) {
+		return false
+	}
+	root, err := os.OpenRoot(location)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	generation, ok := openVerifiedGeneration(root, hostpath.Base(dir), location, packageCleanupOperations{})
+	if !ok {
+		return false
+	}
+	defer generation.Close()
+	if _, err := generation.Lstat(packageInstallReceiptFilename); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	info, err := generation.Lstat(hostpath.Base(path))
+	return err == nil && info.Mode().IsRegular()
 }

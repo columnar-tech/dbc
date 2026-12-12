@@ -370,6 +370,44 @@ type AuthStatus struct {
 }
 
 // -----------------------------------------------------------------------------
+// Upgrade
+// -----------------------------------------------------------------------------
+
+// UpgradeResponse is the plan and any execution results for dbc upgrade.
+type UpgradeResponse struct {
+	Level     string       `json:"level"`
+	DryRun    bool         `json:"dry_run"`
+	Cancelled bool         `json:"cancelled,omitempty"`
+	Drivers   []UpgradeRow `json:"drivers"`
+}
+
+// UpgradeRow carries one driver's plan and, if attempted, execution result.
+type UpgradeRow struct {
+	Driver           string          `json:"driver"`
+	CurrentVersion   string          `json:"current_version,omitempty"`
+	CandidateVersion string          `json:"candidate_version,omitempty"`
+	Source           string          `json:"source,omitempty"`
+	Status           string          `json:"status"`
+	Reason           string          `json:"reason"`
+	Message          string          `json:"message,omitempty"`
+	Warning          *UpgradeWarning `json:"warning,omitempty"`
+	Result           *UpgradeResult  `json:"result,omitempty"`
+}
+
+// UpgradeWarning describes a limitation of an actionable plan row.
+type UpgradeWarning struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// UpgradeResult reports the outcome of one planned replacement.
+type UpgradeResult struct {
+	Status  string `json:"status"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// -----------------------------------------------------------------------------
 // Error
 // -----------------------------------------------------------------------------
 

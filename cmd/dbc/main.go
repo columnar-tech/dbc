@@ -374,6 +374,7 @@ func (m baseModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 type cmds struct {
 	Search     *SearchCmd       `arg:"subcommand" help:"Search for a driver"`
 	Install    *InstallCmd      `arg:"subcommand" help:"Install a driver"`
+	Upgrade    *UpgradeCmd      `arg:"subcommand" help:"Upgrade installed drivers"`
 	Uninstall  *UninstallCmd    `arg:"subcommand" help:"Uninstall a driver"`
 	List       *ListCmd         `arg:"subcommand" help:"List installed drivers"`
 	Info       *InfoCmd         `arg:"subcommand" help:"Get information about a driver"`
@@ -550,6 +551,8 @@ func runStartup(configDir string, argv []string) startupResult {
 		return startupResult{kind: startupHelpOnlyCmd, parser: p, args: args}
 	case completions.ShellImpl:
 		return startupResult{kind: startupCompletionShell, parser: p, args: args, shellScript: sub.GetScript()}
+	case *UpgradeCmd:
+		return startupResult{kind: startupModel, parser: p, args: args, model: sub.getModel(args.Quiet)}
 	case modelCmd:
 		return startupResult{kind: startupModel, parser: p, args: args, model: sub.GetModel()}
 	default:
