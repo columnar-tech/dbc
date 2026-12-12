@@ -42,7 +42,7 @@ func (suite *SubcommandTestSuite) signedArchive() (string, *dbc.SigningKey, stri
 	suite.Require().NoError(err)
 	armored, err := pub.Armor()
 	suite.Require().NoError(err)
-	signingKey, err := dbc.NewSigningKey([]byte(armored))
+	signingKey, err := dbc.NewOpenPGPSigningKey([]byte(armored))
 	suite.Require().NoError(err)
 
 	lib := []byte("library signed by acme")

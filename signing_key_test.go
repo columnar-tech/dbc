@@ -68,9 +68,9 @@ func TestSigningKeyVerifiesOnlyItsOwnSignatures(t *testing.T) {
 	a, b := generateTestKey(t, "a"), generateTestKey(t, "b")
 	sig := detachedSign(t, a, data)
 
-	keyA, err := NewArmoredSigningKey(publicArmored(t, a))
+	keyA, err := NewArmoredOpenPGPSigningKey(publicArmored(t, a))
 	require.NoError(t, err)
-	keyB, err := NewArmoredSigningKey(publicArmored(t, b))
+	keyB, err := NewArmoredOpenPGPSigningKey(publicArmored(t, b))
 	require.NoError(t, err)
 
 	assert.Equal(t, a.GetFingerprint(), keyA.Fingerprint())
@@ -91,19 +91,19 @@ func TestSigningKeySubkeySignature(t *testing.T) {
 	sig, err := os.ReadFile(filepath.Join(dir, "payload.txt.sig"))
 	require.NoError(t, err)
 
-	key, err := NewArmoredSigningKey(string(armored))
+	key, err := NewArmoredOpenPGPSigningKey(string(armored))
 	require.NoError(t, err)
 	assert.Equal(t, "9b96d38c4b87a17f1f4b1fa7e0ff4c99f17a9538", key.Fingerprint())
 	assert.NoError(t, key.Verify(bytes.NewReader(payload), bytes.NewReader(sig)))
 }
 
-func TestNewSigningKeyRejectsPrivateKey(t *testing.T) {
+func TestNewOpenPGPSigningKeyRejectsPrivateKey(t *testing.T) {
 	private, err := generateTestKey(t, "private").Armor()
 	require.NoError(t, err)
-	_, err = NewArmoredSigningKey(private)
+	_, err = NewArmoredOpenPGPSigningKey(private)
 	assert.ErrorContains(t, err, "private")
 
-	_, err = NewArmoredSigningKey("not a key")
+	_, err = NewArmoredOpenPGPSigningKey("not a key")
 	assert.Error(t, err)
 }
 
@@ -139,11 +139,11 @@ func armorPublic(t *testing.T, payload []byte) string {
 	return buf.String()
 }
 
-func TestNewSigningKeyAcceptsArmoredAndBinary(t *testing.T) {
+func TestNewOpenPGPSigningKeyAcceptsArmoredAndBinary(t *testing.T) {
 	key := generateTestKey(t, "both")
-	fromArmor, err := NewSigningKey([]byte("\n  " + publicArmored(t, key) + "\n\n"))
+	fromArmor, err := NewOpenPGPSigningKey([]byte("\n  " + publicArmored(t, key) + "\n\n"))
 	require.NoError(t, err)
-	fromBinary, err := NewSigningKey(publicBinary(t, key))
+	fromBinary, err := NewOpenPGPSigningKey(publicBinary(t, key))
 	require.NoError(t, err)
 	assert.Equal(t, key.GetFingerprint(), fromArmor.Fingerprint())
 	assert.Equal(t, key.GetFingerprint(), fromBinary.Fingerprint())
@@ -152,7 +152,7 @@ func TestNewSigningKeyAcceptsArmoredAndBinary(t *testing.T) {
 	assert.NoError(t, fromBinary.Verify(bytes.NewReader(data), bytes.NewReader(detachedSign(t, key, data))))
 }
 
-func TestNewSigningKeyRejectsAmbiguousInput(t *testing.T) {
+func TestNewOpenPGPSigningKeyRejectsAmbiguousInput(t *testing.T) {
 	a, b := generateTestKey(t, "a"), generateTestKey(t, "b")
 	binA, binB := publicBinary(t, a), publicBinary(t, b)
 	armoredA := publicArmored(t, a)
@@ -202,7 +202,7 @@ func TestNewSigningKeyRejectsAmbiguousInput(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := NewSigningKey(tt.input)
+			_, err := NewOpenPGPSigningKey(tt.input)
 			assert.ErrorContains(t, err, tt.want)
 		})
 	}
@@ -225,7 +225,7 @@ func TestArmoredSigningKeyChecksum(t *testing.T) {
 	bin := publicBinary(t, key)
 	got := crc24(bin)
 	sum := base64.StdEncoding.EncodeToString([]byte{byte(got >> 16), byte(got >> 8), byte(got)})
-	parsed, err := NewSigningKey([]byte(withChecksum(armorPublic(t, bin), "="+sum)))
+	parsed, err := NewOpenPGPSigningKey([]byte(withChecksum(armorPublic(t, bin), "="+sum)))
 	require.NoError(t, err)
 	assert.Equal(t, key.GetFingerprint(), parsed.Fingerprint())
 
@@ -242,6 +242,6 @@ func mustArmor(t *testing.T, key *crypto.Key) string {
 }
 
 func TestArmoredSigningKeyRejectsBinary(t *testing.T) {
-	_, err := NewArmoredSigningKey(string(publicBinary(t, generateTestKey(t, "binary"))))
+	_, err := NewArmoredOpenPGPSigningKey(string(publicBinary(t, generateTestKey(t, "binary"))))
 	assert.ErrorContains(t, err, "ASCII-armored")
 }

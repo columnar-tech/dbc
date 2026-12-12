@@ -56,12 +56,12 @@ const (
 
 var errPrivateKey = errors.New("signing key must be a public key, not a private key")
 
-// NewSigningKey parses one OpenPGP certificate (a public key), given in ASCII
-// armor or in binary form. The input must hold exactly one primary public key
+// NewOpenPGPSigningKey parses one OpenPGP certificate (a public key), given in
+// ASCII armor or in binary form. The input must hold exactly one primary public key
 // together with its user IDs, subkeys and signatures, and nothing else:
 // private key material, a second primary key, more than one armored block,
 // unknown packets and trailing data are all rejected rather than skipped.
-func NewSigningKey(data []byte) (*SigningKey, error) {
+func NewOpenPGPSigningKey(data []byte) (*SigningKey, error) {
 	if len(data) > maxSigningKeySize {
 		return nil, fmt.Errorf("signing key is larger than %d bytes", maxSigningKeySize)
 	}
@@ -90,13 +90,13 @@ func NewSigningKey(data []byte) (*SigningKey, error) {
 	return &SigningKey{fingerprint: key.GetFingerprint(), verifier: verifier, digest: sha256.Sum256(payload)}, nil
 }
 
-// NewArmoredSigningKey is NewSigningKey for input that must be ASCII armored,
-// such as a key written inline in a configuration file.
-func NewArmoredSigningKey(armored string) (*SigningKey, error) {
+// NewArmoredOpenPGPSigningKey is NewOpenPGPSigningKey for input that must be
+// ASCII armored, such as a key written inline in a configuration file.
+func NewArmoredOpenPGPSigningKey(armored string) (*SigningKey, error) {
 	if !isArmored([]byte(armored)) {
 		return nil, errors.New("signing key must be an ASCII-armored OpenPGP public key")
 	}
-	return NewSigningKey([]byte(armored))
+	return NewOpenPGPSigningKey([]byte(armored))
 }
 
 // isArmored reports whether data is text, and so must be ASCII armor. The
@@ -298,7 +298,7 @@ func packetSize(b []byte) (int, error) {
 }
 
 var columnarSigningKey = sync.OnceValues(func() (*SigningKey, error) {
-	return NewArmoredSigningKey(armoredPubKey)
+	return NewArmoredOpenPGPSigningKey(armoredPubKey)
 })
 
 // ColumnarSigningKey returns the Columnar public key that is embedded in the

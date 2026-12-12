@@ -58,7 +58,7 @@ func (p SigningPolicy) IsUnsigned() bool { return p.kind == signingUnsigned }
 // validate rejects a policy that cannot produce a key, such as SignWith(nil).
 func (p SigningPolicy) validate() error {
 	if p.kind == signingWithKey && (p.key == nil || p.key.verifier == nil) {
-		return errors.New("signing policy has no key; create the key with NewSigningKey")
+		return errors.New("signing policy has no key; create the key with NewOpenPGPSigningKey")
 	}
 	return nil
 }

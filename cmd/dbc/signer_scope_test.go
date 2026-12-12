@@ -91,9 +91,9 @@ func recertifiedKeys(t *testing.T) (*dbc.SigningKey, *dbc.SigningKey) {
 	require.NoError(t, err)
 	binary, err := pub.Serialize()
 	require.NoError(t, err)
-	first, err := dbc.NewSigningKey(binary)
+	first, err := dbc.NewOpenPGPSigningKey(binary)
 	require.NoError(t, err)
-	second, err := dbc.NewSigningKey(append(binary, 0xd5, 0x02, 0x00, 0x00))
+	second, err := dbc.NewOpenPGPSigningKey(append(binary, 0xd5, 0x02, 0x00, 0x00))
 	require.NoError(t, err)
 	require.Equal(t, first.Fingerprint(), second.Fingerprint())
 	return first, second

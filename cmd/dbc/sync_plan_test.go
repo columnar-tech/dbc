@@ -946,7 +946,7 @@ func signedRegistryFixture(t *testing.T, policy dbc.SigningPolicy) *planFixture 
 
 func testSigningKey(t *testing.T, name string) *dbc.SigningKey {
 	t.Helper()
-	key, err := dbc.NewSigningKey([]byte(armoredTestKey(t, name)))
+	key, err := dbc.NewOpenPGPSigningKey([]byte(armoredTestKey(t, name)))
 	require.NoError(t, err)
 	return key
 }

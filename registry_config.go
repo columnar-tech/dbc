@@ -291,7 +291,7 @@ func signingPolicyFromDefinition(name string, def SigningKeyDefinition, path str
 		}
 		return SigningPolicy{kind: signingFromFile, file: file, name: name}, nil
 	}
-	key, err := NewArmoredSigningKey(*def.PublicKey)
+	key, err := NewArmoredOpenPGPSigningKey(*def.PublicKey)
 	if err != nil {
 		return SigningPolicy{}, fmt.Errorf("public_key: %w", err)
 	}
