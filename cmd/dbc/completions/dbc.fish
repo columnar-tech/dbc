@@ -48,6 +48,7 @@ complete -c dbc -n '__fish_dbc_needs_command' -l quiet -s q -d 'Suppress all out
 
 # Subcommands
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'install' -d 'Install a driver'
+complete -f -c dbc -n '__fish_dbc_needs_command' -a 'upgrade' -d 'Upgrade installed drivers'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'uninstall' -d 'Uninstall a driver'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'list' -d 'List all currently installed drivers'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'init' -d 'Create new driver list'
@@ -71,6 +72,14 @@ complete -x -c dbc -n '__fish_dbc_using_subcommand install' -l signing-key -d 'V
 complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l no-signing-key -d 'Treat a local or URL archive as unsigned'
 complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l pre -d 'Allow implicit installation of pre-release versions'
 complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l level -s l -d 'Installation level' -xa 'user system'
+
+# upgrade subcommand
+complete -f -c dbc -n '__fish_dbc_using_subcommand upgrade' -l help -s h -d 'Help'
+complete -f -c dbc -n '__fish_dbc_using_subcommand upgrade' -l all -d 'Consider all drivers at the install level'
+complete -f -c dbc -n '__fish_dbc_using_subcommand upgrade' -l level -s l -d 'Installation level' -xa 'user system'
+complete -f -c dbc -n '__fish_dbc_using_subcommand upgrade' -l yes -s y -d 'Apply the plan without confirmation'
+complete -f -c dbc -n '__fish_dbc_using_subcommand upgrade' -l dry-run -d 'Show the plan without downloading or installing packages'
+complete -f -c dbc -n '__fish_dbc_using_subcommand upgrade' -l json -d 'Print the plan and results as JSON'
 
 # uninstall subcommand
 complete -f -c dbc -n '__fish_dbc_using_subcommand uninstall' -l json -d 'Print output as JSON instead of plaintext'

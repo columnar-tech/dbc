@@ -4,7 +4,7 @@ _dbc() {
     local cur prev words cword
     _init_completion || return
 
-    local subcommands="install uninstall list init add sync lock search info docs remove completion auth"
+    local subcommands="install upgrade uninstall list init add sync lock search info docs remove completion auth"
     local global_opts="--help -h --version --quiet -q"
 
     # Skip leading global options to find the subcommand.
@@ -38,6 +38,9 @@ _dbc() {
     case "$subcommand" in
         install)
             _dbc_install_completions
+            ;;
+        upgrade)
+            _dbc_upgrade_completions
             ;;
         uninstall)
             _dbc_uninstall_completions
@@ -102,6 +105,26 @@ _dbc_install_completions() {
     fi
 
     # Driver name completion (no specific completion available)
+    COMPREPLY=()
+}
+
+_dbc_upgrade_completions() {
+    local cur prev
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    case "$prev" in
+        --level|-l)
+            COMPREPLY=($(compgen -W "user system" -- "$cur"))
+            return 0
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "-h --help --all --level -l --yes -y --dry-run --json" -- "$cur"))
+        return 0
+    fi
+
     COMPREPLY=()
 }
 

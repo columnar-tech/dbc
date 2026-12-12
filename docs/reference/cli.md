@@ -39,6 +39,7 @@ $ dbc [OPTIONS] <COMMAND>
 <dl class="cli-overview">
 <dt><a href="#search">dbc search</a></dt><dd><p>Search for a driver to install</p></dd>
 <dt><a href="#install">dbc install</a></dt><dd><p>Install a driver</p></dd>
+<dt><a href="#upgrade">dbc upgrade</a></dt><dd><p>Upgrade installed drivers</p></dd>
 <dt><a href="#uninstall">dbc uninstall</a></dt><dd><p>Uninstall a driver</p></dd>
 <dt><a href="#list">dbc list</a></dt><dd><p>List installed drivers</p></dd>
 <dt><a href="#info">dbc info</a></dt><dd><p>Get information about a driver</p></dd>
@@ -138,6 +139,53 @@ $ dbc install [OPTIONS] <DRIVER>
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
 
 :   Suppress all output
+
+## upgrade
+
+{{ since_version('v0.4.0') }}
+
+Upgrade drivers installed by `dbc install`, within the version constraint and `--pre` setting they were installed with. Signed drivers can be upgraded from any configured registry with the same signer, unsigned drivers only from their original registry. Drivers installed from an archive are skipped, and so are drivers managed by `dbc sync` (run [`dbc sync --upgrade`](#sync) in the project for those). For drivers installed by dbc v0.3.1 and earlier, see [Updating a Driver](../guides/installing.md#updating-a-driver).
+
+The exit status is 1 if a driver cannot be checked or fails to upgrade, if the plan is declined, or if a driver named on the command line is skipped for a reason other than being up to date. With `--all`, skipped drivers do not change the exit status. Planned upgrades are applied even if other drivers could not be checked or upgraded.
+
+<h3>Usage</h3>
+
+```console
+$ dbc upgrade [OPTIONS] <DRIVER>...
+$ dbc upgrade [OPTIONS] --all
+```
+
+<h3>Arguments</h3>
+
+`DRIVER`
+
+:   Name of an installed driver to upgrade. Give one or more names, or use `--all`.
+
+<h3>Options</h3>
+
+`--all`
+
+:   Consider every driver at the configuration level.
+
+`--level LEVEL`, `-l LEVEL`
+
+:   The configuration level of the drivers to upgrade (`user`, or `system`). See [Config Level](config_level.md).
+
+`--yes`, `-y`
+
+:   Apply the plan without asking for confirmation. If stdin or stderr is not a terminal, this is required unless `--dry-run` is given.
+
+`--dry-run`
+
+:   Show the plan without downloading or installing driver packages.
+
+`--json`
+
+:   Print the plan and results as JSON to stdout. When confirmation is needed, the plan and prompt are printed to stderr. If you decline, the JSON output includes `"cancelled": true`.
+
+`--quiet`, `-q`
+
+:   Suppress the plan and results. Warnings, errors and `--json` output are still printed, and so are the plan and prompt when confirmation is needed.
 
 ## uninstall
 
