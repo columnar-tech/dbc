@@ -181,7 +181,7 @@ $ dbc upgrade [OPTIONS] --all
 
 `--json`
 
-:   Print the plan and results as JSON.
+:   Print the plan and results as JSON to stdout. When confirmation is needed, the plan and prompt are printed to stderr. If you decline, the JSON output includes `"cancelled": true`.
 
 `--quiet`, `-q`
 
