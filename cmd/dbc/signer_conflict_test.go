@@ -176,7 +176,7 @@ func (suite *SubcommandTestSuite) TestChosenRegistryAvoidsASignerConflict() {
 // the index of one of them is missing.
 func (suite *SubcommandTestSuite) TestSameKeyToleratesAMissingIndex() {
 	regs, key, armored := suite.newSignerRegistries()
-	copyOfKey, err := dbc.NewSigningKey([]byte(armored))
+	copyOfKey, err := dbc.NewOpenPGPSigningKey([]byte(armored))
 	suite.Require().NoError(err)
 	regs.first.Signing, regs.second.Signing = dbc.SignWith(key), dbc.SignWith(copyOfKey)
 	listPath := suite.writeList("[drivers]\n[drivers.test-driver-no-sig]\n")

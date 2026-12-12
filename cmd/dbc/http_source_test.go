@@ -563,7 +563,7 @@ func (suite *SubcommandTestSuite) TestSourceSwitchBetweenHTTPAndRegistry() {
 	key := generateHTTPTestKey(suite.T(), "acme")
 	armored, err := key.GetArmoredPublicKey()
 	suite.Require().NoError(err)
-	registryKey, err := dbc.NewSigningKey([]byte(armored))
+	registryKey, err := dbc.NewOpenPGPSigningKey([]byte(armored))
 	suite.Require().NoError(err)
 	otherKey := generateHTTPTestKey(suite.T(), "other")
 	otherArmored, err := otherKey.GetArmoredPublicKey()

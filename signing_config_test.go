@@ -356,7 +356,7 @@ func TestLoadGlobalConfigSigningKeys(t *testing.T) {
 }
 
 func TestExplicitRegistrySigningPolicy(t *testing.T) {
-	key, err := NewSigningKey([]byte(publicArmored(t, generateTestKey(t, "acme"))))
+	key, err := NewOpenPGPSigningKey([]byte(publicArmored(t, generateTestKey(t, "acme"))))
 	require.NoError(t, err)
 	u := mustParseURL("https://acme.example.com")
 
@@ -375,9 +375,9 @@ func TestExplicitRegistrySigningPolicy(t *testing.T) {
 }
 
 func TestSigningPolicyEqual(t *testing.T) {
-	a, err := NewSigningKey([]byte(publicArmored(t, generateTestKey(t, "a"))))
+	a, err := NewOpenPGPSigningKey([]byte(publicArmored(t, generateTestKey(t, "a"))))
 	require.NoError(t, err)
-	b, err := NewSigningKey([]byte(publicArmored(t, generateTestKey(t, "b"))))
+	b, err := NewOpenPGPSigningKey([]byte(publicArmored(t, generateTestKey(t, "b"))))
 	require.NoError(t, err)
 	assert.True(t, SigningPolicy{}.Equal(SigningPolicy{}))
 	assert.True(t, Unsigned().Equal(Unsigned()))
@@ -389,10 +389,10 @@ func TestSigningPolicyEqual(t *testing.T) {
 	// The same primary key with one more packet, as after adding a subkey or
 	// a revocation, is a different certificate.
 	key := generateTestKey(t, "c")
-	c1, err := NewSigningKey(publicBinary(t, key))
+	c1, err := NewOpenPGPSigningKey(publicBinary(t, key))
 	require.NoError(t, err)
 	padding := []byte{0xd5, 0x02, 0x00, 0x00}
-	c2, err := NewSigningKey(append(publicBinary(t, key), padding...))
+	c2, err := NewOpenPGPSigningKey(append(publicBinary(t, key), padding...))
 	require.NoError(t, err)
 	require.Equal(t, c1.Fingerprint(), c2.Fingerprint())
 	assert.False(t, SignWith(c1).Equal(SignWith(c2)))
