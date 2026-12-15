@@ -201,6 +201,24 @@ func (suite *SubcommandTestSuite) TestSyncReplaysCanonicalLockThroughMirror() {
 	suite.Equal(string(lockBefore), string(lockAfter), "the lock stays canonical")
 }
 
+// The startup warning for a broken user config is printed for every command,
+// so it must not repeat credentials from the config's URLs.
+func TestStartupWarningOmitsConfigURLCredentials(t *testing.T) {
+	t.Setenv("DBC_BASE_URL", "")
+	resetClientState()
+	t.Cleanup(resetClientState)
+
+	for _, content := range []string{
+		"[[registries]]\nurl = \"https://user:s3cret@example.test/?token=s3cret\"\nsigning_key = \"missing\"\n",
+		"[[registries]]\nurl = \"https://user:s3cret@example.test/%zz\"\n",
+		mirrorRuleConfig("https://dbc-cdn.columnar.tech", "https://user:s3cret@mirror.example.com"),
+	} {
+		msg := loadStartupRegistryConfig(writeUserConfig(t, content))
+		assert.True(t, strings.HasPrefix(msg, "warning:"), msg)
+		assert.NotContains(t, msg, "s3cret")
+	}
+}
+
 func TestInvalidURLReplacementsFailRegistryCommands(t *testing.T) {
 	t.Setenv("DBC_BASE_URL", "")
 	resetClientState()

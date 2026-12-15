@@ -786,3 +786,26 @@ func TestLegacyDownloadPackageURLReplacement(t *testing.T) {
 	assert.Equal(t, int32(1), f.mirrorHits.Load())
 	assert.Zero(t, f.upstreamHits.Load())
 }
+
+// Replacement rules are validated when the user config is loaded, and the
+// error becomes a startup warning, so it names the rule but not its values.
+func TestURLReplacementErrorsOmitValues(t *testing.T) {
+	for _, tc := range []struct{ name, prefix, replacement, want string }{
+		{name: "prefix with userinfo", prefix: "https://user:s3cret@example.test", replacement: "https://mirror.test", want: "invalid prefix: must not contain userinfo"},
+		{name: "malformed prefix", prefix: "https://s3cret.test/%zz", replacement: "https://mirror.test", want: "invalid prefix: must be a well-formed URL"},
+		{name: "replacement with userinfo", prefix: "https://example.test", replacement: "https://user:s3cret@mirror.test", want: "invalid replacement: must not contain userinfo"},
+		{name: "malformed replacement", prefix: "https://example.test", replacement: "https://s3cret.test/%zz", want: "invalid replacement: must be a well-formed URL"},
+		{name: "relative replacement", prefix: "https://example.test", replacement: "s3cret/path", want: "invalid replacement: must be an absolute http or https URL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			content := fmt.Sprintf("[[network.url_replacements]]\nprefix = %q\nreplacement = %q\n", tc.prefix, tc.replacement)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(content), 0o600))
+			_, err := LoadGlobalConfig(dir)
+			require.ErrorIs(t, err, ErrInvalidURLReplacement)
+			assert.ErrorContains(t, err, "network.url_replacements[0]")
+			assert.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "s3cret")
+		})
+	}
+}

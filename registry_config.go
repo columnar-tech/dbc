@@ -280,7 +280,7 @@ func registriesFromEntries(entries []RegistryEntry, policies map[string]SigningP
 		}
 		policy, err := entrySigningPolicy(e.SigningKey, policies)
 		if err != nil {
-			return nil, fmt.Errorf("registry %s: %w", e.URL, err)
+			return nil, fmt.Errorf("registry %s: %w", registryurl.ForMessage(u), err)
 		}
 		registries = append(registries, Registry{Name: e.Name, BaseURL: u, Signing: policy})
 	}
@@ -363,12 +363,12 @@ func parseRegistryEntryURL(e RegistryEntry) (*url.URL, error) {
 	}
 	u, err := registryurl.Parse(e.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid registry URL %w", err)
+		return nil, fmt.Errorf("invalid registry URL: %w", err)
 	}
 	// Another spelling of the path of a registry that the user or dbc
 	// trusts must not get past the check of its signing policy.
 	if err := registryurl.CheckPath(u); err != nil {
-		return nil, fmt.Errorf("invalid registry URL %q: %w", registryURLForMessage(u), err)
+		return nil, fmt.Errorf("invalid registry URL %q: %w", registryurl.ForMessage(u), err)
 	}
 	return u, nil
 }
@@ -439,30 +439,16 @@ func checkProjectRedeclarations(projectRegs []Registry, globalRegs []Registry, g
 		for _, existing := range declared[registryTrustKey(p.BaseURL)] {
 			same, err := p.Signing.sameKeyWithoutFiles(existing.Signing)
 			if err != nil {
-				return fmt.Errorf("registry %s: %w", registryURLForMessage(p.BaseURL), err)
+				return fmt.Errorf("registry %s: %w", registryurl.ForMessage(p.BaseURL), err)
 			}
 			if same {
 				continue
 			}
 			return fmt.Errorf("registry %s in the project is also declared by the user config or by dbc's defaults, with %s; a project cannot change how that registry is verified (it declares %s), so remove it from the project's registries",
-				registryURLForMessage(p.BaseURL), existing.Signing, p.Signing)
+				registryurl.ForMessage(p.BaseURL), existing.Signing, p.Signing)
 		}
 	}
 	return nil
-}
-
-// registryURLForMessage returns u without the user information and query,
-// which can hold credentials, for use in error messages.
-func registryURLForMessage(u *url.URL) string {
-	if u == nil {
-		return "<nil>"
-	}
-	cp := *u
-	cp.User = nil
-	cp.RawQuery = ""
-	cp.Fragment = ""
-	cp.RawFragment = ""
-	return cp.String()
 }
 
 // RegistryOrigin identifies where an effective registry was configured.

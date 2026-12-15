@@ -24,21 +24,39 @@ import (
 )
 
 // Parse parses s and requires an http or https scheme and a non-empty host.
+// Its errors never contain s, which can hold credentials.
 func Parse(s string) (*url.URL, error) {
 	if s == "" {
 		return nil, errors.New("empty url")
 	}
 	u, err := url.Parse(s)
 	if err != nil {
-		return nil, fmt.Errorf("%q: %w", s, err)
+		// A *url.Error repeats the input, so only a fixed text is returned.
+		return nil, errors.New("malformed URL")
 	}
 	if u.Host == "" {
-		return nil, fmt.Errorf("%q: missing host", s)
+		return nil, errors.New("missing host")
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("%q: scheme must be http or https", s)
+		return nil, errors.New("scheme must be http or https")
 	}
 	return u, nil
+}
+
+// ForMessage returns u without the user information, query and fragment,
+// which can hold credentials, for use in messages. Unlike Identity, it keeps
+// the spelling of the rest of the URL.
+func ForMessage(u *url.URL) string {
+	if u == nil {
+		return "<nil>"
+	}
+	cp := *u
+	cp.User = nil
+	cp.RawQuery = ""
+	cp.ForceQuery = false
+	cp.Fragment = ""
+	cp.RawFragment = ""
+	return cp.String()
 }
 
 // Authority returns the scheme and host of u as they identify a registry:

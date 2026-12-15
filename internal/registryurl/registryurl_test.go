@@ -84,3 +84,36 @@ func TestEscapedPath(t *testing.T) {
 		assert.Equal(t, tt.want, EscapedPath(u), tt.in)
 	}
 }
+
+// Registry URLs come from config files and options, where they can hold
+// credentials, and Parse's errors end up in warnings.
+func TestParseErrorsOmitInput(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://user:s3cret@bad host/":        "malformed URL",
+		"https://user:s3cret@example.test/%zz": "malformed URL",
+		"ftp://user:s3cret@example.test/":      "scheme must be http or https",
+		"relative/path?token=s3cret":           "missing host",
+		"https:///path?token=s3cret":           "missing host",
+	} {
+		t.Run(in, func(t *testing.T) {
+			_, err := Parse(in)
+			require.ErrorContains(t, err, want)
+			assert.NotContains(t, err.Error(), "s3cret")
+		})
+	}
+}
+
+func TestForMessage(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://user:s3cret@example.test/a/b": "https://example.test/a/b",
+		"https://example.test/a?token=s3cret":  "https://example.test/a",
+		"https://example.test/a?":              "https://example.test/a",
+		"https://example.test/a#s3cret":        "https://example.test/a",
+		"https://Example.test:443/a%2Fb/":      "https://Example.test:443/a%2Fb/",
+	} {
+		u, err := url.Parse(in)
+		require.NoError(t, err)
+		assert.Equal(t, want, ForMessage(u), in)
+	}
+	assert.Equal(t, "<nil>", ForMessage(nil))
+}

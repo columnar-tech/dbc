@@ -224,10 +224,10 @@ func NewClient(opts ...Option) (*Client, error) {
 		r := &registries[i].Registry
 		policy, err := r.Signing.effectivePolicy()
 		if err != nil {
-			return nil, fmt.Errorf("registry %s: %w", registryURLForMessage(r.BaseURL), err)
+			return nil, fmt.Errorf("registry %s: %w", registryurl.ForMessage(r.BaseURL), err)
 		}
 		if err := policy.validate(); err != nil {
-			return nil, fmt.Errorf("registry %s: %w", registryURLForMessage(r.BaseURL), err)
+			return nil, fmt.Errorf("registry %s: %w", registryurl.ForMessage(r.BaseURL), err)
 		}
 		r.Signing = policy
 	}

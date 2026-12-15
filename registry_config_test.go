@@ -1047,3 +1047,33 @@ func TestRegistryIndexErrorHidesURLSecrets(t *testing.T) {
 	require.ErrorAs(t, err, &indexErr)
 	assert.NotContains(t, err.Error(), "supersecret")
 }
+
+// A registry or replacement URL in a config file can hold credentials, and
+// config load errors are printed as startup warnings, so they must not
+// repeat the URL's user information or query.
+func TestConfigLoadErrorsOmitURLCredentials(t *testing.T) {
+	for _, tc := range []struct{ name, toml, want string }{
+		{
+			name: "valid URL with an unknown signing key",
+			toml: "[[registries]]\nurl = \"https://user:s3cret@example.test/r?token=s3cret\"\nsigning_key = \"missing\"\n",
+			want: "registry https://example.test/r:",
+		},
+		{name: "malformed URL", toml: "[[registries]]\nurl = \"https://user:s3cret@example.test/%zz\"\n", want: "malformed URL"},
+		{name: "unsupported scheme", toml: "[[registries]]\nurl = \"ftp://user:s3cret@example.test/\"\n", want: "scheme must be http or https"},
+		{name: "relative URL", toml: "[[registries]]\nurl = \"relative/path?token=s3cret\"\n", want: "missing host"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(tc.toml), 0o600))
+			_, err := LoadGlobalConfig(dir)
+			require.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "s3cret")
+
+			path := filepath.Join(dir, "dbc.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.toml), 0o600))
+			_, err = LoadProjectConfig(path)
+			require.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "s3cret")
+		})
+	}
+}
