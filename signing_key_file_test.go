@@ -17,6 +17,7 @@
 package dbc
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -401,4 +402,35 @@ func TestProjectSigningPolicyWithInvalidReplacedRegistries(t *testing.T) {
 	}
 	_, err := NewClient(WithProjectConfig(cfg))
 	assert.Error(t, err, "merged registries are still checked")
+}
+
+// A URL pasted into public_key_file by mistake can carry credentials, so
+// neither its definition errors nor its read errors repeat it.
+func TestKeyFileURLIsNotRepeated(t *testing.T) {
+	dir := t.TempDir()
+	_, err := newSigningKeyFile("/https://user:s3cret@keys.test/key.asc", filepath.Join(dir, "dbc.toml"), true)
+	require.ErrorContains(t, err, "public_key_file must be a path inside the directory of dbc.toml")
+	assert.NotContains(t, err.Error(), "s3cret")
+
+	const name = "https://user:s3cret@keys.test/key.asc"
+	f, err := newSigningKeyFile(name, filepath.Join(dir, "config.toml"), false)
+	require.NoError(t, err)
+	_, err = f.load()
+	require.EqualError(t, err, "public_key_file: could not read the key file")
+	var pathErr *fs.PathError
+	assert.ErrorAs(t, err, &pathErr, "the cause is kept")
+
+	if runtime.GOOS != "windows" {
+		// The URL is a relative path on Unix, so a file can be there.
+		require.NoError(t, os.MkdirAll(filepath.Dir(f.path), 0o755))
+		require.NoError(t, os.WriteFile(f.path, []byte("not a key"), 0o644))
+		_, err = f.load()
+		require.EqualError(t, err, "public_key_file: invalid public key")
+	}
+
+	// An ordinary path is still named.
+	f, err = newSigningKeyFile("keys/missing.asc", filepath.Join(dir, "config.toml"), false)
+	require.NoError(t, err)
+	_, err = f.load()
+	assert.ErrorContains(t, err, filepath.Join("keys", "missing.asc"))
 }
