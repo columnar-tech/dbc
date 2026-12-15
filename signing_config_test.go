@@ -583,3 +583,60 @@ func TestSigningPolicyKeyName(t *testing.T) {
 	assert.Empty(t, SignWith(key).KeyName())
 	assert.Empty(t, Unsigned().KeyName())
 }
+
+func TestConfiguredSigningKeys(t *testing.T) {
+	armored := publicArmored(t, generateTestKey(t, "acme"))
+	other := publicArmored(t, generateTestKey(t, "other"))
+	keyFile := "missing.asc"
+	project := &ProjectConfig{
+		SigningKeys: map[string]SigningKeyDefinition{
+			"zeta": {Type: SigningKeyTypeOpenPGP, PublicKey: &armored},
+			"acme": {Type: SigningKeyTypeOpenPGP, PublicKey: &other},
+		},
+		Path: filepath.Join(t.TempDir(), "dbc.toml"),
+	}
+	userKeys := map[string]SigningKeyDefinition{
+		"acme": {Type: SigningKeyTypeOpenPGP, PublicKey: &armored},
+	}
+	if keyFilesSupported {
+		userKeys["file"] = SigningKeyDefinition{Type: SigningKeyTypeOpenPGP, PublicKeyFile: &keyFile}
+	}
+	global := &GlobalConfig{SigningKeys: userKeys, ExcludeBuiltinRegistries: true, Path: filepath.Join(t.TempDir(), "config.toml")}
+
+	keys, err := ConfiguredSigningKeys(global, project)
+	require.NoError(t, err)
+	type row struct {
+		name   string
+		origin SigningKeyOrigin
+	}
+	var got []row
+	for _, k := range keys {
+		assert.Equal(t, k.Name, k.Policy.KeyName())
+		got = append(got, row{k.Name, k.Origin})
+	}
+	want := []row{{"acme", SigningKeyOriginProject}, {"zeta", SigningKeyOriginProject}, {"acme", SigningKeyOriginUser}}
+	if keyFilesSupported {
+		want = append(want, row{"file", SigningKeyOriginUser})
+	}
+	// Excluding the built-in registries doesn't remove the built-in keys.
+	want = append(want, row{"columnar", SigningKeyOriginBuiltin})
+	assert.Equal(t, want, got)
+
+	// The same name in two files is two keys.
+	assert.False(t, keys[0].Policy.Equal(keys[2].Policy))
+	if keyFilesSupported {
+		// A key file is read only when the key is resolved.
+		_, err := keys[3].Policy.ResolveKey()
+		assert.Error(t, err)
+	}
+
+	keys, err = ConfiguredSigningKeys(nil, nil)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	assert.Equal(t, "columnar", keys[0].Name)
+
+	project.SigningKeys["columnar"] = SigningKeyDefinition{Type: SigningKeyTypeOpenPGP, PublicKey: &armored}
+	_, err = ConfiguredSigningKeys(nil, project)
+	assert.ErrorContains(t, err, "reserved for a built-in signing key")
+	assert.ErrorContains(t, err, project.Path)
+}

@@ -475,6 +475,66 @@ type ConfiguredRegistry struct {
 	Origin   RegistryOrigin
 }
 
+// SigningKeyOrigin identifies where a signing key is defined.
+type SigningKeyOrigin string
+
+const (
+	// SigningKeyOriginProject identifies a key defined in the project's configuration.
+	SigningKeyOriginProject SigningKeyOrigin = "project"
+	// SigningKeyOriginUser identifies a key defined in the user's configuration.
+	SigningKeyOriginUser SigningKeyOrigin = "user"
+	// SigningKeyOriginBuiltin identifies a key supplied by dbc.
+	SigningKeyOriginBuiltin SigningKeyOrigin = "built-in"
+)
+
+// ConfiguredSigningKey is one signing key definition. Name is always the
+// policy's KeyName.
+type ConfiguredSigningKey struct {
+	Name   string
+	Origin SigningKeyOrigin
+	Policy SigningPolicy
+}
+
+// ConfiguredSigningKeys lists the signing key definitions of project, of
+// global and of dbc, in that order and by name within each, including keys
+// that no registry uses. A name defined in both project and global appears
+// once for each. A nil config contributes no keys; the built-in keys are
+// always listed, as excluding the built-in registries does not remove them.
+// A definition that is invalid, or a built-in key that cannot be parsed, is
+// an error. A public_key_file is not read: resolve a key's Policy to read it.
+// Each call returns a new slice.
+func ConfiguredSigningKeys(global *GlobalConfig, project *ProjectConfig) ([]ConfiguredSigningKey, error) {
+	var keys []ConfiguredSigningKey
+	add := func(defs map[string]SigningKeyDefinition, path string, isProject bool, origin SigningKeyOrigin) error {
+		policies, err := signingPoliciesFromDefinitions(defs, path, isProject)
+		if err != nil {
+			return err
+		}
+		for _, name := range slices.Sorted(maps.Keys(policies)) {
+			keys = append(keys, ConfiguredSigningKey{Name: policies[name].KeyName(), Origin: origin, Policy: policies[name]})
+		}
+		return nil
+	}
+	if project != nil {
+		if err := add(project.SigningKeys, project.Path, true, SigningKeyOriginProject); err != nil {
+			return nil, fmt.Errorf("%s: %w", project.Path, err)
+		}
+	}
+	if global != nil {
+		if err := add(global.SigningKeys, global.Path, false, SigningKeyOriginUser); err != nil {
+			return nil, fmt.Errorf("%s: %w", global.Path, err)
+		}
+	}
+	for i := range builtInSigningKeys {
+		policy, err := builtInSigningKeys[i].policy()
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, ConfiguredSigningKey{Name: policy.KeyName(), Origin: SigningKeyOriginBuiltin, Policy: policy})
+	}
+	return keys, nil
+}
+
 // mergeRegistries combines project, global, and default registries into a
 // deduplicated list in priority order: project first, then global, then
 // built-in defaults (unless excludeBuiltin is set). A registry is kept whole,

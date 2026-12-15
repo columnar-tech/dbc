@@ -1074,15 +1074,18 @@ func installRegistryTestSetup(t *testing.T) {
 
 	savedClient, savedErr, savedOnce := dbcClient, dbcClientErr, dbcClientOnce
 	savedGlobal, savedFromBaseURL := globalRegistryConfig, dbcClientFromBaseURL
+	savedStartupErr := startupRegistryConfigErr
 	t.Cleanup(func() {
 		dbcClient = savedClient
 		dbcClientErr = savedErr
 		dbcClientOnce = savedOnce
 		globalRegistryConfig = savedGlobal
 		dbcClientFromBaseURL = savedFromBaseURL
+		startupRegistryConfigErr = savedStartupErr
 	})
 	dbcClient = nil
 	dbcClientFromBaseURL = false
+	startupRegistryConfigErr = nil
 	dbcClientErr = nil
 	dbcClientOnce = &sync.Once{}
 	baseURLWarningOnce = sync.Once{}

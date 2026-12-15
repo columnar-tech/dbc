@@ -426,6 +426,7 @@ type cmds struct {
 	Sync       *SyncCmd         `arg:"subcommand" help:"Sync installed drivers with drivers in the driver list"`
 	Lock       *LockCmd         `arg:"subcommand" help:"Create or update the lock file from the driver list without installing drivers"`
 	Registry   *RegistryCmd     `arg:"subcommand" help:"Show the configured driver registries"`
+	SigningKey *SigningKeyCmd   `arg:"subcommand:signing-key" help:"Show the configured signing keys"`
 	Auth       *AuthCmd         `arg:"subcommand" help:"Manage driver registry credentials"`
 	Completion *completions.Cmd `arg:"subcommand,hidden"`
 	Quiet      bool             `arg:"-q,--quiet" help:"Suppress all output"`
@@ -589,7 +590,7 @@ func runStartup(configDir string, argv []string) startupResult {
 	}
 
 	switch sub := p.Subcommand().(type) {
-	case *AuthCmd, *LicenseCmd, *RegistryCmd, *completions.Cmd:
+	case *AuthCmd, *LicenseCmd, *RegistryCmd, *SigningKeyCmd, *completions.Cmd:
 		return startupResult{kind: startupHelpOnlyCmd, parser: p, args: args}
 	case completions.ShellImpl:
 		return startupResult{kind: startupCompletionShell, parser: p, args: args, shellScript: sub.GetScript()}

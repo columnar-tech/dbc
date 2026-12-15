@@ -223,31 +223,42 @@ func applyProjectRegistriesFromCWD() error {
 		return nil
 	}
 
+	list, err := readDriverListFromCWD()
+	if err != nil || list == nil {
+		return err
+	}
+	if err := applyProjectRegistries(*list); err != nil {
+		return err
+	}
+	if warning := projectRegistryWarning(*list); warning != "" {
+		fmt.Fprintln(os.Stderr, warning)
+	}
+	return nil
+}
+
+// readDriverListFromCWD reads and validates the dbc.toml in the current
+// working directory without taking the project lock. It returns nil when
+// there is none.
+func readDriverListFromCWD() (*DriversList, error) {
 	p, err := driverListPath("./dbc.toml")
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	f, err := os.Open(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return nil, nil
 		}
-		return fmt.Errorf("error opening driver list at %s: %w", p, err)
+		return nil, fmt.Errorf("error opening driver list at %s: %w", p, err)
 	}
 	defer f.Close()
 
 	list, err := decodeDriverList(f, p)
 	if err != nil {
-		return fmt.Errorf("error decoding driver list at %s: %w", p, err)
+		return nil, fmt.Errorf("error decoding driver list at %s: %w", p, err)
 	}
-	if err := applyProjectRegistries(list); err != nil {
-		return err
-	}
-	if warning := projectRegistryWarning(list); warning != "" {
-		fmt.Fprintln(os.Stderr, warning)
-	}
-	return nil
+	return &list, nil
 }
 
 // excludeBuiltin reports whether the driver list excludes the built-in
