@@ -366,7 +366,8 @@ func (m searchModel) FinalOutput() string {
 			// Some matched drivers exist but all are pre-release and --pre wasn't passed.
 			if !m.pre && len(m.finalDrivers) > 0 {
 				if m.pattern != nil {
-					return fmt.Sprintf("Only one or more pre-release drivers matched your pattern `%s`. To include them, use: dbc search --pre %s", m.pattern.String(), m.pattern.String())
+					pattern := m.pattern.String()
+					return fmt.Sprintf("Only one or more pre-release drivers matched your pattern `%s`. To include them, use: dbc search --pre %s", pattern, pattern)
 				}
 				return "Only pre-release drivers were found. To include them, use: dbc search --pre"
 			}
