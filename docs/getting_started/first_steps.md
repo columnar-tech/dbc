@@ -76,6 +76,7 @@ First, run [`dbc search`](../reference/cli.md#search) to find the exact name of 
 <!-- dbc-output: search -->
 ```console
 $ dbc search
+athena               An ADBC driver for Amazon Athena
 bigquery             An ADBC driver for Google BigQuery developed by the ADBC Driver Foundry
 chdb                 An embedded ADBC driver powered by ClickHouse
 clickhouse           An ADBC driver for ClickHouse developed by ClickHouse, Inc.
