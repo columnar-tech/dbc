@@ -294,7 +294,7 @@ $ dbc add <DRIVER>
 
 `--registry NAME|URL` {{ since_version('v0.4.0') }}
 
-:   Take the drivers only from this registry and record it as their [`source`](driver_list.md#source): the `name` of a `[[registries]]` entry in the driver list, or the URL of a configured registry. Without it, a driver that is already in the list keeps its source.
+:   Take the drivers only from this registry and record it as their [`source`](driver_list.md#source): the `name` of a `[[registries]]` entry in the driver list, or the URL of a configured registry. Run [`dbc registry list`](#registry) in the project's directory to see them. Without it, a driver that is already in the list keeps its source.
 
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
 
@@ -486,9 +486,9 @@ $ dbc registry list
 
 ### list
 
-List the driver registries that `dbc search`, `dbc info` and `dbc docs` resolve drivers from, in the order they are resolved. A `dbc.toml` in the current directory is included; `dbc install` uses only the user config and the built-in registries. No registry is contacted. See [Configuring registries](../concepts/driver_registry.md#configuring-registries).
+List the driver registries that `dbc search`, `dbc info` and `dbc docs` resolve drivers from, in the order they are resolved. A `dbc.toml` in the current directory is included; `dbc install` uses only the user config and the built-in registries. When `DBC_BASE_URL` is set, `dbc.toml` is not read and its registry is the only one. No registry is contacted. See [Configuring registries](../concepts/driver_registry.md#configuring-registries).
 
-Each registry shows its `name` if the configuration gives one, its URL without user information, query or fragment, where it is configured (`project`, `user`, `built-in`, or `environment` for `DBC_BASE_URL`), and its signing key with the fingerprint of the key's primary key. `STATUS` is `unavailable` when the signing key cannot be loaded, for example when its `public_key_file` is missing.
+Each registry shows its `name` if the configuration gives one, its URL without user information, query or fragment, where it is configured (`project`, `user`, `built-in`, or `environment` for `DBC_BASE_URL`), and its signing key with the fingerprint of the key's primary key. `STATUS` is `ok` when the key was loaded, `-` for an unsigned registry, and `unavailable` when the key cannot be loaded, for example when its `public_key_file` is missing; the command still succeeds. An invalid configuration fails the command.
 
 <h3>Options</h3>
 
@@ -498,7 +498,7 @@ Each registry shows its `name` if the configuration gives one, its URL without u
 
 `--quiet`, `-q`
 
-:   Suppress all output
+:   Suppress the table. Warnings, errors and `--json` output are still printed.
 
 ## auth
 

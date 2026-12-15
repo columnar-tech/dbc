@@ -73,7 +73,7 @@ type InstallCmd struct {
 	JsonStreamProgress bool               `arg:"--json-stream-progress" help:"Stream progress events as JSON lines (implies --json)"`
 	Pre                bool               `arg:"--pre" help:"Allow implicit installation of pre-release versions"`
 	InsecureNoChecksum bool               `arg:"--insecure-no-checksum" help:"Skip sha256 checksum recording (not recommended)"`
-	Registry           string             `arg:"--registry" placeholder:"NAME|URL" help:"Install the driver only from this registry: the name of a [[registries]] entry in the user config, or the URL of a configured registry"`
+	Registry           string             `arg:"--registry" placeholder:"NAME|URL" help:"Install the driver only from this registry: the name of a [[registries]] entry in the user config, or the URL of a configured registry. Run dbc registry list outside a project to see them"`
 
 	SkipPackageSignatureCheck bool `arg:"--skip-package-signature-check" help:"Skip package signature verification. The archive hash is still checked when the registry publishes one"`
 	// NoVerify is the deprecated former name of --skip-package-signature-check.

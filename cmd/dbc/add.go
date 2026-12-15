@@ -71,7 +71,7 @@ type AddCmd struct {
 	Path   string   `arg:"-p" placeholder:"FILE" default:"./dbc.toml" help:"Driver list to add to"`
 	Pre    bool     `arg:"--pre" help:"Allow pre-release versions implicitly"`
 	// Registry is stored as the source of every driver this command adds.
-	Registry string `arg:"--registry" placeholder:"NAME|URL" help:"Take the drivers only from this registry and record it as their source: the name of a [[registries]] entry in the driver list, or the URL of a configured registry. Without it, a driver keeps the source it already has"`
+	Registry string `arg:"--registry" placeholder:"NAME|URL" help:"Take the drivers only from this registry and record it as their source: the name of a [[registries]] entry in the driver list, or the URL of a configured registry (run dbc registry list in the project's directory to see them). Without it, a driver keeps the source it already has"`
 	Json     bool   `arg:"--json" help:"Print output as JSON instead of plaintext"`
 }
 

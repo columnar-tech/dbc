@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 
 	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
 )
 
@@ -117,7 +118,7 @@ public_key_file = "keys/missing.asc"
 		// the rows aren't merged.
 		{URL: "https://shared.test", Origin: "user", Signer: jsonschema.Signer{Type: "none"}},
 		{URL: "https://dbc-cdn.columnar.tech", Origin: "built-in", Signer: jsonschema.Signer{Type: "openpgp", SigningKey: "columnar", Fingerprint: columnar}},
-		{URL: "https://dbc-cdn-private.columnar.tech", Origin: "built-in", Signer: jsonschema.Signer{Type: "openpgp", SigningKey: "columnar", Fingerprint: columnar}},
+		{URL: "https://" + auth.DefaultOauthURI(), Origin: "built-in", Signer: jsonschema.Signer{Type: "openpgp", SigningKey: "columnar", Fingerprint: columnar}},
 	}, suite.registryListJSON(dir))
 
 	out := suite.runCmd(RegistryListCmd{}.GetModel())
@@ -200,4 +201,13 @@ func (suite *SubcommandTestSuite) TestRegistryListFailsOnBrokenProject() {
 	suite.Equal("registry_list_failed", resp.Code)
 	suite.Contains(resp.Message, "malformed URL")
 	suite.NotContains(out, "s3cret")
+}
+
+func (suite *SubcommandTestSuite) TestRegistryCommandParsing() {
+	t := suite.T()
+	installRegistryTestSetup(t)
+	suite.Equal(startupHelpOnlyCmd, runStartup("", []string{"registry"}).kind)
+	res := runStartup("", []string{"registry", "list", "--json"})
+	suite.Require().Equal(startupModel, res.kind)
+	suite.True(res.model.(registryListModel).jsonOutput)
 }
