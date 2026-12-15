@@ -89,7 +89,7 @@ func (f *signingKeyFile) load() (*SigningKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("public_key_file %s: %w", f.path, err)
 	}
-	key, err := NewSigningKey(data)
+	key, err := NewOpenPGPSigningKey(data)
 	if err != nil {
 		return nil, fmt.Errorf("public_key_file %s: %w", f.path, err)
 	}

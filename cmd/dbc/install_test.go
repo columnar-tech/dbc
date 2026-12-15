@@ -1050,7 +1050,7 @@ func registryWithSigning(policy dbc.SigningPolicy) func() ([]dbc.Driver, error) 
 
 func (suite *SubcommandTestSuite) TestInstallUsesTheKeyOfTheRegistry() {
 	t := suite.T()
-	other, err := dbc.NewSigningKey([]byte(armoredTestKey(t, "other")))
+	other, err := dbc.NewOpenPGPSigningKey([]byte(armoredTestKey(t, "other")))
 	suite.Require().NoError(err)
 
 	// test-driver-1 is signed with the Columnar key, so another key that its

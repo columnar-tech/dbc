@@ -107,7 +107,7 @@ func signedDriverServer(t *testing.T, archive []byte, withPackage bool, download
 
 func TestClientInstallUsesTheKeyOfTheRegistry(t *testing.T) {
 	archive, publicKey := signedTestArchive(t, "acme")
-	acme, err := dbc.NewSigningKey([]byte(publicKey))
+	acme, err := dbc.NewOpenPGPSigningKey([]byte(publicKey))
 	require.NoError(t, err)
 
 	install := func(t *testing.T, registries []dbc.Registry, opts ...dbc.InstallOption) (*config.Manifest, error) {
@@ -137,7 +137,7 @@ func TestClientInstallUsesTheKeyOfTheRegistry(t *testing.T) {
 		var downloads atomic.Int32
 		u := signedDriverServer(t, archive, true, &downloads)
 		_, otherKey := signedTestArchive(t, "other")
-		other, err := dbc.NewSigningKey([]byte(otherKey))
+		other, err := dbc.NewOpenPGPSigningKey([]byte(otherKey))
 		require.NoError(t, err)
 		_, err = install(t, []dbc.Registry{{BaseURL: u, Signing: dbc.SignWith(other)}})
 		require.ErrorContains(t, err, "signature verification failed")
@@ -157,7 +157,7 @@ func TestClientInstallUsesTheKeyOfTheRegistry(t *testing.T) {
 		var firstDownloads, secondDownloads atomic.Int32
 		first := signedDriverServer(t, archive, false, &firstDownloads)
 		second := signedDriverServer(t, archive, true, &secondDownloads)
-		copyOfAcme, err := dbc.NewSigningKey([]byte(publicKey))
+		copyOfAcme, err := dbc.NewOpenPGPSigningKey([]byte(publicKey))
 		require.NoError(t, err)
 		_, err = install(t, []dbc.Registry{{BaseURL: first, Signing: dbc.SignWith(acme)}, {BaseURL: second, Signing: dbc.SignWith(copyOfAcme)}})
 		require.NoError(t, err)

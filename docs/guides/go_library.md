@@ -120,7 +120,7 @@ built-in key; registries loaded from configuration files follow their
 registries, set it yourself:
 
 ```go
-key, err := dbc.NewSigningKey(publicKeyBytes) // one public key, armored or binary
+key, err := dbc.NewOpenPGPSigningKey(publicKeyBytes) // one public key, armored or binary
 if err != nil {
     return err
 }

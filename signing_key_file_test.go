@@ -281,7 +281,7 @@ func TestSigningOperationReadsAKeyFileOnce(t *testing.T) {
 	c, err := NewClient(WithProjectConfig(cfg))
 	require.NoError(t, err)
 	fromFile := c.Registries()[0]
-	inline, err := NewArmoredSigningKey(publicArmored(t, key))
+	inline, err := NewArmoredOpenPGPSigningKey(publicArmored(t, key))
 	require.NoError(t, err)
 	other := &Registry{BaseURL: mustParseURL("https://other.test"), Signing: SignWith(inline)}
 

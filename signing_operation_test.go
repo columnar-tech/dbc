@@ -26,7 +26,7 @@ func TestSignerIdentity(t *testing.T) {
 	var op SigningOperation
 	key := func(name string) *SigningKey {
 		t.Helper()
-		k, err := NewArmoredSigningKey(publicArmored(t, generateTestKey(t, name)))
+		k, err := NewArmoredOpenPGPSigningKey(publicArmored(t, generateTestKey(t, name)))
 		require.NoError(t, err)
 		return k
 	}
@@ -36,12 +36,12 @@ func TestSignerIdentity(t *testing.T) {
 		require.NoError(t, err)
 		return id
 	}
-	columnarCopy, err := NewArmoredSigningKey(armoredPubKey)
+	columnarCopy, err := NewArmoredOpenPGPSigningKey(armoredPubKey)
 	require.NoError(t, err)
 	acmeArmored := publicArmored(t, generateTestKey(t, "acme"))
-	acme, err := NewArmoredSigningKey(acmeArmored)
+	acme, err := NewArmoredOpenPGPSigningKey(acmeArmored)
 	require.NoError(t, err)
-	acmeCopy, err := NewArmoredSigningKey(acmeArmored)
+	acmeCopy, err := NewArmoredOpenPGPSigningKey(acmeArmored)
 	require.NoError(t, err)
 
 	columnar := identity(&Registry{BaseURL: mustParseURL("https://a.test")})
@@ -77,7 +77,7 @@ func TestSignerIdentity(t *testing.T) {
 // TestSelectRegistrySigners pins the signer check of SelectRegistry with
 // real signing policies.
 func TestSelectRegistrySigners(t *testing.T) {
-	acme, err := NewArmoredSigningKey(publicArmored(t, generateTestKey(t, "acme")))
+	acme, err := NewArmoredOpenPGPSigningKey(publicArmored(t, generateTestKey(t, "acme")))
 	require.NoError(t, err)
 	driver := func(r *Registry, versions ...string) Driver {
 		d := Driver{Path: "shared", Registry: r}

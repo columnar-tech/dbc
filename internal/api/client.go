@@ -97,7 +97,7 @@ func openPGPSigningPolicy(v map[string]any) (dbc.SigningPolicy, error) {
 	if !ok || publicKey == "" {
 		return dbc.SigningPolicy{}, fmt.Errorf("publicKey must be a nonempty string")
 	}
-	key, err := dbc.NewArmoredSigningKey(publicKey)
+	key, err := dbc.NewArmoredOpenPGPSigningKey(publicKey)
 	if err != nil {
 		return dbc.SigningPolicy{}, err
 	}
