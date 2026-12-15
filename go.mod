@@ -31,7 +31,7 @@ require (
 	github.com/cli/browser v1.3.0
 	github.com/cli/oauth v1.3.0
 	github.com/go-faster/yaml v0.4.6
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
 	github.com/mattn/go-isatty v0.0.24
 	github.com/pelletier/go-toml/v2 v2.4.3
