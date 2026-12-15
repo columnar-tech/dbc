@@ -49,6 +49,7 @@ $ dbc [OPTIONS] <COMMAND>
 <dt><a href="#remove">dbc remove</a></dt><dd><p>Remove a driver from the <a href="../../concepts/driver_list/">driver list</a></p></dd>
 <dt><a href="#sync">dbc sync</a></dt><dd><p>Install the drivers from the <a href="../../concepts/driver_list/">driver list</a></p></dd>
 <dt><a href="#lock">dbc lock</a></dt><dd><p>Create or update the lock file from the <a href="../../concepts/driver_list/">driver list</a> without installing drivers</p></dd>
+<dt><a href="#registry">dbc registry</a></dt><dd><p>Show the configured driver registries</p></dd>
 <dt><a href="#auth">dbc auth</a></dt><dd><p>Manage driver registry credentials</p></dd>
 </dl>
 
@@ -134,7 +135,7 @@ $ dbc install [OPTIONS] <DRIVER>
 
 `--registry NAME|URL` {{ since_version('v0.4.0') }}
 
-:   Install the driver only from this registry: the `name` of a `[[registries]]` entry in the user `config.toml`, or the URL of a configured registry. dbc does not fall back to another registry, and installs the package again even when the same version is already installed. See [Configuring registries](../concepts/driver_registry.md#configuring-registries).
+:   Install the driver only from this registry: the `name` of a `[[registries]]` entry in the user `config.toml`, or the URL of a configured registry. dbc does not fall back to another registry, and installs the package again even when the same version is already installed. Run [`dbc registry list`](#registry) outside a project to see these registries. See [Configuring registries](../concepts/driver_registry.md#configuring-registries).
 
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
 
@@ -468,6 +469,34 @@ $ dbc docs <DRIVER>
 :   Print the documentation URL instead of opening it in a browser
 
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
+
+:   Suppress all output
+
+## registry
+
+{{ since_version('v0.4.0') }}
+
+<h3>Usage</h3>
+
+```console
+$ dbc registry list
+```
+
+<h3>Subcommands</h3>
+
+### list
+
+List the driver registries that `dbc search`, `dbc info` and `dbc docs` resolve drivers from, in the order they are resolved. A `dbc.toml` in the current directory is included; `dbc install` uses only the user config and the built-in registries. No registry is contacted. See [Configuring registries](../concepts/driver_registry.md#configuring-registries).
+
+Each registry shows its `name` if the configuration gives one, its URL without user information, query or fragment, where it is configured (`project`, `user`, `built-in`, or `environment` for `DBC_BASE_URL`), and its signing key with the fingerprint of the key's primary key. `STATUS` is `unavailable` when the signing key cannot be loaded, for example when its `public_key_file` is missing.
+
+<h3>Options</h3>
+
+`--json`
+
+:   Print output as JSON instead of plaintext
+
+`--quiet`, `-q`
 
 :   Suppress all output
 

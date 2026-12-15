@@ -100,6 +100,11 @@ var (
 	dbcClientErr       error
 	dbcClientOnce      = &sync.Once{}
 	baseURLWarningOnce sync.Once
+	// dbcClientFromBaseURL is true when DBC_BASE_URL chose the registries
+	// of dbcClient. It's recorded with the client rather than read from the
+	// environment again, so a list of the registries labels them by the
+	// configuration they were actually built from.
+	dbcClientFromBaseURL bool
 
 	// globalRegistryConfig is loaded once at startup and reused by every client
 	// built in this process, including clients rebuilt after reading a project's
@@ -112,8 +117,8 @@ var (
 	startupRegistryConfigErr error
 )
 
-func newDefaultClient() (*dbc.Client, error) {
-	return newDBCClient(nil)
+func newDefaultClient() (builtClient, error) {
+	return buildDBCClient(nil)
 }
 
 // authHTTPClient returns an *http.Client suitable for auth flows (device-code
@@ -151,6 +156,20 @@ func setUserAgentSuffix(suffix string) {
 // Callers pass nil for process-wide operations (search, info, install);
 // project commands (add, sync, remove) pass the one parsed from dbc.toml.
 func newDBCClient(project *dbc.ProjectConfig) (*dbc.Client, error) {
+	b, err := buildDBCClient(project)
+	return b.client, err
+}
+
+// builtClient is a client together with whether DBC_BASE_URL chose its
+// registries.
+type builtClient struct {
+	client      *dbc.Client
+	fromBaseURL bool
+}
+
+// buildDBCClient builds a client as newDBCClient does, and records whether
+// DBC_BASE_URL chose its registries.
+func buildDBCClient(project *dbc.ProjectConfig) (builtClient, error) {
 	// Check DBC_BASE_URL first, so that its error isn't hidden behind a
 	// global config error.
 	var baseURL *url.URL
@@ -160,12 +179,12 @@ func newDBCClient(project *dbc.ProjectConfig) (*dbc.Client, error) {
 			// Warn now because client setup failed. The parse error may
 			// expose credentials, so it's left out.
 			warnBaseURLOverride()
-			return nil, errors.New("invalid DBC_BASE_URL: expected an absolute HTTP or HTTPS URL with a host")
+			return builtClient{}, errors.New("invalid DBC_BASE_URL: expected an absolute HTTP or HTTPS URL with a host")
 		}
 		baseURL = u
 	}
 	if startupRegistryConfigErr != nil {
-		return nil, startupRegistryConfigErr
+		return builtClient{}, startupRegistryConfigErr
 	}
 	var opts []dbc.Option
 	// The global config also carries the URL replacements, which apply even
@@ -187,7 +206,11 @@ func newDBCClient(project *dbc.ProjectConfig) (*dbc.Client, error) {
 		opts = append(opts, dbc.WithUserAgentSuffix(userAgentSuffix))
 	}
 
-	return dbc.NewClient(opts...)
+	c, err := dbc.NewClient(opts...)
+	if err != nil {
+		return builtClient{}, err
+	}
+	return builtClient{client: c, fromBaseURL: baseURL != nil}, nil
 }
 
 // setDBCClient swaps the process-wide client, so subsequent calls through
@@ -200,8 +223,9 @@ func newDBCClient(project *dbc.ProjectConfig) (*dbc.Client, error) {
 // runStartup clears ALL cached state at the start of every run, so a
 // "stale dbcClientErr after setDBCClient" scenario across runs cannot
 // happen. In-process reuse is a test-only concern and is handled there.
-func setDBCClient(c *dbc.Client) {
-	dbcClient = c
+func setDBCClient(b builtClient) {
+	dbcClient = b.client
+	dbcClientFromBaseURL = b.fromBaseURL
 }
 
 // resetClientState returns the process-wide client and global config to
@@ -210,6 +234,7 @@ func setDBCClient(c *dbc.Client) {
 // cannot leak configuration from one call to the next.
 func resetClientState() {
 	dbcClient = nil
+	dbcClientFromBaseURL = false
 	dbcClientErr = nil
 	dbcClientOnce = &sync.Once{}
 	baseURLWarningOnce = sync.Once{}
@@ -223,7 +248,9 @@ func initDBCClient() error {
 		// Re-check dbcClient — a project command may have already built one
 		// via applyProjectRegistries before the lazy path was first hit.
 		if dbcClient == nil {
-			dbcClient, dbcClientErr = newDefaultClient()
+			var b builtClient
+			b, dbcClientErr = newDefaultClient()
+			setDBCClient(b)
 		}
 	})
 	return dbcClientErr
@@ -398,6 +425,7 @@ type cmds struct {
 	Remove     *RemoveCmd       `arg:"subcommand" help:"Remove a driver from the driver list"`
 	Sync       *SyncCmd         `arg:"subcommand" help:"Sync installed drivers with drivers in the driver list"`
 	Lock       *LockCmd         `arg:"subcommand" help:"Create or update the lock file from the driver list without installing drivers"`
+	Registry   *RegistryCmd     `arg:"subcommand" help:"Show the configured driver registries"`
 	Auth       *AuthCmd         `arg:"subcommand" help:"Manage driver registry credentials"`
 	Completion *completions.Cmd `arg:"subcommand,hidden"`
 	Quiet      bool             `arg:"-q,--quiet" help:"Suppress all output"`
@@ -561,7 +589,7 @@ func runStartup(configDir string, argv []string) startupResult {
 	}
 
 	switch sub := p.Subcommand().(type) {
-	case *AuthCmd, *LicenseCmd, *completions.Cmd:
+	case *AuthCmd, *LicenseCmd, *RegistryCmd, *completions.Cmd:
 		return startupResult{kind: startupHelpOnlyCmd, parser: p, args: args}
 	case completions.ShellImpl:
 		return startupResult{kind: startupCompletionShell, parser: p, args: args, shellScript: sub.GetScript()}
@@ -714,11 +742,11 @@ func currentClient() (*dbc.Client, error) {
 		return nil, fmt.Errorf("failed to initialize client: %w", err)
 	}
 	if dbcClient == nil {
-		c, err := newDefaultClient()
+		b, err := newDefaultClient()
 		if err != nil {
 			return nil, fmt.Errorf("failed to initialize client: %w", err)
 		}
-		setDBCClient(c)
+		setDBCClient(b)
 	}
 	return dbcClient, nil
 }

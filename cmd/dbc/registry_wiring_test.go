@@ -1052,7 +1052,7 @@ func TestStartupEmptyGlobalLeavesNoRegistries(t *testing.T) {
 
 	globalRegistryConfig = &dbc.GlobalConfig{ExcludeBuiltinRegistries: true}
 
-	c, err := newDefaultClient()
+	c, err := newDBCClient(nil)
 	require.NoError(t, err)
 	assert.Empty(t, c.Registries())
 
@@ -1073,14 +1073,16 @@ func installRegistryTestSetup(t *testing.T) {
 	t.Setenv("ADBC_DRIVER_PATH", t.TempDir())
 
 	savedClient, savedErr, savedOnce := dbcClient, dbcClientErr, dbcClientOnce
-	savedGlobal := globalRegistryConfig
+	savedGlobal, savedFromBaseURL := globalRegistryConfig, dbcClientFromBaseURL
 	t.Cleanup(func() {
 		dbcClient = savedClient
 		dbcClientErr = savedErr
 		dbcClientOnce = savedOnce
 		globalRegistryConfig = savedGlobal
+		dbcClientFromBaseURL = savedFromBaseURL
 	})
 	dbcClient = nil
+	dbcClientFromBaseURL = false
 	dbcClientErr = nil
 	dbcClientOnce = &sync.Once{}
 	baseURLWarningOnce = sync.Once{}

@@ -556,3 +556,30 @@ func TestGlobalConfigSigningPolicy(t *testing.T) {
 	_, err = none.SigningPolicy("acme")
 	assert.ErrorContains(t, err, "not defined in [signing_keys] of the user config")
 }
+
+func TestSigningPolicyKeyName(t *testing.T) {
+	armored := publicArmored(t, generateTestKey(t, "acme"))
+	keyFile := "acme.asc"
+	cfg := &GlobalConfig{
+		SigningKeys: map[string]SigningKeyDefinition{
+			"acme": {Type: SigningKeyTypeOpenPGP, PublicKey: &armored},
+			"file": {Type: SigningKeyTypeOpenPGP, PublicKeyFile: &keyFile},
+		},
+		Path: filepath.Join(t.TempDir(), "config.toml"),
+	}
+	names := []string{"acme", "columnar"}
+	if keyFilesSupported {
+		names = append(names, "file")
+	}
+	for _, name := range names {
+		policy, err := cfg.SigningPolicy(name)
+		require.NoError(t, err, name)
+		assert.Equal(t, name, policy.KeyName())
+	}
+
+	key, err := NewOpenPGPSigningKey([]byte(armored))
+	require.NoError(t, err)
+	assert.Equal(t, "columnar", SigningPolicy{}.KeyName())
+	assert.Empty(t, SignWith(key).KeyName())
+	assert.Empty(t, Unsigned().KeyName())
+}

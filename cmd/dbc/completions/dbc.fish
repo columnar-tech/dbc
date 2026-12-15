@@ -59,6 +59,7 @@ complete -f -c dbc -n '__fish_dbc_needs_command' -a 'search' -d 'Search for driv
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'remove' -d 'Remove a driver from the driver list'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'info' -d 'Get detailed information about a specific driver'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'docs' -d 'Open driver documentation in a web browser'
+complete -f -c dbc -n '__fish_dbc_needs_command' -a 'registry' -d 'Show the configured driver registries'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'completion' -d 'Generate shell completions'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'auth' -d 'Authenticate with a driver registry'
 
@@ -146,6 +147,38 @@ complete -f -c dbc -n '__fish_dbc_using_subcommand completion' -l help -d 'Help'
 complete -f -c dbc -n '__fish_dbc_using_subcommand completion' -a 'bash' -d 'Generate autocompletion script for bash'
 complete -f -c dbc -n '__fish_dbc_using_subcommand completion' -a 'zsh' -d 'Generate autocompletion script for zsh'
 complete -f -c dbc -n '__fish_dbc_using_subcommand completion' -a 'fish' -d 'Generate autocompletion script for fish'
+
+# Helper function to check if we're using registry subcommand and need a nested subcommand
+function __fish_dbc_registry_needs_subcommand
+    set -l cmd (__fish_dbc_tokens)
+    if test (count $cmd) -eq 2
+        if test $cmd[2] = "registry"
+            return 0
+        end
+    end
+    return 1
+end
+
+# Helper function to check if we're using a specific registry subcommand
+function __fish_dbc_registry_using_subcommand
+    set -l cmd (__fish_dbc_tokens)
+    if test (count $cmd) -gt 2
+        if test $cmd[2] = "registry" -a $argv[1] = $cmd[3]
+            return 0
+        end
+    end
+    return 1
+end
+
+# registry subcommand
+complete -f -c dbc -n '__fish_dbc_using_subcommand registry' -s h -d 'Help'
+complete -f -c dbc -n '__fish_dbc_using_subcommand registry' -l help -d 'Help'
+complete -f -c dbc -n '__fish_dbc_registry_needs_subcommand' -a 'list' -d 'List the driver registries in use'
+
+# registry list subcommand
+complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -s h -d 'Help'
+complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -l help -d 'Help'
+complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -l json -d 'Print output as JSON instead of plaintext'
 
 # Helper function to check if we're using auth subcommand and need a nested subcommand
 function __fish_dbc_auth_needs_subcommand

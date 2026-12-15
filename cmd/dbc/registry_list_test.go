@@ -1,0 +1,203 @@
+// Copyright 2026 Columnar Technologies Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+
+	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/internal/jsonschema"
+)
+
+// columnarFingerprint is the fingerprint of the built-in Columnar key.
+func (suite *SubcommandTestSuite) columnarFingerprint() string {
+	key, err := dbc.ColumnarSigningKey()
+	suite.Require().NoError(err)
+	return key.Fingerprint()
+}
+
+// registryListJSON runs `dbc registry list --json` in dir and returns its
+// registries.
+func (suite *SubcommandTestSuite) registryListJSON(dir string) []jsonschema.RegistryListEntry {
+	suite.T().Chdir(dir)
+	out := suite.runCmd(RegistryListCmd{Json: true}.GetModel())
+	var env jsonschema.Envelope
+	suite.Require().NoError(json.Unmarshal([]byte(out), &env), out)
+	suite.Require().Equal("registry.list.results", env.Kind, out)
+	var resp jsonschema.RegistryListResponse
+	suite.Require().NoError(json.Unmarshal(env.Payload, &resp))
+	suite.Require().NotNil(resp.Registries, "the array is always present")
+	return resp.Registries
+}
+
+func (suite *SubcommandTestSuite) TestRegistryListShowsRegistriesInResolutionOrder() {
+	t := suite.T()
+	installRegistryTestSetup(t)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+	}))
+	defer server.Close()
+
+	armored := armoredTestKey(t, "acme")
+	acme, err := dbc.NewOpenPGPSigningKey([]byte(armored))
+	suite.Require().NoError(err)
+	suite.Require().Empty(loadStartupRegistryConfig(writeUserConfig(t, fmt.Sprintf(`
+[[registries]]
+url = "https://user:s3cret@user.test/r?token=s3cret"
+name = "acme"
+signing_key = "acme"
+
+[[registries]]
+url = "https://shared.test?"
+signing_key = false
+
+[[registries]]
+url = "https://columnar.test"
+name = "shadowed"
+signing_key = "columnar"
+
+[signing_keys.acme]
+type = "openpgp"
+public_key = '''
+%s'''
+`, armored))))
+
+	dir := t.TempDir()
+	suite.Require().NoError(os.WriteFile(filepath.Join(dir, "dbc.toml"), []byte(fmt.Sprintf(`
+[[registries]]
+url = %q
+name = "local"
+signing_key = "missing-file"
+
+[[registries]]
+url = "https://shared.test"
+signing_key = false
+
+[[registries]]
+url = "https://columnar.test"
+signing_key = "columnar"
+
+[signing_keys.missing-file]
+type = "openpgp"
+public_key_file = "keys/missing.asc"
+
+[drivers]
+`, server.URL)), 0o644))
+
+	columnar := suite.columnarFingerprint()
+	unavailable := &jsonschema.ErrorResponse{Code: "signing_key_unavailable", Message: "The signing key could not be loaded."}
+	suite.Equal([]jsonschema.RegistryListEntry{
+		{Name: "local", URL: server.URL, Origin: "project", Signer: jsonschema.Signer{Type: "openpgp", SigningKey: "missing-file"}, Error: unavailable},
+		{URL: "https://shared.test", Origin: "project", Signer: jsonschema.Signer{Type: "none"}},
+		// The project's declaration of a registry the user config also
+		// declares wins, so its name isn't shown.
+		{URL: "https://columnar.test", Origin: "project", Signer: jsonschema.Signer{Type: "openpgp", SigningKey: "columnar", Fingerprint: columnar}},
+		{Name: "acme", URL: "https://user.test/r", Origin: "user", Signer: jsonschema.Signer{Type: "openpgp", SigningKey: "acme", Fingerprint: acme.Fingerprint()}},
+		// A trailing "?" makes another registry: it's shown the same, but
+		// the rows aren't merged.
+		{URL: "https://shared.test", Origin: "user", Signer: jsonschema.Signer{Type: "none"}},
+		{URL: "https://dbc-cdn.columnar.tech", Origin: "built-in", Signer: jsonschema.Signer{Type: "openpgp", SigningKey: "columnar", Fingerprint: columnar}},
+		{URL: "https://dbc-cdn-private.columnar.tech", Origin: "built-in", Signer: jsonschema.Signer{Type: "openpgp", SigningKey: "columnar", Fingerprint: columnar}},
+	}, suite.registryListJSON(dir))
+
+	out := suite.runCmd(RegistryListCmd{}.GetModel())
+	suite.NotContains(out, "s3cret")
+	lines := strings.Split(out, "\n")
+	suite.Require().Len(lines, 8)
+	suite.Equal([]string{"NAME", "URL", "ORIGIN", "SIGNER", "FINGERPRINT", "STATUS"}, strings.Fields(lines[0]))
+	suite.Equal([]string{"local", server.URL, "project", "openpgp", "(missing-file)", "-", "unavailable"}, strings.Fields(lines[1]))
+	suite.Equal([]string{"-", "https://shared.test", "project", "unsigned", "-", "-"}, strings.Fields(lines[2]))
+	suite.Equal([]string{"acme", "https://user.test/r", "user", "openpgp", "(acme)", acme.Fingerprint(), "ok"}, strings.Fields(lines[4]))
+
+	suite.Zero(requests.Load(), "listing fetches no index")
+}
+
+func (suite *SubcommandTestSuite) TestRegistryListEmpty() {
+	t := suite.T()
+	installRegistryTestSetup(t)
+	suite.Require().Empty(loadStartupRegistryConfig(writeUserConfig(t, "exclude_builtin_registries = true\n")))
+
+	suite.Empty(suite.registryListJSON(t.TempDir()))
+	var out string
+	stderr := captureStderr(suite, func() {
+		out = suite.runCmd(RegistryListCmd{}.GetModel())
+	})
+	suite.Empty(out)
+	suite.Contains(stderr, "No driver registries are configured.")
+}
+
+// DBC_BASE_URL replaces every registry, so dbc.toml isn't read, even when
+// it's broken, and the one registry is labeled by where it came from.
+func (suite *SubcommandTestSuite) TestRegistryListWithBaseURL() {
+	t := suite.T()
+	installRegistryTestSetup(t)
+	t.Setenv("DBC_BASE_URL", "https://user:s3cret@env.test/r?token=s3cret")
+	dir := t.TempDir()
+	suite.Require().NoError(os.WriteFile(filepath.Join(dir, "dbc.toml"), []byte("[[registries"), 0o644))
+
+	var entries []jsonschema.RegistryListEntry
+	stderr := captureStderr(suite, func() {
+		entries = suite.registryListJSON(dir)
+	})
+	suite.Equal([]jsonschema.RegistryListEntry{{
+		URL:    "https://env.test/r",
+		Origin: "environment",
+		Signer: jsonschema.Signer{Type: "openpgp", SigningKey: "columnar", Fingerprint: suite.columnarFingerprint()},
+	}}, entries)
+	suite.Equal(1, strings.Count(stderr, "DBC_BASE_URL is deprecated"))
+	suite.NotContains(stderr, "s3cret")
+}
+
+// A client built for another purpose, such as checking a dbc.toml, doesn't
+// change how the process-wide client's registries are labeled.
+func (suite *SubcommandTestSuite) TestRegistryListOriginFollowsProcessClient() {
+	t := suite.T()
+	installRegistryTestSetup(t)
+	suite.Require().NoError(initDBCClient())
+	suite.False(dbcClientFromBaseURL)
+
+	t.Setenv("DBC_BASE_URL", "https://env.test")
+	_, err := newDBCClient(nil)
+	suite.Require().NoError(err)
+	suite.False(dbcClientFromBaseURL)
+	suite.Equal(dbc.RegistryOriginBuiltin, dbcClient.ConfiguredRegistries()[0].Origin)
+}
+
+func (suite *SubcommandTestSuite) TestRegistryListFailsOnBrokenProject() {
+	t := suite.T()
+	installRegistryTestSetup(t)
+	dir := t.TempDir()
+	suite.Require().NoError(os.WriteFile(filepath.Join(dir, "dbc.toml"),
+		[]byte("[[registries]]\nurl = \"https://user:s3cret@bad host/\"\n"), 0o644))
+	t.Chdir(dir)
+
+	out := suite.runCmdErr(RegistryListCmd{Json: true}.GetModel())
+	var env jsonschema.Envelope
+	suite.Require().NoError(json.Unmarshal([]byte(out), &env), out)
+	suite.Equal("error", env.Kind)
+	var resp jsonschema.ErrorResponse
+	suite.Require().NoError(json.Unmarshal(env.Payload, &resp))
+	suite.Equal("registry_list_failed", resp.Code)
+	suite.Contains(resp.Message, "malformed URL")
+	suite.NotContains(out, "s3cret")
+}

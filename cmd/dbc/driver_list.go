@@ -193,11 +193,11 @@ func applyProjectRegistries(list DriversList) error {
 	if project == nil {
 		return nil
 	}
-	c, err := newDBCClient(project)
+	b, err := buildDBCClient(project)
 	if err != nil {
 		return fmt.Errorf("error configuring project registries: %w", err)
 	}
-	setDBCClient(c)
+	setDBCClient(b)
 	return nil
 }
 
