@@ -85,7 +85,8 @@ func (p SigningPolicy) validate() error {
 // identical, so a new subkey or revocation of the same primary key makes
 // them differ. Two keys read from files are the same when the paths are; the
 // files are not read. The name of the definition a key came from does not
-// matter.
+// matter. A structurally invalid policy, such as SignWith(nil), compares
+// unequal to every policy, including itself.
 func (p SigningPolicy) Equal(q SigningPolicy) bool {
 	if p.kind == signingDefault && q.kind == signingDefault {
 		return true
@@ -142,10 +143,9 @@ func (p SigningPolicy) sameKeyWithoutFiles(q SigningPolicy) (bool, error) {
 // String describes the policy for messages using the key definition name
 // when available. The zero value uses the name of the default key.
 func (p SigningPolicy) String() string {
-	if p.kind == signingDefault {
-		return fmt.Sprintf("signing key %q", defaultSigningKey.name)
-	}
 	switch p.kind {
+	case signingDefault:
+		return fmt.Sprintf("signing key %q", defaultSigningKey.name)
 	case signingUnsigned:
 		return "unsigned"
 	case signingWithKey, signingFromFile:
