@@ -38,7 +38,8 @@ type RegistryListCmd struct {
 
 func (RegistryListCmd) Description() string {
 	return "List the driver registries that search, info and docs resolve drivers from, in the order they are resolved.\n" +
-		"A dbc.toml in the current directory is included; dbc install uses only the user config and the built-in registries."
+		"A dbc.toml in the current directory is included; dbc install uses only the user config and the built-in registries.\n" +
+		"When DBC_BASE_URL is set, dbc.toml is skipped and only the registry it names is listed."
 }
 
 func (c RegistryListCmd) GetModel() tea.Model {
