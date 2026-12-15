@@ -497,7 +497,7 @@ func (suite *SubcommandTestSuite) TestSearchOnlyPreReleaseDriversFoundNoPattern(
 		}
 		return slices.DeleteFunc(drivers, func(d dbc.Driver) bool { return d.Path != "test-driver-only-pre" }), nil
 	}
-	m := SearchCmd{}.GetModelCustom(baseModel{getDriverRegistry: onlyPre, downloadPkg: downloadTestPkg})
+	m := SearchCmd{}.GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(onlyPre), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 	suite.Equal("Only pre-release drivers were found. To include them, use: dbc search --pre", out)
 }
