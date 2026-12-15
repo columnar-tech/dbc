@@ -165,7 +165,7 @@ func TestLoadProjectConfigSigningKeyErrors(t *testing.T) {
 		{"table", registry("{ name = \"acme\" }"), "not map[string]interface {}"},
 		{"columnar defined", def("columnar", openpgp), "reserved"},
 		{"missing type", def("acme", "public_key = "+tomlString(armored)), "type is required"},
-		{"unknown type", def("acme", "type = \"minisign\"\npublic_key = \"x\""), `unsupported type "minisign"`},
+		{"unknown type", def("acme", "type = \"minisign\"\npublic_key = \"x\""), `unsupported type; the supported type is "openpgp"`},
 		{"no key", def("acme", `type = "openpgp"`), "exactly one of public_key and public_key_file"},
 		{"both inputs", def("acme", openpgp+"\npublic_key_file = \"acme.asc\""), "exactly one of public_key and public_key_file"},
 		{"empty key", def("acme", "type = \"openpgp\"\npublic_key = \"\""), "public_key must not be empty"},
@@ -546,7 +546,7 @@ func TestGlobalConfigSigningPolicy(t *testing.T) {
 	for name, msg := range map[string]string{
 		"":        "must not be empty",
 		"missing": "not defined in [signing_keys] of the user config",
-		"bad":     `unsupported type "minisign"`,
+		"bad":     `unsupported type; the supported type is "openpgp"`,
 	} {
 		_, err := cfg.SigningPolicy(name)
 		assert.ErrorContains(t, err, msg, name)

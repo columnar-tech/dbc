@@ -22,7 +22,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/pelletier/go-toml/v2"
@@ -301,7 +303,8 @@ func signingPolicyFromDefinition(name string, def SigningKeyDefinition, path str
 	case def.Type == "":
 		return SigningPolicy{}, fmt.Errorf("type is required; the supported type is %q", SigningKeyTypeOpenPGP)
 	case def.Type != SigningKeyTypeOpenPGP:
-		return SigningPolicy{}, fmt.Errorf("unsupported type %q; the supported type is %q", def.Type, SigningKeyTypeOpenPGP)
+		// The value isn't repeated: it can be anything pasted by mistake.
+		return SigningPolicy{}, fmt.Errorf("unsupported type; the supported type is %q", SigningKeyTypeOpenPGP)
 	case (def.PublicKey == nil) == (def.PublicKeyFile == nil):
 		return SigningPolicy{}, errors.New("exactly one of public_key and public_key_file must be set")
 	case def.PublicKey != nil && *def.PublicKey == "":
@@ -332,6 +335,18 @@ func lookupSigningPolicy(name string, policies map[string]SigningPolicy) (Signin
 	return SigningPolicy{}, false, nil
 }
 
+// keyNameForMessage returns name quoted and followed by a space when it looks
+// like a key name, and "" otherwise, so that a value pasted by mistake, such
+// as a URL with credentials or a key, isn't repeated in a message.
+func keyNameForMessage(name string) string {
+	if len(name) > 64 || strings.IndexFunc(name, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-_.", r)
+	}) >= 0 {
+		return ""
+	}
+	return strconv.Quote(name) + " "
+}
+
 // entrySigningPolicy returns the policy that a registry entry's signing_key
 // selects, looking a name up in the same file or among built-in keys.
 func entrySigningPolicy(value any, policies map[string]SigningPolicy) (SigningPolicy, error) {
@@ -349,7 +364,7 @@ func entrySigningPolicy(value any, policies map[string]SigningPolicy) (SigningPo
 		}
 		policy, ok, err := lookupSigningPolicy(v, policies)
 		if !ok {
-			return SigningPolicy{}, fmt.Errorf("signing_key %q is not defined in [signing_keys] of the same file or among built-in keys", v)
+			return SigningPolicy{}, fmt.Errorf("signing_key %sis not defined in [signing_keys] of the same file or among built-in keys", keyNameForMessage(v))
 		}
 		return policy, err
 	default:

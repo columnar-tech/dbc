@@ -1061,6 +1061,16 @@ func TestConfigLoadErrorsOmitURLCredentials(t *testing.T) {
 		{name: "malformed URL", toml: "[[registries]]\nurl = \"https://user:s3cret@example.test/%zz\"\n", want: "malformed URL"},
 		{name: "unsupported scheme", toml: "[[registries]]\nurl = \"ftp://user:s3cret@example.test/\"\n", want: "scheme must be http or https"},
 		{name: "relative URL", toml: "[[registries]]\nurl = \"relative/path?token=s3cret\"\n", want: "missing host"},
+		{
+			name: "URL pasted as a key type",
+			toml: "[signing_keys.k]\ntype = \"https://user:s3cret@example.test/\"\npublic_key = \"x\"\n",
+			want: `signing key "k": unsupported type`,
+		},
+		{
+			name: "URL pasted as a signing_key reference",
+			toml: "[[registries]]\nurl = \"https://example.test\"\nsigning_key = \"https://user:s3cret@keys.test/?token=s3cret\"\n",
+			want: "registry https://example.test: signing_key is not defined",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
