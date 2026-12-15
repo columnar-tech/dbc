@@ -65,10 +65,10 @@ package main
 // registry.count requires exactly that many entries; zero selects no registries.
 // Without registry.count, the count is inferred from the indexed entries.
 // Set registry.0.url for a single registry. An explicit list ignores both
-// registry_config and project_file. Otherwise global
-// and project registries follow CLI precedence, falling back to dbc's built-in
-// registries. Loading a config file can fail client creation; unlike the CLI,
-// bindings have no construction warning channel.
+// registry_config and project_file. Otherwise global and project registries
+// follow CLI precedence, falling back to dbc's built-in registries. Loading a
+// config file can fail client creation; unlike the CLI, bindings have no
+// construction warning channel.
 // Credentials for hosts other than an injected credential's host fall back to
 // the credential store unless credential_store is "none".
 // With "none", an injected credential's refreshed token is never written to
