@@ -488,7 +488,9 @@ $ dbc registry list
 
 List the driver registries that `dbc search`, `dbc info` and `dbc docs` resolve drivers from, in the order they are resolved. A `dbc.toml` in the current directory is included; `dbc install` uses only the user config and the built-in registries. When `DBC_BASE_URL` is set, `dbc.toml` is skipped and only the registry that `DBC_BASE_URL` names is listed. No registry is contacted. See [Configuring registries](../concepts/driver_registry.md#configuring-registries).
 
-Each registry shows its `name` if the configuration gives one, its URL without user information, query or fragment, where it is configured (`project`, `user`, `built-in`, or `environment` for `DBC_BASE_URL`), and its signing key with the fingerprint of the key's primary key. `STATUS` is `ok` when the key was loaded, `-` for an unsigned registry, and `unavailable` when the key cannot be loaded, for example when its `public_key_file` is missing; the command still succeeds. An invalid configuration fails the command.
+Each registry shows its `name` if the configuration gives one, its URL without user information, query or fragment, where it is configured (`project`, `user`, `built-in`, or `environment` for `DBC_BASE_URL`), and its signing key with the fingerprint of the key's primary key. Registries that differ only in user information or query parameters appear with the same URL. If both are in use, `--registry` cannot select either one, even by name. Keep only one configured.
+
+`STATUS` is `ok` when the key was loaded, `-` for an unsigned registry, and `unavailable` when the key cannot be loaded, for example when its `public_key_file` is missing; the command still succeeds. An invalid configuration fails the command.
 
 <h3>Options</h3>
 
