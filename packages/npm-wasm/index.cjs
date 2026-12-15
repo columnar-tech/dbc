@@ -56,7 +56,6 @@ function normalizeLocation(loc) {
 
 function clientConfig(opts) {
   return JSON.stringify({
-    baseURL: opts.baseURL || "",
     registries: opts.registries,
     registryConfig: opts.registryConfig,
     projectFile: opts.projectFile ? normalizeLocation(opts.projectFile) : "",

@@ -176,7 +176,10 @@ fn unrepresentable_arguments_are_invalid() {
         Client::with_config(&ClientConfig::default().registry_config(RegistryConfig::None).project_file(&bad)),
         Err(Error::InvalidArgument(_))
     ));
-    assert!(Client::with_config(&ClientConfig::default().base_url(common::serve()).project_file(&bad)).is_ok());
+    let explicit = ClientConfig::default()
+        .registries(vec![Registry::new(common::serve())])
+        .project_file(&bad);
+    assert!(Client::with_config(&explicit).is_ok());
 
     for credential in [
         Credential { registry_url: "http://a\0b".into(), ..Default::default() },
@@ -272,11 +275,6 @@ fn explicit_empty_registry_list_disables_registries() {
 #[test]
 fn explicit_registry_options_are_validated() {
     let Some(_root) = isolated("explicit_registry_options_are_validated") else { return };
-    let url = common::serve();
-    let conflict = ClientConfig::default().base_url(&url).registries(vec![Registry::new(&url)]);
-    assert!(matches!(Client::with_config(&conflict), Err(Error::Dbc(_))));
-    let conflict = ClientConfig::default().base_url(&url).registries(vec![]);
-    assert!(matches!(Client::with_config(&conflict), Err(Error::Dbc(_))));
     let invalid = ClientConfig::default().registries(vec![Registry::new("http://\u{1}")]);
     assert!(matches!(Client::with_config(&invalid), Err(Error::Dbc(_))));
 }
@@ -323,15 +321,13 @@ fn config_errors_fail_unless_explicit_registries_override_files() {
     fs::write(&malformed, "registries = [").unwrap();
     assert!(matches!(Client::with_config(&config.project_file(&malformed)), Err(Error::Dbc(_))));
 
-    for explicit in [
-        ClientConfig::default().base_url(common::serve()),
-        ClientConfig::default().registries(vec![Registry::new(common::serve())]),
-    ] {
-        let client = Client::with_config(&explicit.project_file(&missing)).unwrap();
-        let result = client.search("test-driver-1").unwrap();
-        assert_eq!(result.drivers.len(), 1, "{result:?}");
-        assert_eq!(result.warning, None);
-    }
+    let explicit = ClientConfig::default()
+        .registries(vec![Registry::new(common::serve())])
+        .project_file(&missing);
+    let client = Client::with_config(&explicit).unwrap();
+    let result = client.search("test-driver-1").unwrap();
+    assert_eq!(result.drivers.len(), 1, "{result:?}");
+    assert_eq!(result.warning, None);
 }
 
 #[test]
@@ -357,7 +353,7 @@ fn login_logout_persist_and_remove_token_credentials() {
     }
     assert!(!saved.contains("old-token"));
 
-    let cfg = ClientConfig::default().base_url(&url);
+    let cfg = ClientConfig::default().registries(vec![Registry::new(&url)]);
     let result = Client::with_config(&cfg).unwrap().search("private-driver").unwrap();
     assert_eq!(result.drivers.len(), 1, "{result:?}");
     assert_eq!(result.warning, None);
@@ -393,7 +389,7 @@ fn injected_credentials_override_their_host_and_fall_back_for_others() {
         token: Some("other-token".into()),
         ..Default::default()
     };
-    let cfg = ClientConfig::default().base_url(&url).credential(unrelated);
+    let cfg = ClientConfig::default().registries(vec![Registry::new(&url)]).credential(unrelated);
     assert_eq!(Client::with_config(&cfg).unwrap().search("private-driver").unwrap().drivers.len(), 1);
     assert!(Client::with_config(&cfg.clone().credential_store(CredentialStore::None))
         .unwrap()

@@ -91,7 +91,7 @@ async function testAuthRegistries(loadDbc, root, worker) {
     await client.close();
   }, { message: pattern });
   const assertAuthorization = async (opts, expected) => {
-    const client = await open({ baseURL: one, ...opts });
+    const client = await open({ registries: [{ url: one }], ...opts });
     try {
       authorizations.length = 0;
       await client.search();
@@ -143,14 +143,13 @@ async function testAuthRegistries(loadDbc, root, worker) {
       await rejectsConfig({ registries: [{ url: one, signingKey }] }, /^dbc-wasm:.*invalid registries\[0\]\.signingKey:/);
     }
     await search({ registries: [], registryConfig: "default", projectFile: missingProject }, []);
-    await search({ baseURL: one, registryConfig: "default", projectFile: missingProject }, ["fixture-one"]);
-    await rejectsConfig({ baseURL: one, registries: [{ url: two }] }, /^dbc-wasm:.*baseURL/);
-    await rejectsConfig({ baseURL: one, registries: [] }, /^dbc-wasm:.*baseURL/);
+    // Removed options are ignored by the loader, like any unknown property.
+    await search({ baseURL: one, registries: [{ url: two }] }, ["fixture-two"]);
     await rejectsConfig({ registries: [{ url: "http://\u0000" }] }, /^dbc-wasm:/);
-    await rejectsConfig({ baseURL: one, credentialStore: "invalid" }, /^dbc-wasm:.*credentialStore/);
+    await rejectsConfig({ registries: [{ url: one }], credentialStore: "invalid" }, /^dbc-wasm:.*credentialStore/);
     for (const value of [false, 0]) {
-      await rejectsConfig({ baseURL: one, registryConfig: value }, /^dbc-wasm:.*invalid client config.*registryConfig/);
-      await rejectsConfig({ baseURL: one, credentialStore: value }, /^dbc-wasm:.*invalid client config.*credentialStore/);
+      await rejectsConfig({ registries: [{ url: one }], registryConfig: value }, /^dbc-wasm:.*invalid client config.*registryConfig/);
+      await rejectsConfig({ registries: [{ url: one }], credentialStore: value }, /^dbc-wasm:.*invalid client config.*credentialStore/);
     }
 
     // A disabled store must not read even a malformed credential file. This is
@@ -161,7 +160,7 @@ async function testAuthRegistries(loadDbc, root, worker) {
     fs.unlinkSync(credentialFile);
 
     // Disabling authentication fallback must not disable explicit store operations.
-    const client = await open({ baseURL: one, credentialStore: "none" });
+    const client = await open({ registries: [{ url: one }], credentialStore: "none" });
     const credential = { registryURL: one, authURI: `${base}/oauth`, token: "stored-first" };
     try {
       assert.strictEqual(await client.login(credential), undefined);
@@ -212,11 +211,11 @@ async function testAuthRegistries(loadDbc, root, worker) {
 
     // Long-lived runtimes may cache lookups, but mutations must merge the latest
     // disk contents so independent clients never lose or resurrect other hosts.
-    const first = await open({ baseURL: one, credentialStore: "none" });
+    const first = await open({ registries: [{ url: one }], credentialStore: "none" });
     let second;
     const other = { registryURL: "https://other.example.test", authURI: "https://other.example.test", token: "other-host-token" };
     try {
-      second = await open({ baseURL: one, credentialStore: "none" });
+      second = await open({ registries: [{ url: one }], credentialStore: "none" });
       await first.login({ ...credential, token: "first-host-token" });
       await second.login(other);
       await first.login({ ...credential, token: "updated-first-host-token" });

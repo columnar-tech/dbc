@@ -16,18 +16,14 @@ use std::path::PathBuf;
 /// Client configuration. By default, loads the user's global `config.toml`
 /// and uses credentials stored by [`login`](crate::login) or `dbc auth login`.
 ///
-/// Build with [`ClientConfig::default()`] and the option methods. A nonempty
-/// [`base_url`](Self::base_url) or explicit [`registries`](Self::registries)
-/// list (including an empty list) replaces all file-based registry configuration;
-/// setting both is an error. Without either, project registries take priority
-/// over global registries, then dbc's built-in registries. Configuration load
+/// Build with [`ClientConfig::default()`] and the option methods. An explicit
+/// [`registries`](Self::registries) list, including an empty list, replaces
+/// file-based registry configuration. Otherwise, project registries take
+/// priority over global registries, then dbc's built-in registries. Configuration
 /// errors are returned by [`Client::with_config`](crate::Client::with_config).
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct ClientConfig {
-    /// A single explicit registry URL; an empty string is treated as omitted.
-    /// A nonempty value is mutually exclusive with `registries`.
-    pub base_url: Option<String>,
     /// Explicit registries, used verbatim. `Some(vec![])` disables all
     /// registries; `None` uses configuration files and built-in registries.
     pub registries: Option<Vec<Registry>>,
@@ -43,16 +39,9 @@ pub struct ClientConfig {
 }
 
 impl ClientConfig {
-    /// Use a single nonempty registry URL, ignoring global and project
-    /// configuration. An empty string is treated as omitted.
-    pub fn base_url(mut self, url: impl Into<String>) -> Self {
-        self.base_url = Some(url.into());
-        self
-    }
-
     /// Use an explicit registry list instead of global and project
     /// configuration. An empty list disables all registries.
-    /// Must not be combined with a nonempty `base_url`.
+    /// Pass a one-entry list to use a single registry.
     pub fn registries(mut self, registries: Vec<Registry>) -> Self {
         self.registries = Some(registries);
         self
@@ -65,8 +54,7 @@ impl ClientConfig {
     }
 
     /// Load `registries` and `exclude_builtin_registries` from a project `dbc.toml`.
-    /// A missing or invalid file is an error unless explicit registries
-    /// (or a nonempty `base_url`) override it.
+    /// A missing or invalid file is an error unless explicit registries override it.
     pub fn project_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.project_file = Some(path.into());
         self

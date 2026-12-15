@@ -19,7 +19,6 @@
 
 pub const DBC_OK: i32 = 0;
 pub const DBC_ERROR: i32 = 1;
-pub const DBC_OPTION_BASE_URL: &::core::ffi::CStr = c"base_url";
 pub const DBC_OPTION_USER_AGENT_SUFFIX: &::core::ffi::CStr = c"user_agent_suffix";
 pub const DBC_OPTION_REGISTRY_COUNT: &::core::ffi::CStr = c"registry.count";
 pub const DBC_OPTION_REGISTRY_PREFIX: &::core::ffi::CStr = c"registry.";

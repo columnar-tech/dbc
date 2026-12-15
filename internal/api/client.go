@@ -125,9 +125,9 @@ func jsonKind(value any) string {
 // ClientConfig configures a client. The zero value loads the user's global
 // config.toml, merges it with built-in registries, and uses stored credentials.
 type ClientConfig struct {
-	BaseURL string `json:"baseURL"`
 	// Registries is used verbatim when non-nil, including an empty slice.
-	// It conflicts with BaseURL; either bypasses RegistryConfig and ProjectFile.
+	// A one-entry list selects a single registry. A non-nil list bypasses
+	// RegistryConfig and ProjectFile.
 	Registries []Registry `json:"registries"`
 	// RegistryConfig is ""/"default" to load config.toml, or "none" to skip it.
 	RegistryConfig string `json:"registryConfig"`
@@ -148,17 +148,7 @@ func NewClient(cfg ClientConfig, hc *http.Client) (*dbc.Client, error) {
 	if hc != nil {
 		opts = append(opts, dbc.WithHTTPClient(hc))
 	}
-	if cfg.BaseURL != "" && cfg.Registries != nil {
-		return nil, fmt.Errorf("set either baseURL or registries, not both")
-	}
-	switch {
-	case cfg.BaseURL != "":
-		// Keep baseURL errors consistent with registries[i].url errors.
-		if _, err := registryurl.Parse(cfg.BaseURL); err != nil {
-			return nil, fmt.Errorf("invalid baseURL: %w", err)
-		}
-		opts = append(opts, dbc.WithBaseURL(cfg.BaseURL))
-	case cfg.Registries != nil:
+	if cfg.Registries != nil {
 		registries := make([]dbc.Registry, len(cfg.Registries))
 		for i, r := range cfg.Registries {
 			u, err := registryurl.Parse(r.URL)
@@ -172,7 +162,7 @@ func NewClient(cfg ClientConfig, hc *http.Client) (*dbc.Client, error) {
 			registries[i] = dbc.Registry{BaseURL: u, Name: r.Name, Signing: signing}
 		}
 		opts = append(opts, dbc.WithRegistries(registries))
-	default:
+	} else {
 		switch cfg.RegistryConfig {
 		case "", "default":
 			dir, err := internal.GetUserConfigPath()

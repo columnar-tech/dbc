@@ -107,19 +107,9 @@ func fixtureServer(t *testing.T) string {
 func newClient(t *testing.T) *dbc.Client {
 	t.Helper()
 	isolateUserState(t)
-	c, err := api.NewClient(api.ClientConfig{BaseURL: fixtureServer(t)}, &http.Client{})
+	c, err := api.NewClient(api.ClientConfig{Registries: []api.Registry{{URL: fixtureServer(t)}}}, &http.Client{})
 	require.NoError(t, err)
 	return c
-}
-
-// A malformed baseURL must be an error, not a panic that takes down the
-// JS or C host; it follows the same rules as explicit registries.
-func TestNewClientRejectsInvalidBaseURL(t *testing.T) {
-	isolateUserState(t)
-	for _, base := range []string{"http://\x00", "registry.test", "ftp://registry.test"} {
-		_, err := api.NewClient(api.ClientConfig{BaseURL: base}, nil)
-		require.ErrorContains(t, err, "invalid baseURL", base)
-	}
 }
 
 // A hostless injected registryURL never matches a request host, so it must
@@ -417,7 +407,7 @@ func TestResolveUsesRequestedPlatform(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	c, err := api.NewClient(api.ClientConfig{BaseURL: srv.URL}, nil)
+	c, err := api.NewClient(api.ClientConfig{Registries: []api.Registry{{URL: srv.URL}}}, nil)
 	require.NoError(t, err)
 
 	res, err := api.Resolve(t.Context(), c, "test-driver", "linux_amd64_gnu")
@@ -471,10 +461,6 @@ func TestNewClientExplicitRegistries(t *testing.T) {
 	c, err := api.NewClient(api.ClientConfig{Registries: registries}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, registries, clientRegistries(c))
-
-	_, err = api.NewClient(api.ClientConfig{BaseURL: "https://base.test", Registries: registries}, nil)
-	require.ErrorContains(t, err, "baseURL")
-	assert.ErrorContains(t, err, "registries")
 }
 
 // Explicit registries follow the same URL rules as config-file registries, so
@@ -609,29 +595,24 @@ func TestNewClientRegistryConfigPrecedence(t *testing.T) {
 }
 
 func TestNewClientExplicitRegistriesIgnoreFiles(t *testing.T) {
-	for _, explicit := range []string{"baseURL", "registries"} {
-		for _, projectExists := range []bool{false, true} {
-			for _, mode := range []string{"default", "invalid-but-ignored"} {
-				t.Run(fmt.Sprintf("%s/project-exists=%t/%s", explicit, projectExists, mode), func(t *testing.T) {
-					dir, _ := isolateUserState(t)
-					writeConfigFile(t, filepath.Join(dir, "config.toml"), "[[broken")
-					cfg := api.ClientConfig{
-						RegistryConfig: mode,
-						ProjectFile:    filepath.Join(t.TempDir(), "dbc.toml"),
-					}
-					if projectExists {
-						writeConfigFile(t, cfg.ProjectFile, "[[also-broken")
-					}
-					if explicit == "baseURL" {
-						cfg.BaseURL = "https://explicit.test"
-					} else {
-						cfg.Registries = []api.Registry{{URL: "https://explicit.test"}}
-					}
-					c, err := api.NewClient(cfg, nil)
-					require.NoError(t, err)
-					assert.Equal(t, []api.Registry{{URL: "https://explicit.test"}}, clientRegistries(c))
-				})
-			}
+	for _, projectExists := range []bool{false, true} {
+		for _, mode := range []string{"default", "invalid-but-ignored"} {
+			t.Run(fmt.Sprintf("project-exists=%t/%s", projectExists, mode), func(t *testing.T) {
+				dir, _ := isolateUserState(t)
+				writeConfigFile(t, filepath.Join(dir, "config.toml"), "[[broken")
+				registries := []api.Registry{{URL: "https://explicit.test"}}
+				cfg := api.ClientConfig{
+					Registries:     registries,
+					RegistryConfig: mode,
+					ProjectFile:    filepath.Join(t.TempDir(), "dbc.toml"),
+				}
+				if projectExists {
+					writeConfigFile(t, cfg.ProjectFile, "[[also-broken")
+				}
+				c, err := api.NewClient(cfg, nil)
+				require.NoError(t, err)
+				assert.Equal(t, registries, clientRegistries(c))
+			})
 		}
 	}
 }
@@ -644,7 +625,7 @@ func TestNewClientRejectsInvalidOptions(t *testing.T) {
 	}{
 		{"registry config", api.ClientConfig{RegistryConfig: "other"}, "registryConfig"},
 		{"credential store", api.ClientConfig{CredentialStore: "other"}, "credentialStore"},
-		{"credential store with explicit registry", api.ClientConfig{BaseURL: "https://registry.test", CredentialStore: "other"}, "credentialStore"},
+		{"credential store with explicit registry", api.ClientConfig{Registries: []api.Registry{{URL: "https://registry.test"}}, CredentialStore: "other"}, "credentialStore"},
 		{"registry URL", api.ClientConfig{Registries: []api.Registry{{URL: "http://\x00"}}}, "registries[0].url"},
 		{"credential auth URI", api.ClientConfig{Credential: &api.Credential{RegistryURL: "https://registry.test", AuthURI: "http://\x00"}}, "credential authURI"},
 	} {
@@ -700,7 +681,6 @@ func TestNewClientMissingConfigDirectory(t *testing.T) {
 	require.ErrorContains(t, err, "config directory")
 	for _, cfg := range []api.ClientConfig{
 		{RegistryConfig: "none"},
-		{BaseURL: "https://registry.test"},
 		{Registries: []api.Registry{{URL: "https://registry.test"}}},
 	} {
 		_, err := api.NewClient(cfg, nil)
@@ -758,14 +738,14 @@ func TestNewClientCredentialStoreNoneNeverReadsStore(t *testing.T) {
 	_, path := isolateUserState(t)
 	writeConfigFile(t, path, "[[broken")
 	server, headers := tokenRegistry(t)
-	c, err := api.NewClient(api.ClientConfig{BaseURL: server, CredentialStore: "none"}, nil)
+	c, err := api.NewClient(api.ClientConfig{Registries: []api.Registry{{URL: server}}, CredentialStore: "none"}, nil)
 	require.NoError(t, err)
 	_, err = api.Search(t.Context(), c, "")
 	require.NoError(t, err)
 	assert.Empty(t, <-headers)
 
 	c, err = api.NewClient(api.ClientConfig{
-		BaseURL:    server,
+		Registries: []api.Registry{{URL: server}},
 		Credential: &api.Credential{RegistryURL: server, AuthURI: server, Token: "injected"},
 	}, nil)
 	require.NoError(t, err)
@@ -774,7 +754,7 @@ func TestNewClientCredentialStoreNoneNeverReadsStore(t *testing.T) {
 	assert.Equal(t, "Bearer injected", <-headers)
 
 	c, err = api.NewClient(api.ClientConfig{
-		BaseURL:    server,
+		Registries: []api.Registry{{URL: server}},
 		Credential: &api.Credential{RegistryURL: "https://other.test", AuthURI: server, Token: "injected"},
 	}, nil)
 	require.NoError(t, err)
@@ -808,7 +788,7 @@ func TestNewClientKeepsRefreshedInjectedCredential(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	c, err := api.NewClient(api.ClientConfig{
-		BaseURL:         server.URL,
+		Registries:      []api.Registry{{URL: server.URL}},
 		CredentialStore: "none",
 		Credential: &api.Credential{
 			RegistryURL: server.URL, AuthURI: server.URL, Token: "stale",
@@ -853,7 +833,7 @@ func TestStoredCredentialRefreshAfterUnauthorizedIsPersisted(t *testing.T) {
 	}))
 	auth.ResetCredentialsForTesting()
 
-	c, err := api.NewClient(api.ClientConfig{BaseURL: server.URL}, nil)
+	c, err := api.NewClient(api.ClientConfig{Registries: []api.Registry{{URL: server.URL}}}, nil)
 	require.NoError(t, err)
 	_, err = api.Search(t.Context(), c, "")
 	require.NoError(t, err)
@@ -1077,10 +1057,6 @@ func TestNewClientEmptyExplicitRegistriesIgnoreConfig(t *testing.T) {
 	c, err := api.NewClient(cfg, nil)
 	require.NoError(t, err)
 	assert.Empty(t, c.Registries())
-	cfg.BaseURL = "https://registry.test"
-	_, err = api.NewClient(cfg, nil)
-	require.ErrorContains(t, err, "baseURL")
-	assert.ErrorContains(t, err, "registries")
 }
 
 func testArmoredKey(t *testing.T) (string, string) {

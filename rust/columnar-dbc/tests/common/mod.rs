@@ -11,7 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-use columnar_dbc::{Client, ClientConfig, CredentialStore};
+use columnar_dbc::{Client, ClientConfig, CredentialStore, Registry};
 use std::fs;
 use std::path::Path;
 
@@ -117,5 +117,5 @@ pub fn serve_with(index: String, authorization: Option<&str>) -> String {
 
 /// A client for a fresh fixture registry.
 pub fn client() -> Client {
-    Client::with_config(&ClientConfig::default().base_url(serve()).credential_store(CredentialStore::None)).unwrap()
+    Client::with_config(&ClientConfig::default().registries(vec![Registry::new(serve())]).credential_store(CredentialStore::None)).unwrap()
 }
