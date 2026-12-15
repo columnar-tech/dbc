@@ -486,7 +486,7 @@ func (suite *SubcommandTestSuite) TestSearchNoDriversPatternNotFound() {
 func (suite *SubcommandTestSuite) TestSearchOnlyPreReleaseDriversFound() {
 	m := SearchCmd{Pattern: regexp.MustCompile("only-pre")}.GetModelCustom(testBaseModel())
 	out := suite.runCmd(m)
-	suite.Equal("Only one or more pre-release drivers matched your pattern `only-pre`. To include them, use: dbc search --pre only-pre", out)
+	suite.Equal("Only pre-release drivers matched your pattern `only-pre`. To include them, use: dbc search --pre only-pre", out)
 }
 
 func (suite *SubcommandTestSuite) TestSearchOnlyPreReleaseDriversFoundNoPattern() {
