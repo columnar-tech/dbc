@@ -132,3 +132,12 @@ func (suite *SubcommandTestSuite) TestSigningKeyListFailsOnInvalidConfig() {
 	suite.Require().NotEmpty(msg)
 	suite.Contains(run(t.TempDir()).Message, "unsupported type")
 }
+
+func (suite *SubcommandTestSuite) TestSigningKeyCommandParsing() {
+	t := suite.T()
+	installRegistryTestSetup(t)
+	suite.Equal(startupHelpOnlyCmd, runStartup("", []string{"signing-key"}).kind)
+	res := runStartup("", []string{"signing-key", "list", "--json"})
+	suite.Require().Equal(startupModel, res.kind)
+	suite.True(res.model.(signingKeyListModel).jsonOutput)
+}

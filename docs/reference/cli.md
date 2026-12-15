@@ -523,7 +523,9 @@ $ dbc signing-key list
 
 List the signing keys defined in the `dbc.toml` of the current directory, then those of the user config, then dbc's built-in keys, by name within each, including keys that no registry uses. The same name in the project and the user config is listed once for each. A registry or source can name a key of its own file or a built-in key, and `dbc install --signing-key` accepts the user config's keys and the built-in keys. See [Signing keys](../concepts/driver_registry.md#signing-keys).
 
-Each key shows its type, where it is defined (`project`, `user` or `built-in`), and the fingerprint of its primary key. `STATUS` is `unavailable` when the key cannot be loaded, for example when its `public_key_file` is missing.
+`DBC_BASE_URL` and `exclude_builtin_registries` replace or remove registries, not keys, so they don't change the list.
+
+Each key shows its type, where it is defined (`project`, `user` or `built-in`), and the fingerprint of its primary key. `STATUS` is `ok` when the key was loaded and `unavailable` when it cannot be loaded, for example when its `public_key_file` is missing; the command still succeeds. An invalid configuration fails the command.
 
 <h3>Options</h3>
 
@@ -533,7 +535,7 @@ Each key shows its type, where it is defined (`project`, `user` or `built-in`), 
 
 `--quiet`, `-q`
 
-:   Suppress all output
+:   Suppress the table. Warnings, errors and `--json` output are still printed.
 
 ## auth
 
