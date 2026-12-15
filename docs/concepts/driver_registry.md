@@ -209,6 +209,9 @@ public_key_file = "keys/example.asc"
 - The key must be a single public key. Export only the key you trust, for
   example with `gpg --export --armor <fingerprint> > keys/example.asc`; a
   keyring with several keys is rejected.
+- Signatures must be detached signatures of binary data (`gpg --detach-sign`)
+  made with an Ed25519, RSA, or NIST P-256/P-384/P-521 ECDSA key and a SHA-2
+  hash. Keys of other algorithms are not supported.
 - `signing_key` refers to a key defined in the same file or to a built-in key.
   User and project configs cannot reference each other's keys.
   Built-in names are reserved in `[signing_keys]`.
