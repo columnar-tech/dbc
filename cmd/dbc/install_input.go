@@ -257,12 +257,8 @@ const (
 	// checkWithRegistryKey uses the key that the package's registry
 	// configures.
 	checkWithRegistryKey signatureCheckKind = iota
-	// checkWithColumnarKey uses the built-in Columnar key, the default for an
-	// archive file or URL.
-	checkWithColumnarKey
-	// checkWithNamedKey uses a [signing_keys] definition of the user config,
-	// given with --signing-key.
-	checkWithNamedKey
+	// checkWithDirectKey verifies a local or URL archive with a signing key.
+	checkWithDirectKey
 	// checkUnsigned treats an archive file or URL as unsigned, with
 	// --no-signing-key.
 	checkUnsigned
@@ -274,7 +270,7 @@ const (
 // once from the options.
 type signatureCheck struct {
 	kind signatureCheckKind
-	// keyName is the --signing-key name of checkWithNamedKey.
+	// keyName is the --signing-key value. An empty name selects the default.
 	keyName string
 }
 
@@ -287,7 +283,7 @@ func selectSignatureCheck(key signingKeyFlag, noKey, skip bool, in installInput)
 	case key.repeated:
 		return signatureCheck{}, errors.New("--signing-key can be given only once")
 	case key.set && key.name == "":
-		return signatureCheck{}, errors.New("--signing-key needs the name of a [signing_keys] definition of the user config")
+		return signatureCheck{}, errors.New("--signing-key needs the name of a built-in key or of a [signing_keys] definition of the user config")
 	case key.set && noKey, (key.set || noKey) && skip:
 		return signatureCheck{}, errors.New("only one of --signing-key, --no-signing-key and --skip-package-signature-check can be active")
 	case (key.set || noKey) && !in.direct():
@@ -296,10 +292,8 @@ func selectSignatureCheck(key signingKeyFlag, noKey, skip bool, in installInput)
 		return signatureCheck{kind: checkSkipped}, nil
 	case !in.direct():
 		return signatureCheck{kind: checkWithRegistryKey}, nil
-	case key.set:
-		return signatureCheck{kind: checkWithNamedKey, keyName: key.name}, nil
 	case noKey:
 		return signatureCheck{kind: checkUnsigned}, nil
 	}
-	return signatureCheck{kind: checkWithColumnarKey}, nil
+	return signatureCheck{kind: checkWithDirectKey, keyName: key.name}, nil
 }

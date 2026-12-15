@@ -199,8 +199,9 @@ signing_key = false
   (`<hash>  <filename>` or `<hash> *<filename>`); dbc matches the filename to
   the last segment of the archive URL. A file that serves a single archive may
   contain just its SHA-256 hash.
-- `signing_key`: a name from `[signing_keys]` in the same `dbc.toml`. Omit it
-  to use dbc's built-in key, or set it to `false` for an unsigned package.
+- `signing_key`: a name from `[signing_keys]` in the same `dbc.toml` or a
+  built-in key name. Omit it or use `"columnar"` for the built-in Columnar
+  key. Use `false` for an unsigned package.
 
 Unknown source keys are errors. `dbc lock` and `dbc sync` record archives for
 the [listed platforms](#platforms), or for the current platform if

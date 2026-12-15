@@ -45,11 +45,13 @@ func TestSignerIdentity(t *testing.T) {
 	require.NoError(t, err)
 
 	columnar := identity(&Registry{BaseURL: mustParseURL("https://a.test")})
-	assert.Equal(t, "the Columnar signing key", columnar.label)
+	assert.Contains(t, columnar.label, `signing key "columnar"`)
 	// A driver without a registry uses the Columnar key, as does an inline
 	// copy of it.
 	assert.Equal(t, columnar, identity(nil))
-	assert.Equal(t, columnar.key, identity(&Registry{BaseURL: mustParseURL("https://b.test"), Signing: SignWith(columnarCopy)}).key)
+	copyID := identity(&Registry{BaseURL: mustParseURL("https://b.test"), Signing: SignWith(columnarCopy)})
+	assert.Equal(t, columnar.key, copyID.key)
+	assert.Contains(t, copyID.label, "a custom signing key")
 
 	// Two keys are the same signer when their certificates are.
 	a := identity(&Registry{BaseURL: mustParseURL("https://a.test"), Signing: SignWith(acme)})
@@ -111,7 +113,7 @@ func TestSelectRegistrySigners(t *testing.T) {
 	var conflict *SignerConflictError
 	_, err = resolve([]Driver{driver(columnar, "1.0.0"), driver(acmeA, "1.0.0")}, nil)
 	require.ErrorAs(t, err, &conflict)
-	assert.Equal(t, "the Columnar signing key", conflict.Signers[0])
+	assert.Contains(t, conflict.Signers[0], `signing key "columnar"`)
 	assert.Contains(t, conflict.Signers[1], acme.Fingerprint())
 	_, err = resolve([]Driver{driver(columnar, "1.0.0")}, failed(acmeA))
 	assert.ErrorIs(t, err, ErrIncompleteIndex)

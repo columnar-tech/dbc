@@ -278,7 +278,7 @@ func configuredBuiltinRegistries() ([]dbc.Registry, error) {
 	}
 	var builtins []dbc.Registry
 	for _, entry := range dbcClient.ConfiguredRegistries() {
-		if entry.Origin == dbc.RegistryOriginBuiltin && entry.Registry.Signing.Equal(dbc.SigningPolicy{}) {
+		if entry.Origin == dbc.RegistryOriginBuiltin {
 			builtins = append(builtins, entry.Registry)
 		}
 	}

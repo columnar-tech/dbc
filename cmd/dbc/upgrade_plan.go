@@ -227,7 +227,7 @@ func (p *upgradePlanner) selectCandidate(item upgradeItem, installed config.Inst
 	}
 	item.row.Source = source.URL
 	if legacy && !registry.Signing.Equal(dbc.SigningPolicy{}) {
-		return item.withStatus(upgradeBlocked, "signer_conflict", "The candidate does not use the built-in Columnar signing policy")
+		return item.withStatus(upgradeBlocked, "signer_conflict", "The candidate does not use the Columnar signing key")
 	}
 	order := version.Compare(installed.Version)
 	if order <= 0 && failures != nil {

@@ -122,7 +122,7 @@ $ dbc install [OPTIONS] <DRIVER>
 
 `--signing-key NAME` {{ since_version('v0.4.0') }}
 
-:   Verify a local or URL archive with `NAME` from `[signing_keys]` in the user config.
+:   Verify a local or URL archive with `NAME` from the user config's `[signing_keys]` or use `columnar` for the built-in key.
 
 `--no-signing-key` {{ since_version('v0.4.0') }}
 

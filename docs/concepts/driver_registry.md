@@ -209,9 +209,10 @@ public_key_file = "keys/example.asc"
 - The key must be a single public key. Export only the key you trust, for
   example with `gpg --export --armor <fingerprint> > keys/example.asc`; a
   keyring with several keys is rejected.
-- `signing_key` refers to a key defined in the same file. A project cannot use a
-  key from your user config, and the other way round.
-- Without `signing_key`, the registry is checked with Columnar's key.
+- `signing_key` refers to a key defined in the same file or to a built-in key.
+  User and project configs cannot reference each other's keys.
+  Built-in names are reserved in `[signing_keys]`.
+- Omit `signing_key` or set it to `"columnar"` to use the built-in Columnar key.
 - `signing_key = false` declares a registry whose drivers are not signed. dbc
   installs them without a signature check, but still checks the archive hash
   that the registry publishes. That hash comes from the same registry, so it
