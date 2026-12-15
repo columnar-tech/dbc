@@ -129,7 +129,7 @@ func (e *signerMismatchError) Error() string {
 // change of driver name, also upgrading it when upgrade is set.
 func signerChangeCommand(name string, upgrade bool) string {
 	cmd := "dbc lock"
-	quoted := quoteLockDriverName(name)
+	quoted := shellQuote(name)
 	if upgrade {
 		cmd += " --upgrade-driver " + quoted
 	}
@@ -153,16 +153,6 @@ func withSignerChangeAdvice(err error, name string, within recordedSigner, upgra
 		return fmt.Errorf("%w\nonly the registries with the signer of the lock file (%s) were searched; %s", err, within, advice)
 	}
 	return err
-}
-
-func quoteLockDriverName(name string) string {
-	// Keep ordinary driver names readable and quote shell metacharacters.
-	if strings.ContainsFunc(name, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_.-", r))
-	}) {
-		name = "'" + strings.ReplaceAll(name, "'", `'\''`) + "'"
-	}
-	return name
 }
 
 func (e *signerMismatchError) accepted() string {
