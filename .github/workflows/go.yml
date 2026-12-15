@@ -24,6 +24,7 @@ on:
       - 'go.sum'
       - 'cmd/dbc/**'
       - '.github/workflows/go.yml'
+      - '.goreleaser.yaml'
   pull_request:
     paths:
       - '**.go'
@@ -31,6 +32,7 @@ on:
       - 'go.sum'
       - 'cmd/dbc/**'
       - '.github/workflows/go.yml'
+      - '.goreleaser.yaml'
 
 concurrency:
   group: ${{ github.repository }}-${{ github.head_ref || github.sha }}-${{ github.workflow }}
@@ -62,6 +64,20 @@ jobs:
         run: go build ./cmd/dbc
       - name: Run Tests
         run: go test -v ./...
+
+      # The released CLI is built with these flags; keep them in sync with the
+      # dbc build in .goreleaser.yaml.
+      - name: Build dbc (release flags)
+        shell: bash
+        run: go build -trimpath -tags nethttpomithttp2 -gcflags=all=-l -ldflags='-s -w' -o "$RUNNER_TEMP/dbc-release" ./cmd/dbc
+        env:
+          CGO_ENABLED: 0
+          GOEXPERIMENT: nojsonv2
+      - name: Run Tests (release flags)
+        shell: bash
+        run: go test -v -tags nethttpomithttp2 -gcflags=all=-l ./...
+        env:
+          GOEXPERIMENT: nojsonv2
 
       # User and System level tests
       - name: Run Tests (User)
