@@ -566,7 +566,8 @@ func FetchColumnarLicense(ctx context.Context, cred *Credential) error {
 		authToken = cred.ApiKey
 	case TypeToken:
 		// The token is only read here, not verified: the server checks it.
-		parts := strings.Split(cred.GetAuthToken(ctx), ".")
+		authToken = cred.GetAuthToken(ctx)
+		parts := strings.Split(authToken, ".")
 		if len(parts) != 3 {
 			return errors.New("failed to parse oauth token: token is malformed")
 		}
@@ -581,7 +582,6 @@ func FetchColumnarLicense(ctx context.Context, cred *Credential) error {
 		if _, ok := claims["urn:columnar:trial_start"]; !ok {
 			return ErrNoTrialLicense
 		}
-		authToken = cred.GetAuthToken(ctx)
 	default:
 		return fmt.Errorf("unsupported credential type: %s", cred.Type)
 	}

@@ -15,6 +15,7 @@
 package auth
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -820,4 +821,63 @@ func TestInstallLicenseWithoutForceNeverOverwrites(t *testing.T) {
 	got, err := os.ReadFile(dest)
 	require.NoError(t, err)
 	assert.Equal(t, fmt.Sprintf("license-%d", winners[0]), string(got))
+}
+
+func TestFetchColumnarLicenseTokenClaims(t *testing.T) {
+	segment := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	header := segment(`{"alg":"RS256","typ":"JWT"}`)
+	token := func(payload string) string { return header + "." + segment(payload) + ".signature" }
+
+	for _, tc := range []struct {
+		name    string
+		token   string
+		wantErr string
+		isErr   error
+		fetch   bool
+	}{
+		{name: "trial claim", token: token(`{"sub":"u","urn:columnar:trial_start":1700000000}`), fetch: true},
+		{name: "null trial claim", token: token(`{"urn:columnar:trial_start":null}`), fetch: true},
+		{name: "no trial claim", token: token(`{"sub":"u"}`), isErr: ErrNoTrialLicense},
+		{name: "null payload", token: token(`null`), isErr: ErrNoTrialLicense},
+		{name: "two segments", token: header + "." + segment(`{}`), wantErr: "token is malformed"},
+		{name: "four segments", token: token(`{}`) + ".extra", wantErr: "token is malformed"},
+		{name: "padded payload", token: header + "." + base64.URLEncoding.EncodeToString([]byte(`{"a":1}`)) + ".sig", wantErr: "failed to parse oauth token"},
+		{name: "payload not JSON", token: token(`not json`), wantErr: "failed to parse oauth token"},
+		{name: "payload not an object", token: token(`["urn:columnar:trial_start"]`), wantErr: "failed to parse oauth token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotAuth string
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				gotAuth = r.Header.Get("Authorization")
+				w.Write([]byte("license"))
+			}))
+			t.Cleanup(srv.Close)
+			origLicenseURI := licenseURI
+			t.Cleanup(func() { licenseURI = origLicenseURI })
+			licenseURI = srv.URL
+			licPath := filepath.Join(filepath.Dir(withTempCredPath(t)), "columnar.lic")
+
+			err := FetchColumnarLicense(t.Context(), &Credential{Type: TypeToken, Token: tc.token})
+			switch {
+			case tc.isErr != nil:
+				require.ErrorIs(t, err, tc.isErr)
+			case tc.wantErr != "":
+				require.ErrorContains(t, err, tc.wantErr)
+			default:
+				require.NoError(t, err)
+			}
+			if !tc.fetch {
+				assert.Zero(t, requests, "no license request without a trial claim")
+				assert.NoFileExists(t, licPath)
+				return
+			}
+			assert.Equal(t, 1, requests)
+			assert.Equal(t, "Bearer "+tc.token, gotAuth)
+			got, err := os.ReadFile(licPath)
+			require.NoError(t, err)
+			assert.Equal(t, "license", string(got))
+		})
+	}
 }
