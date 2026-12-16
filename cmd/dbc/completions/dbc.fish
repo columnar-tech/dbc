@@ -213,6 +213,7 @@ complete -f -c dbc -n '__fish_dbc_signing_key_needs_subcommand' -a 'list' -d 'Li
 complete -f -c dbc -n '__fish_dbc_signing_key_using_subcommand list' -s h -d 'Help'
 complete -f -c dbc -n '__fish_dbc_signing_key_using_subcommand list' -l help -d 'Help'
 complete -f -c dbc -n '__fish_dbc_signing_key_using_subcommand list' -l json -d 'Print output as JSON instead of plaintext'
+complete -f -c dbc -n '__fish_dbc_signing_key_using_subcommand list' -l no-project -d 'Skip dbc.toml and list the keys accepted by dbc install --signing-key'
 
 # Helper function to check if we're using auth subcommand and need a nested subcommand
 function __fish_dbc_auth_needs_subcommand

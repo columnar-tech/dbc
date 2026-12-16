@@ -28,8 +28,14 @@ import (
 // signingKeyListJSON runs `dbc signing-key list --json` in dir and returns
 // its keys.
 func (suite *SubcommandTestSuite) signingKeyListJSON(dir string) []jsonschema.SigningKeyListEntry {
+	return suite.signingKeyListJSONWith(dir, SigningKeyListCmd{})
+}
+
+// signingKeyListJSONWith runs cmd with --json in dir and returns its keys.
+func (suite *SubcommandTestSuite) signingKeyListJSONWith(dir string, cmd SigningKeyListCmd) []jsonschema.SigningKeyListEntry {
 	suite.T().Chdir(dir)
-	out := suite.runCmd(SigningKeyListCmd{Json: true}.GetModel())
+	cmd.Json = true
+	out := suite.runCmd(cmd.GetModel())
 	var env jsonschema.Envelope
 	suite.Require().NoError(json.Unmarshal([]byte(out), &env), out)
 	suite.Require().Equal("signing_key.list.results", env.Kind, out)
@@ -83,7 +89,7 @@ public_key_file = "keys/missing.asc"
 	suite.Empty(stderr, "DBC_BASE_URL is neither checked nor warned about")
 	suite.Equal([]jsonschema.SigningKeyListEntry{
 		{Name: "acme", Type: "openpgp", Origin: "project", Fingerprint: suite.fingerprintOf(projectKey)},
-		{Name: "from-file", Type: "openpgp", Origin: "project", Error: &jsonschema.ErrorResponse{Code: "signing_key_unavailable", Message: "The signing key could not be loaded."}},
+		{Name: "from-file", Type: "openpgp", Origin: "project", Error: &jsonschema.ErrorResponse{Code: "signing_key_unavailable", Message: "key file not found"}},
 		{Name: "acme", Type: "openpgp", Origin: "user", Fingerprint: suite.fingerprintOf(userKey)},
 		{Name: "columnar", Type: "openpgp", Origin: "built-in", Fingerprint: suite.columnarFingerprint()},
 	}, keys)
@@ -92,7 +98,7 @@ public_key_file = "keys/missing.asc"
 	lines := strings.Split(out, "\n")
 	suite.Require().Len(lines, 5)
 	suite.Equal([]string{"NAME", "TYPE", "ORIGIN", "FINGERPRINT", "STATUS"}, strings.Fields(lines[0]))
-	suite.Equal([]string{"from-file", "openpgp", "project", "-", "unavailable"}, strings.Fields(lines[2]))
+	suite.Equal([]string{"from-file", "openpgp", "project", "-", "unavailable", "(key", "file", "not", "found)"}, strings.Fields(lines[2]))
 	suite.Equal([]string{"columnar", "openpgp", "built-in", suite.columnarFingerprint(), "ok"}, strings.Fields(lines[4]))
 }
 
@@ -140,4 +146,46 @@ func (suite *SubcommandTestSuite) TestSigningKeyCommandParsing() {
 	res := runStartup("", []string{"signing-key", "list", "--json"})
 	suite.Require().Equal(startupModel, res.kind)
 	suite.True(res.model.(signingKeyListModel).jsonOutput)
+	suite.False(res.model.(signingKeyListModel).noProject)
+
+	res = runStartup("", []string{"signing-key", "list", "--no-project"})
+	suite.Require().Equal(startupModel, res.kind)
+	suite.True(res.model.(signingKeyListModel).noProject)
+}
+
+// --no-project lists the keys that dbc install --signing-key accepts: the
+// user config's and the built-in ones, without reading dbc.toml, even an
+// invalid one.
+func (suite *SubcommandTestSuite) TestSigningKeyListNoProject() {
+	t := suite.T()
+	installRegistryTestSetup(t)
+	userKey, projectKey := armoredTestKey(t, "user"), armoredTestKey(t, "project")
+	suite.Require().Empty(loadStartupRegistryConfig(writeUserConfig(t, fmt.Sprintf(`
+[signing_keys.acme]
+type = "openpgp"
+public_key = '''
+%s'''
+`, userKey))))
+	want := []jsonschema.SigningKeyListEntry{
+		{Name: "acme", Type: "openpgp", Origin: "user", Fingerprint: suite.fingerprintOf(userKey)},
+		{Name: "columnar", Type: "openpgp", Origin: "built-in", Fingerprint: suite.columnarFingerprint()},
+	}
+
+	dir := t.TempDir()
+	suite.Require().NoError(os.WriteFile(filepath.Join(dir, "dbc.toml"), []byte(fmt.Sprintf(`
+[signing_keys.project-only]
+type = "openpgp"
+public_key = '''
+%s'''
+`, projectKey)), 0o644))
+	suite.Equal(want, suite.signingKeyListJSONWith(dir, SigningKeyListCmd{NoProject: true}))
+
+	for _, broken := range []string{
+		"[signing_keys",
+		"[signing_keys.columnar]\ntype = \"openpgp\"\npublic_key = \"x\"\n",
+		"[[network.url_replacements]]\nprefix = \"https://a.test\"\nreplacement = \"https://b.test\"\n",
+	} {
+		suite.Require().NoError(os.WriteFile(filepath.Join(dir, "dbc.toml"), []byte(broken), 0o644))
+		suite.Equal(want, suite.signingKeyListJSONWith(dir, SigningKeyListCmd{NoProject: true}), broken)
+	}
 }

@@ -256,7 +256,8 @@ type SigningKeyListEntry struct {
 	// Fingerprint is the fingerprint of the key's primary key, in lower-case
 	// hex, when the key could be loaded.
 	Fingerprint string `json:"fingerprint,omitempty"`
-	// Error is set when the key could not be loaded.
+	// Error is set when the key could not be loaded, as for
+	// RegistryListEntry.
 	Error *ErrorResponse `json:"error,omitempty"`
 }
 

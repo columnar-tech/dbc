@@ -124,7 +124,7 @@ $ dbc install [OPTIONS] <DRIVER>
 
 `--signing-key NAME` {{ since_version('v0.4.0') }}
 
-:   Verify a local or URL archive with `NAME` from the user config's `[signing_keys]` or use `columnar` for the built-in key. Run [`dbc signing-key list`](#signing-key) outside a project to see these keys.
+:   Verify a local or URL archive with `NAME` from the user config's `[signing_keys]` or use `columnar` for the built-in key. Run [`dbc signing-key list --no-project`](#signing-key) to see these keys.
 
 `--no-signing-key` {{ since_version('v0.4.0') }}
 
@@ -525,13 +525,17 @@ List the signing keys defined in the `dbc.toml` of the current directory, then t
 
 `DBC_BASE_URL` and `exclude_builtin_registries` replace or remove registries, not keys, so they don't change the list.
 
-Each key shows its type, where it is defined (`project`, `user` or `built-in`), and the fingerprint of its primary key. `STATUS` is `ok` when the key was loaded and `unavailable` when it cannot be loaded, for example when its `public_key_file` is missing; the command still succeeds. An invalid configuration fails the command.
+Each key shows its type, where it is defined (`project`, `user` or `built-in`), and the fingerprint of its primary key. `STATUS` is `ok` when the key was loaded. If a key cannot be loaded, the row shows `unavailable` and a brief reason, such as `key file not found`. With `--json`, the reason appears in `error.message`. The command still succeeds. Invalid configuration fails the command.
 
 <h3>Options</h3>
 
 `--json`
 
 :   Print output as JSON instead of plaintext
+
+`--no-project`
+
+:   Skip `dbc.toml` and list the keys accepted by `dbc install --signing-key`. This works even if `dbc.toml` is invalid.
 
 `--quiet`, `-q`
 

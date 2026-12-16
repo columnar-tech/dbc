@@ -533,7 +533,8 @@ func ConfiguredSigningKeys(global *GlobalConfig, project *ProjectConfig) ([]Conf
 		}
 		keys = append(keys, ConfiguredSigningKey{Name: policy.KeyName(), Origin: SigningKeyOriginBuiltin, Policy: policy})
 	}
-	// The table lists the default key first, so it's sorted here instead.
+	// builtInSigningKeys keeps the default key first, so the copies are
+	// sorted here.
 	slices.SortFunc(keys[builtins:], func(a, b ConfiguredSigningKey) int { return strings.Compare(a.Name, b.Name) })
 	return keys, nil
 }

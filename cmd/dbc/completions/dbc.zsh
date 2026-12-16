@@ -269,7 +269,8 @@ function _dbc_signing_key_completions {
                     _arguments \
                         '(--help)-h[Help]' \
                         '(-h)--help[Help]' \
-                        '--json[Print output as JSON instead of plaintext]'
+                        '--json[Print output as JSON instead of plaintext]' \
+                        '--no-project[Skip dbc.toml and list the keys accepted by dbc install --signing-key]'
                 ;;
             esac
         ;;

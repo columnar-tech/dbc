@@ -78,7 +78,7 @@ type InstallCmd struct {
 	SkipPackageSignatureCheck bool `arg:"--skip-package-signature-check" help:"Skip package signature verification. The archive hash is still checked when the registry publishes one"`
 	// NoVerify is the deprecated former name of --skip-package-signature-check.
 	NoVerify     bool           `arg:"--no-verify,hidden"`
-	SigningKey   signingKeyFlag `arg:"--signing-key" placeholder:"NAME" help:"Verify a local or URL archive with a built-in signing key or one from the user config. Run dbc signing-key list outside a project to see them"`
+	SigningKey   signingKeyFlag `arg:"--signing-key" placeholder:"NAME" help:"Verify a local or URL archive with a built-in signing key or one from the user config. Run dbc signing-key list --no-project to see them"`
 	NoSigningKey bool           `arg:"--no-signing-key" help:"Treat a local or URL archive as unsigned"`
 }
 

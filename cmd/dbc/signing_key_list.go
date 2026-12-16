@@ -29,16 +29,17 @@ type SigningKeyCmd struct {
 }
 
 type SigningKeyListCmd struct {
-	Json bool `arg:"--json" help:"Print output as JSON instead of plaintext"`
+	Json      bool `arg:"--json" help:"Print output as JSON instead of plaintext"`
+	NoProject bool `arg:"--no-project" help:"Skip dbc.toml and list the keys accepted by dbc install --signing-key"`
 }
 
 func (SigningKeyListCmd) Description() string {
 	return "List the signing keys defined by the dbc.toml in the current directory, the user config and dbc, including keys that no registry uses.\n" +
-		"A registry or source can name a key of its own file or a built-in key; dbc install --signing-key accepts the user config's keys and the built-in keys."
+		"A registry or source can use a key defined in the same file or a built-in key. Use --no-project to list only user and built-in keys."
 }
 
 func (c SigningKeyListCmd) GetModel() tea.Model {
-	return signingKeyListModel{baseModel: defaultBaseModel(), jsonOutput: c.Json}
+	return signingKeyListModel{baseModel: defaultBaseModel(), jsonOutput: c.Json, noProject: c.NoProject}
 }
 
 type signingKeyListMsg []jsonschema.SigningKeyListEntry
@@ -47,7 +48,10 @@ type signingKeyListModel struct {
 	baseModel
 
 	jsonOutput bool
-	keys       []jsonschema.SigningKeyListEntry
+	// noProject leaves out a dbc.toml in the current directory, so the list
+	// is the keys that dbc install --signing-key accepts.
+	noProject bool
+	keys      []jsonschema.SigningKeyListEntry
 }
 
 func (m signingKeyListModel) Init() tea.Cmd {
@@ -58,15 +62,17 @@ func (m signingKeyListModel) Init() tea.Cmd {
 			return startupRegistryConfigErr
 		}
 		var project *dbc.ProjectConfig
-		list, err := readDriverListFromCWD()
-		if err != nil {
-			return err
-		}
-		if list != nil {
-			if list.Network != nil {
-				return dbc.ErrProjectNetwork
+		if !m.noProject {
+			list, err := readDriverListFromCWD()
+			if err != nil {
+				return err
 			}
-			project = list.projectConfig()
+			if list != nil {
+				if list.Network != nil {
+					return dbc.ErrProjectNetwork
+				}
+				project = list.projectConfig()
+			}
 		}
 		keys, err := dbc.ConfiguredSigningKeys(globalRegistryConfig, project)
 		if err != nil {
@@ -84,8 +90,7 @@ func signingKeyListEntries(keys []dbc.ConfiguredSigningKey) []jsonschema.Signing
 	for _, k := range keys {
 		entry := jsonschema.SigningKeyListEntry{Name: k.Name, Type: dbc.SigningKeyTypeOpenPGP, Origin: string(k.Origin)}
 		if key, err := op.ResolveKey(k.Policy); err != nil {
-			e := errSigningKeyUnavailable
-			entry.Error = &e
+			entry.Error = signingKeyUnavailable(err)
 		} else {
 			entry.Fingerprint = key.Fingerprint()
 		}
@@ -131,11 +136,7 @@ func signingKeyListTable(keys []jsonschema.SigningKeyListEntry) string {
 	w := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "NAME\tTYPE\tORIGIN\tFINGERPRINT\tSTATUS")
 	for _, k := range keys {
-		status := "ok"
-		if k.Error != nil {
-			status = "unavailable"
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", upgradeCell(k.Name), k.Type, k.Origin, upgradeCell(k.Fingerprint), status)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", tableCell(k.Name), k.Type, k.Origin, tableCell(k.Fingerprint), signingKeyStatus(k.Error))
 	}
 	w.Flush()
 	return strings.TrimRight(out.String(), "\n")

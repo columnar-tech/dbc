@@ -230,7 +230,8 @@ public_key_file = "keys/example.asc"
 
 To see the keys defined by the project in the current directory, your user
 config and dbc, with the fingerprint of each key's primary key, run
-[`dbc signing-key list`](../reference/cli.md#signing-key).
+[`dbc signing-key list`](../reference/cli.md#signing-key). Add `--no-project` to see
+the ones `dbc install --signing-key` accepts.
 
 `dbc lock` records in `dbc.lock` which key each driver must be signed with, or
 that its registry is unsigned. If you later point a registry at a different key
