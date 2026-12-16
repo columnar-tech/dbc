@@ -843,6 +843,8 @@ type VersionInfo struct {
 	// recognized. Any other value, such as the quoted string "true", is read
 	// as false. For a VersionInfo built without reading an index, the zero
 	// value means the status is unknown.
+	// SelectRegistry skips yanked versions unless the request names the
+	// complete version.
 	Yanked bool
 	// YankReason is the registry's optional plain-text reason for the yank.
 	// It is empty when the registry gives none, and it has no effect unless

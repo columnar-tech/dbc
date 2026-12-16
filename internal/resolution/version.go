@@ -38,6 +38,29 @@ var ErrExactVersionMissing = errors.New("exact version is missing")
 // ErrRequiredTargets marks a miss where no eligible record covers the targets.
 var ErrRequiredTargets = errors.New("no version covers the required targets")
 
+// ErrYankedFiltered marks a miss where every otherwise eligible record is
+// yanked.
+var ErrYankedFiltered = errors.New("every matching version is yanked")
+
+// ExplicitVersion reports whether a version constraint names one complete
+// version: a single term with "=" or no operator and all of major, minor and
+// patch, such as "=1.2.3", "1.2.3" or "v1.2.3-rc.1". Such a request may select
+// a yanked version. Ranges, wildcards, partial versions and combinations, even
+// ones that allow only one version, do not count.
+func ExplicitVersion(constraint string) bool {
+	term := strings.TrimSpace(constraint)
+	if strings.ContainsAny(term, ",|") {
+		return false
+	}
+	term = strings.TrimSpace(strings.TrimPrefix(term, "="))
+	if term == "" || strings.ContainsAny(term, " \t") {
+		return false
+	}
+	term = strings.TrimPrefix(strings.TrimPrefix(term, "v"), "V")
+	_, err := semver.StrictNewVersion(term)
+	return err == nil
+}
+
 // VersionEligible reports whether v may be selected without a pin. A
 // constraint alone decides, including whether a prerelease is allowed;
 // without one, a prerelease needs allowPrerelease.
