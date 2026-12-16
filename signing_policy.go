@@ -66,7 +66,7 @@ func (p SigningPolicy) effectivePolicy() (SigningPolicy, error) {
 func (p SigningPolicy) validate() error {
 	switch p.kind {
 	case signingWithKey:
-		if p.key == nil || p.key.cert == nil {
+		if p.key == nil || p.key.verifier == nil {
 			return errors.New("signing policy has no key; create the key with NewOpenPGPSigningKey")
 		}
 	case signingFromFile:

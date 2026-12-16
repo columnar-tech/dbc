@@ -19,7 +19,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -27,17 +26,20 @@ import (
 	"os"
 	"sync"
 
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	"github.com/ProtonMail/go-crypto/openpgp/packet"
+	"github.com/ProtonMail/gopenpgp/v3/crypto"
 	"github.com/columnar-tech/dbc/config"
 )
 
 // SigningKey is an OpenPGP public key that driver packages are verified with.
-// Its fingerprint and its certificate are derived from the same parsed key.
+// Its fingerprint and its verifier are derived from the same parsed key.
 // A recorded fingerprint, such as the signer pinned in a lock file, names the
 // key that packages must verify with; it is not evidence that a verification
 // was performed or succeeded.
 type SigningKey struct {
 	fingerprint string
-	cert        *pgpCert
+	verifier    crypto.PGPVerify
 	// digest is the SHA-256 of the certificate's packets, which tells two
 	// versions of the same primary key apart (new subkeys or revocations).
 	digest [sha256.Size]byte
@@ -70,11 +72,22 @@ func NewOpenPGPSigningKey(data []byte) (*SigningKey, error) {
 			return nil, err
 		}
 	}
-	cert, err := parseCertificate(payload)
-	if err != nil {
+	if err := checkCertificatePackets(payload); err != nil {
 		return nil, err
 	}
-	return &SigningKey{fingerprint: hex.EncodeToString(cert.keys[0].fingerprint), cert: cert, digest: sha256.Sum256(payload)}, nil
+
+	key, err := crypto.NewKey(payload)
+	if err != nil {
+		return nil, fmt.Errorf("could not parse signing key: %w", err)
+	}
+	if key.IsPrivate() {
+		return nil, errPrivateKey
+	}
+	verifier, err := crypto.PGP().Verify().VerificationKey(key).New()
+	if err != nil {
+		return nil, fmt.Errorf("could not use signing key: %w", err)
+	}
+	return &SigningKey{fingerprint: key.GetFingerprint(), verifier: verifier, digest: sha256.Sum256(payload)}, nil
 }
 
 // NewArmoredOpenPGPSigningKey is NewOpenPGPSigningKey for input that must be
@@ -94,8 +107,11 @@ func isArmored(data []byte) bool {
 }
 
 // dearmorPublicKey decodes the one armored public key block in data. Only
-// whitespace may surround the block: the BEGIN line comes first, the END line
-// last, and a checksum line only right before the END line.
+// whitespace may surround the block. The armor decoder skips text before a
+// block, stops reading at the checksum line and ignores what follows the
+// first block, so the layout of the lines is checked here: the BEGIN line
+// first, the END line last, and a checksum line only right before the END
+// line.
 func dearmorPublicKey(data []byte) ([]byte, error) {
 	text := bytes.TrimSpace(data)
 	begin := "-----BEGIN " + publicKeyArmorType + "-----"
@@ -132,11 +148,19 @@ func dearmorPublicKey(data []byte) ([]byte, error) {
 		checksum = lines[i]
 	}
 
-	payload, err := decodeArmorBody(lines[1:last])
+	block, err := armor.Decode(bytes.NewReader(text))
 	if err != nil {
 		return nil, fmt.Errorf("could not decode armored signing key: %w", err)
 	}
-	// The checksum is optional; it is checked when present.
+	if block.Type != publicKeyArmorType {
+		return nil, fmt.Errorf("signing key must be an armored %s", publicKeyArmorType)
+	}
+	payload, err := io.ReadAll(block.Body)
+	if err != nil {
+		return nil, fmt.Errorf("could not decode armored signing key: %w", err)
+	}
+	// The armor decoder does not check the optional checksum, so it is
+	// checked here when present.
 	if checksum != nil {
 		want, err := base64.StdEncoding.DecodeString(string(checksum[1:]))
 		if err != nil || len(want) != 3 {
@@ -169,37 +193,84 @@ func crc24(data []byte) uint32 {
 	return crc & 0xffffff
 }
 
-// packetSize returns the length of the header of the OpenPGP packet at the
-// start of b and the length of the whole packet, header included (RFC 9580,
-// section 4.2). Partial body lengths and the indeterminate length of the
-// legacy format are only used by data packets, so they are rejected here.
-func packetSize(b []byte) (header, size int, err error) {
+// checkCertificatePackets checks that payload is exactly one certificate:
+// a primary public key followed only by the packets that belong to it. The
+// key ring readers of the OpenPGP libraries skip packets they do not
+// understand, so the whole input is split into packets here, and each
+// packet must be parsed completely from its own bytes.
+func checkCertificatePackets(payload []byte) error {
+	primary := false
+	for rest := payload; len(rest) > 0; {
+		size, err := packetSize(rest)
+		if err != nil {
+			return fmt.Errorf("invalid OpenPGP public key: %w", err)
+		}
+		r := bytes.NewReader(rest[:size])
+		rest = rest[size:]
+		p, err := packet.Read(r)
+		if err == nil && r.Len() != 0 {
+			err = errors.New("packet has unparsed data")
+		}
+		if err != nil {
+			return fmt.Errorf("invalid OpenPGP public key: %w", err)
+		}
+		switch p := p.(type) {
+		case *packet.PrivateKey:
+			return errPrivateKey
+		case *packet.PublicKey:
+			if !p.IsSubkey {
+				if primary {
+					return errors.New("signing key must contain exactly one public key, but it contains more than one")
+				}
+				primary = true
+				continue
+			}
+		case *packet.UserId, *packet.UserAttribute, *packet.Signature, packet.Padding:
+		default:
+			return fmt.Errorf("signing key contains an unexpected OpenPGP packet (%T)", p)
+		}
+		if !primary {
+			return errors.New("signing key must start with a primary public key")
+		}
+	}
+	if !primary {
+		return errors.New("signing key does not contain a public key")
+	}
+	return nil
+}
+
+// packetSize returns the length of the OpenPGP packet at the start of b,
+// header included (RFC 9580, section 4.2). Partial body lengths and the
+// indeterminate length of the legacy format are only used by data packets,
+// so they are rejected here.
+func packetSize(b []byte) (int, error) {
 	if b[0]&0x80 == 0 {
-		return 0, 0, errors.New("packet header does not have its high bit set")
+		return 0, errors.New("packet header does not have its high bit set")
 	}
 	// The body length is kept in a uint64 until it is known to fit in b, so
 	// that a four-octet length cannot overflow an int on 32-bit platforms.
+	var header int
 	var body uint64
 	if b[0]&0x40 != 0 {
 		// OpenPGP format.
 		if len(b) < 2 {
-			return 0, 0, io.ErrUnexpectedEOF
+			return 0, io.ErrUnexpectedEOF
 		}
 		switch first := uint64(b[1]); {
 		case first < 192:
 			header, body = 2, first
 		case first < 224:
 			if len(b) < 3 {
-				return 0, 0, io.ErrUnexpectedEOF
+				return 0, io.ErrUnexpectedEOF
 			}
 			header, body = 3, (first-192)<<8+uint64(b[2])+192
 		case first == 255:
 			if len(b) < 6 {
-				return 0, 0, io.ErrUnexpectedEOF
+				return 0, io.ErrUnexpectedEOF
 			}
 			header, body = 6, uint64(binary.BigEndian.Uint32(b[2:6]))
 		default:
-			return 0, 0, errors.New("packet uses a partial body length")
+			return 0, errors.New("packet uses a partial body length")
 		}
 	} else {
 		// Legacy format.
@@ -211,19 +282,19 @@ func packetSize(b []byte) (header, size int, err error) {
 		case 2:
 			header = 5
 		default:
-			return 0, 0, errors.New("packet has an indeterminate length")
+			return 0, errors.New("packet has an indeterminate length")
 		}
 		if len(b) < header {
-			return 0, 0, io.ErrUnexpectedEOF
+			return 0, io.ErrUnexpectedEOF
 		}
 		for _, c := range b[1:header] {
 			body = body<<8 | uint64(c)
 		}
 	}
 	if body > uint64(len(b)-header) {
-		return 0, 0, io.ErrUnexpectedEOF
+		return 0, io.ErrUnexpectedEOF
 	}
-	return header, header + int(body), nil
+	return header + int(body), nil
 }
 
 var columnarSigningKey = sync.OnceValues(func() (*SigningKey, error) {
@@ -244,14 +315,17 @@ func (k *SigningKey) Fingerprint() string { return k.fingerprint }
 // Verify returns nil if sig is a valid detached signature of lib made by this
 // key or one of its subkeys.
 func (k *SigningKey) Verify(lib, sig io.Reader) error {
-	sigData, err := io.ReadAll(io.LimitReader(sig, maxSigningKeySize+1))
+	reader, err := k.verifier.VerifyingReader(lib, sig, crypto.Auto)
 	if err != nil {
 		return err
 	}
-	if len(sigData) > maxSigningKeySize {
-		return fmt.Errorf("signature is larger than %d bytes", maxSigningKeySize)
+
+	result, err := reader.DiscardAllAndVerifySignature()
+	if err != nil {
+		return err
 	}
-	return k.cert.verifyDetached(lib, sigData)
+
+	return result.SignatureError()
 }
 
 // VerifyPackage checks the driver library of a package extracted to
