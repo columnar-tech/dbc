@@ -20,6 +20,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 // signingKeyFile is a public_key_file of a [signing_keys] definition. The file
@@ -36,7 +38,29 @@ type signingKeyFile struct {
 	// that directory, also through a symbolic link. rel is the path of the
 	// file relative to root.
 	root, rel string
+	// hidden is set when public_key_file looks like a URL, which can carry
+	// credentials, so messages leave the path out.
+	hidden bool
 }
+
+// keyFileMessage returns name quoted and followed by a space for a message,
+// or "" when name looks like a URL pasted by mistake.
+func keyFileMessage(name string) string {
+	if strings.Contains(name, "://") {
+		return ""
+	}
+	return strconv.Quote(name) + " "
+}
+
+// hiddenPathError replaces the message of an error that would repeat a key
+// file path holding a URL, and keeps the error for errors.Is and errors.As.
+type hiddenPathError struct {
+	msg string
+	err error
+}
+
+func (e *hiddenPathError) Error() string { return e.msg }
+func (e *hiddenPathError) Unwrap() error { return e.err }
 
 // newSigningKeyFile resolves name, as written in public_key_file, against the
 // directory of definedIn, the configuration file that defines it. Neither "~"
@@ -56,26 +80,26 @@ func newSigningKeyFile(name, definedIn string, project bool) (*signingKeyFile, e
 		return nil, errors.New("public_key_file is not supported in the browser; use public_key")
 	}
 	if project && !filepath.IsLocal(name) {
-		return nil, fmt.Errorf("public_key_file %q must be a path inside the directory of dbc.toml, relative to it", name)
+		return nil, fmt.Errorf("public_key_file %smust be a path inside the directory of dbc.toml, relative to it", keyFileMessage(name))
 	}
 	if !filepath.IsAbs(name) {
 		// On Windows, "\keys\a.asc" and "C:keys\a.asc" are neither absolute
 		// nor relative to a directory: they depend on the current drive or
 		// on the current directory of a drive.
 		if filepath.VolumeName(name) != "" || (name != "" && os.IsPathSeparator(name[0])) {
-			return nil, fmt.Errorf("public_key_file %q must be an absolute path with a drive or a path relative to the configuration file", name)
+			return nil, fmt.Errorf("public_key_file %smust be an absolute path with a drive or a path relative to the configuration file", keyFileMessage(name))
 		}
 		if definedIn == "" || !filepath.IsAbs(definedIn) {
-			return nil, fmt.Errorf("public_key_file %q is relative, but the configuration was not read from a file it could be relative to", name)
+			return nil, fmt.Errorf("public_key_file %sis relative, but the configuration was not read from a file it could be relative to", keyFileMessage(name))
 		}
 		dir := filepath.Dir(definedIn)
-		f := &signingKeyFile{path: filepath.Join(dir, name)}
+		f := &signingKeyFile{path: filepath.Join(dir, name), hidden: keyFileMessage(name) == ""}
 		if project {
 			f.root, f.rel = dir, filepath.Clean(name)
 		}
 		return f, nil
 	}
-	return &signingKeyFile{path: filepath.Clean(name)}, nil
+	return &signingKeyFile{path: filepath.Clean(name), hidden: keyFileMessage(name) == ""}, nil
 }
 
 func (f *signingKeyFile) load() (*SigningKey, error) {
@@ -87,10 +111,16 @@ func (f *signingKeyFile) load() (*SigningKey, error) {
 		data, err = readSigningKeyFile(f.path)
 	}
 	if err != nil {
+		if f.hidden {
+			return nil, &hiddenPathError{msg: "public_key_file: could not read the key file", err: err}
+		}
 		return nil, fmt.Errorf("public_key_file %s: %w", f.path, err)
 	}
 	key, err := NewOpenPGPSigningKey(data)
 	if err != nil {
+		if f.hidden {
+			return nil, &hiddenPathError{msg: "public_key_file: invalid public key", err: err}
+		}
 		return nil, fmt.Errorf("public_key_file %s: %w", f.path, err)
 	}
 	return key, nil

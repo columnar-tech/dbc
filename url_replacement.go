@@ -81,7 +81,8 @@ func parseReplacementURL(raw string) (*url.URL, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, err
+		// A *url.Error repeats the input, which can hold credentials.
+		return nil, errors.New("must be a well-formed URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
@@ -106,11 +107,11 @@ func newURLRouter(rules []URLReplacement) (*urlRouter, error) {
 	for i, rule := range rules {
 		p, err := parseReplacementURL(rule.Prefix)
 		if err != nil {
-			return nil, fmt.Errorf("%w: network.url_replacements[%d]: invalid prefix %q: %w", ErrInvalidURLReplacement, i, rule.Prefix, err)
+			return nil, fmt.Errorf("%w: network.url_replacements[%d]: invalid prefix: %w", ErrInvalidURLReplacement, i, err)
 		}
 		repl, err := parseReplacementURL(rule.Replacement)
 		if err != nil {
-			return nil, fmt.Errorf("%w: network.url_replacements[%d]: invalid replacement %q: %w", ErrInvalidURLReplacement, i, rule.Replacement, err)
+			return nil, fmt.Errorf("%w: network.url_replacements[%d]: invalid replacement: %w", ErrInvalidURLReplacement, i, err)
 		}
 		if strings.EqualFold(p.Scheme, "https") && strings.EqualFold(repl.Scheme, "http") {
 			return nil, fmt.Errorf("%w: network.url_replacements[%d]: an https prefix must not be replaced by an http URL", ErrInvalidURLReplacement, i)

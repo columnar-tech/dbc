@@ -18,27 +18,44 @@ package registryurl
 
 import (
 	"errors"
-	"fmt"
 	"net/url"
 	"strings"
 )
 
 // Parse parses s and requires an http or https scheme and a non-empty host.
+// Its errors never contain s, which can hold credentials.
 func Parse(s string) (*url.URL, error) {
 	if s == "" {
 		return nil, errors.New("empty url")
 	}
 	u, err := url.Parse(s)
 	if err != nil {
-		return nil, fmt.Errorf("%q: %w", s, err)
+		// A *url.Error repeats the input, so only a fixed text is returned.
+		return nil, errors.New("malformed URL")
 	}
 	if u.Host == "" {
-		return nil, fmt.Errorf("%q: missing host", s)
+		return nil, errors.New("missing host")
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("%q: scheme must be http or https", s)
+		return nil, errors.New("scheme must be http or https")
 	}
 	return u, nil
+}
+
+// ForMessage returns u without the user information, query and fragment,
+// which can hold credentials, for use in messages. Unlike Identity, it keeps
+// the spelling of the rest of the URL.
+func ForMessage(u *url.URL) string {
+	if u == nil {
+		return "<nil>"
+	}
+	cp := *u
+	cp.User = nil
+	cp.RawQuery = ""
+	cp.ForceQuery = false
+	cp.Fragment = ""
+	cp.RawFragment = ""
+	return cp.String()
 }
 
 // Authority returns the scheme and host of u as they identify a registry:
@@ -58,7 +75,8 @@ func Authority(u *url.URL) (scheme, host string) {
 // once decoded, or an escaped "/" inside a segment. Requests resolve such a
 // path to another one (url.URL.JoinPath cleans it), so two spellings of one
 // registry would otherwise have different identities. A trailing slash is
-// allowed.
+// allowed. Errors omit the entire URL, including the
+// path, which can hold a token.
 func CheckPath(u *url.URL) error {
 	p := strings.TrimSuffix(u.EscapedPath(), "/")
 	if p == "" {
@@ -67,10 +85,11 @@ func CheckPath(u *url.URL) error {
 	for seg := range strings.SplitSeq(strings.TrimPrefix(p, "/"), "/") {
 		decoded, err := url.PathUnescape(seg)
 		if err != nil {
-			return fmt.Errorf("path %q: %w", u.EscapedPath(), err)
+			// The error repeats the escape, a part of the path.
+			return errors.New("path has an invalid escape")
 		}
 		if decoded == "" || decoded == "." || decoded == ".." || strings.Contains(decoded, "/") {
-			return fmt.Errorf("path %q must not contain empty, \".\" or \"..\" segments or an escaped \"/\"", u.EscapedPath())
+			return errors.New("path must not contain empty, \".\" or \"..\" segments or an escaped \"/\"")
 		}
 	}
 	return nil

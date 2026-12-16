@@ -92,7 +92,7 @@ url = "https://custom.registry.io"
 		{
 			name:    "invalid URL rejected",
 			toml:    "[[registries]]\nurl = \"http://bad url with spaces\"\n",
-			wantErr: "invalid registry URL",
+			wantErr: "invalid registries[0].url: malformed URL",
 		},
 		{
 			name:    "empty URL rejected",
@@ -117,7 +117,7 @@ url = "https://custom.registry.io"
 		{
 			name:    "duplicate registry name rejected",
 			toml:    "[[registries]]\nurl = \"https://a.example.com\"\nname = \"acme\"\n[[registries]]\nurl = \"https://b.example.com\"\nname = \"acme\"\n",
-			wantErr: `registry name "acme" is declared more than once`,
+			wantErr: "invalid registries[1].name: duplicates registries[0].name",
 		},
 		{
 			name: "unnamed registries do not collide",
@@ -181,10 +181,10 @@ prerelease = ["not", "a", "string"]
 		{name: "malformed TOML", toml: "[[registries", wantErr: "invalid"},
 		{name: "wrong exclusion type", toml: "exclude_builtin_registries = \"false\"\n", wantErr: "invalid"},
 		{name: "empty registry URL", toml: "[[registries]]\nurl = \"\"\n", wantErr: "empty url"},
-		{name: "malformed registry URL", toml: "[[registries]]\nurl = \"http://bad host\"\n", wantErr: "invalid registry URL"},
+		{name: "malformed registry URL", toml: "[[registries]]\nurl = \"http://bad host\"\n", wantErr: "invalid registries[0].url: malformed URL"},
 		{name: "missing host", toml: "[[registries]]\nurl = \"https:///onlypath\"\n", wantErr: "missing host"},
 		{name: "unsupported registry scheme", toml: "[[registries]]\nurl = \"ftp://example.test\"\n", wantErr: "scheme must be http or https"},
-		{name: "duplicate registry name", toml: "[[registries]]\nurl = \"https://a.test\"\nname = \"x\"\n[[registries]]\nurl = \"https://b.test\"\nname = \"x\"\n", wantErr: "declared more than once"},
+		{name: "duplicate registry name", toml: "[[registries]]\nurl = \"https://a.test\"\nname = \"x\"\n[[registries]]\nurl = \"https://b.test\"\nname = \"x\"\n", wantErr: "invalid registries[1].name: duplicates registries[0].name"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "dbc.toml")
@@ -564,7 +564,7 @@ func TestNewClientWithRegistryOptions(t *testing.T) {
 				{URL: "https://a.example.com", Name: "acme"},
 				{URL: "https://b.example.com", Name: "acme"},
 			}})},
-			wantErr: "declared more than once",
+			wantErr: "invalid registries[1].name: duplicates registries[0].name",
 		},
 		{
 			name: "the same name in the global config and the project is allowed",
@@ -1046,4 +1046,79 @@ func TestRegistryIndexErrorHidesURLSecrets(t *testing.T) {
 	_, err = c.Install(t.Context(), config.Config{}, "x")
 	require.ErrorAs(t, err, &indexErr)
 	assert.NotContains(t, err.Error(), "supersecret")
+}
+
+// A registry or replacement URL in a config file can hold credentials, and
+// config load errors are printed as startup warnings, so they must not
+// repeat the URL's user information or query. A registry entry's error names
+// the entry by its index and field instead of by a value, which can be a
+// URL or a token pasted into the wrong field.
+func TestConfigLoadErrorsOmitURLCredentials(t *testing.T) {
+	registry := func(fields string) string { return "[[registries]]\n" + fields + "\n" }
+	ok := registry(`url = "https://ok.test"`)
+	for _, tc := range []struct{ name, toml, want string }{
+		{
+			name: "malformed URL of a later entry",
+			toml: ok + registry(`url = "https://user:s3cret@bad host/"`),
+			want: "invalid registries[1].url: malformed URL",
+		},
+		{
+			name: "empty URL of a later entry",
+			toml: ok + registry(`url = ""`),
+			want: "invalid registries[1].url: empty url",
+		},
+		{
+			name: "dot segment in the path",
+			toml: ok + registry(`url = "https://example.test/s3cret/./r"`),
+			want: `invalid registries[1].url: path must not contain empty, "." or ".." segments`,
+		},
+		{
+			name: "duplicate name points at the first use",
+			toml: registry("url = \"https://a.test\"\nname = \"s3cret\"") + registry("url = \"https://b.test\"\nname = \"other\"") +
+				registry("url = \"https://c.test\"\nname = \"s3cret\""),
+			want: "invalid registries[2].name: duplicates registries[0].name",
+		},
+		{
+			name: "token pasted as a signing_key reference",
+			toml: ok + registry("url = \"https://example.test\"\nsigning_key = \"ghp_s3cret0123456789abcdefghijklmnopqrst\""),
+			want: "invalid registries[1].signing_key: not defined",
+		},
+		{
+			name: "signing_key of the wrong type",
+			toml: ok + registry("url = \"https://example.test\"\nsigning_key = 1"),
+			want: "invalid registries[1].signing_key: must be a [signing_keys] name",
+		},
+		{
+			name: "valid URL with an unknown signing key",
+			toml: "[[registries]]\nurl = \"https://user:s3cret@example.test/r?token=s3cret\"\nsigning_key = \"missing\"\n",
+			want: "invalid registries[0].signing_key: not defined",
+		},
+		{name: "malformed URL", toml: "[[registries]]\nurl = \"https://user:s3cret@example.test/%zz\"\n", want: "malformed URL"},
+		{name: "unsupported scheme", toml: "[[registries]]\nurl = \"ftp://user:s3cret@example.test/\"\n", want: "scheme must be http or https"},
+		{name: "relative URL", toml: "[[registries]]\nurl = \"relative/path?token=s3cret\"\n", want: "missing host"},
+		{
+			name: "URL pasted as a key type",
+			toml: "[signing_keys.k]\ntype = \"https://user:s3cret@example.test/\"\npublic_key = \"x\"\n",
+			want: `signing key "k": unsupported type`,
+		},
+		{
+			name: "URL pasted as a signing_key reference",
+			toml: "[[registries]]\nurl = \"https://example.test\"\nsigning_key = \"https://user:s3cret@keys.test/?token=s3cret\"\n",
+			want: "invalid registries[0].signing_key: not defined",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(tc.toml), 0o600))
+			_, err := LoadGlobalConfig(dir)
+			require.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "s3cret")
+
+			path := filepath.Join(dir, "dbc.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.toml), 0o600))
+			_, err = LoadProjectConfig(path)
+			require.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "s3cret")
+		})
+	}
 }
