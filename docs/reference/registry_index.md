@@ -97,7 +97,9 @@ Optional. `true` marks the driver as deprecated in this registry. dbc recognizes
 
 Deprecation is a notice for users, for example that a driver was renamed or will no longer be published. It does not change which registry or version dbc chooses, and it applies only to this registry's entry. The same `path` in another registry is not deprecated by it.
 
-The Go API exposes this flag on `Driver.Deprecated`. Versions of dbc before v0.4.0 ignore it.
+When `dbc install`, `dbc add`, `dbc upgrade`, `dbc lock` or `dbc sync` chooses a driver from a deprecated entry, it prints a warning with the message and goes on. With `--json`, the warning is also in the driver's `notices`. A lock entry that is used as it is does not produce the warning, because dbc does not check the index for it. Versions of dbc before v0.4.0 ignore the flag.
+
+The Go API exposes this flag on `Driver.Deprecated`.
 
 ### `deprecation_message`
 
@@ -127,7 +129,7 @@ Optional. Set `yanked` to `true` to discourage new installations of a broken rel
 
 A yank applies only to this registry's record. The same version of the same `path` in another registry has its own status.
 
-dbc skips a yanked version when it chooses a version, for example for `dbc install foo` or `dbc install 'foo>=1.0'`, and takes the newest version that is not yanked instead. A request that names the complete version, such as `dbc install foo=1.1.0` or `version = '=1.1.0'` in `dbc.toml`, can still select it. When every matching version is yanked, dbc reports that instead of installing one. Versions of dbc before v0.4.0 ignore it.
+dbc skips a yanked version when it chooses a version, for example for `dbc install foo` or `dbc install 'foo>=1.0'`, and takes the newest version that is not yanked instead. A request that names the complete version, such as `dbc install foo=1.1.0` or `version = '=1.1.0'` in `dbc.toml`, can still select it, with a warning that includes `yank_reason`. When every matching version is yanked, dbc reports that instead of installing one. Versions of dbc before v0.4.0 ignore it.
 
 A yank does not affect a package that `dbc.lock` already records for the platform: `dbc sync` installs it without checking the index.
 

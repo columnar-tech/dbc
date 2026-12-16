@@ -217,6 +217,7 @@ func (p *upgradePlanner) selectCandidate(item upgradeItem, installed config.Inst
 
 	version := selected.Version()
 	item.row.CandidateVersion = version.String()
+	item.row.Notices = selectedNotices(item.row.Driver, selected, p.registries)
 	registry := selected.Driver().Registry
 	if registry == nil {
 		return item.withStatus(upgradeBlocked, "invalid_candidate", "The candidate does not identify its registry")

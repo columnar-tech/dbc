@@ -1,0 +1,124 @@
+// Copyright 2026 Columnar Technologies Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+
+	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/internal/jsonschema"
+	"github.com/columnar-tech/dbc/internal/registryurl"
+)
+
+const (
+	noticeDriverDeprecated = "driver_deprecated"
+	noticeVersionYanked    = "version_yanked"
+
+	// maxRegistryTextRunes limits a message that a registry index provides.
+	maxRegistryTextRunes = 500
+)
+
+// selectionNotices describes the registry status of a driver chosen from a
+// registry index: whether its entry is deprecated and whether the selected
+// version is yanked. Only the selected entry and version count, never other
+// entries with the same path. The index provides the messages, so they are
+// cleaned and stripped of credentials.
+func selectionNotices(name string, drv dbc.Driver, version string, yanked bool, yankReason string, configured func() ([]dbc.Registry, error)) []jsonschema.Notice {
+	var notices []jsonschema.Notice
+	registry := noticeRegistry(drv.Registry)
+	if drv.Deprecated {
+		message := fmt.Sprintf("driver %s is deprecated in %s", name, registry)
+		notices = append(notices, jsonschema.Notice{
+			Code:    noticeDriverDeprecated,
+			Message: withRegistryText(message, drv.DeprecationMessage, configured),
+		})
+	}
+	if yanked {
+		message := fmt.Sprintf("version %s of driver %s is yanked in %s", version, name, registry)
+		notices = append(notices, jsonschema.Notice{
+			Code:    noticeVersionYanked,
+			Message: withRegistryText(message, yankReason, configured),
+		})
+	}
+	return notices
+}
+
+// packageNotices is selectionNotices for a package resolved from an index.
+func packageNotices(name string, pkg dbc.PkgInfo, configured func() ([]dbc.Registry, error)) []jsonschema.Notice {
+	version := ""
+	if pkg.Version != nil {
+		version = pkg.Version.String()
+	}
+	return selectionNotices(name, pkg.Driver, version, pkg.Yanked, pkg.YankReason, configured)
+}
+
+func noticeRegistry(r *dbc.Registry) string {
+	switch {
+	case r == nil || r.BaseURL == nil:
+		return "its registry"
+	case r.Name != "":
+		return fmt.Sprintf("registry %s (%s)", r.Name, registryurl.ForMessage(r.BaseURL))
+	default:
+		return "registry " + registryurl.ForMessage(r.BaseURL)
+	}
+}
+
+// withRegistryText appends text from a registry index to message, as one
+// line without control characters or credentials, of bounded length.
+func withRegistryText(message, text string, configured func() ([]dbc.Registry, error)) string {
+	text = cleanRegistryText(text)
+	if text == "" {
+		return message
+	}
+	text = redactRegistryError(errors.New(text), configured).Error()
+	return message + ": " + text
+}
+
+func cleanRegistryText(text string) string {
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ' '
+		}
+		return r
+	}, text)
+	text = strings.Join(strings.Fields(text), " ")
+	if runes := []rune(text); len(runes) > maxRegistryTextRunes {
+		text = string(runes[:maxRegistryTextRunes]) + "…"
+	}
+	return text
+}
+
+// noticeWarnings renders notices as lines for standard error.
+func noticeWarnings(notices []jsonschema.Notice) []string {
+	lines := make([]string, 0, len(notices))
+	for _, n := range notices {
+		lines = append(lines, "warning: "+n.Message)
+	}
+	return lines
+}
+
+// selectedNotices is selectionNotices for the winner of a registry selection.
+func selectedNotices(name string, selected dbc.Selection, configured func() ([]dbc.Registry, error)) []jsonschema.Notice {
+	drv := selected.Driver()
+	versions := drv.AllVersions()
+	if len(versions) != 1 {
+		return nil
+	}
+	v := versions[0]
+	return selectionNotices(name, drv, v.Version.String(), v.Yanked, v.YankReason, configured)
+}

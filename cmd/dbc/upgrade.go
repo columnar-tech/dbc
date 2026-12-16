@@ -244,6 +244,11 @@ func (m upgradeModel) ExitWarning() string {
 			if !m.planShown && row.Warning != nil {
 				fmt.Fprintf(&out, "warning: %s (%s): %s\n", tableCell(row.Driver), row.Warning.Code, tableCell(row.Warning.Message))
 			}
+			if !m.planShown {
+				for _, line := range noticeWarnings(row.Notices) {
+					out.WriteString(line + "\n")
+				}
+			}
 			if m.planRowFailed(row) {
 				fmt.Fprintf(&out, "%s: %s (%s): %s\n", row.Status, tableCell(row.Driver), row.Reason, tableCell(row.Message))
 			}
@@ -287,6 +292,12 @@ func upgradePlanTable(response jsonschema.UpgradeResponse) string {
 			tableCell(row.CandidateVersion), tableCell(row.Source), row.Status, tableCell(reason))
 	}
 	w.Flush()
+	// Registry notices can be long, so they follow the table.
+	for _, row := range response.Drivers {
+		for _, line := range noticeWarnings(row.Notices) {
+			out.WriteString(line + "\n")
+		}
+	}
 	return out.String()
 }
 

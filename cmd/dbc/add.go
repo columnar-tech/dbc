@@ -100,6 +100,7 @@ func (c AddCmd) GetModel() tea.Model {
 type addDoneMsg struct {
 	result       string
 	resolvedPath string
+	notices      map[string][]jsonschema.Notice
 }
 
 type addModel struct {
@@ -113,6 +114,7 @@ type addModel struct {
 	list         DriversList
 	result       string
 	resolvedPath string
+	notices      map[string][]jsonschema.Notice
 }
 
 func (m addModel) Init() tea.Cmd {
@@ -192,6 +194,7 @@ func (m addModel) Init() tea.Cmd {
 			registries: m.getRegistries, registryIndex: m.getRegistryIndex, noRegistries: errNoRegistries,
 		}
 		var registryNotice string
+		notices := map[string][]jsonschema.Notice{}
 
 		if m.list.Drivers == nil {
 			m.list.Drivers = make(map[string]driverSpec)
@@ -272,6 +275,7 @@ func (m addModel) Init() tea.Cmd {
 			if warning := registryWarning(selected, m.getRegistries); warning != "" {
 				registryNotice = warning
 			}
+			notices[spec.Name] = selectedNotices(spec.Name, selected, m.getRegistries)
 
 			current, ok := m.list.Drivers[spec.Name]
 			m.list.Drivers[spec.Name] = requested
@@ -374,8 +378,13 @@ func (m addModel) Init() tea.Cmd {
 		if registryNotice != "" {
 			fmt.Fprintln(os.Stderr, registryNotice)
 		}
+		for _, spec := range specs {
+			for _, line := range noticeWarnings(notices[spec.Name]) {
+				fmt.Fprintln(os.Stderr, line)
+			}
+		}
 		result += "\nuse `dbc sync` to install the drivers in the list"
-		return addDoneMsg{result: result, resolvedPath: p}
+		return addDoneMsg{result: result, resolvedPath: p, notices: notices}
 	}
 }
 
@@ -400,6 +409,7 @@ func (m addModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case addDoneMsg:
 		m.result = msg.result
 		m.resolvedPath = msg.resolvedPath
+		m.notices = msg.notices
 		return m, tea.Quit
 	case string:
 		m.result = msg
@@ -435,6 +445,7 @@ func (m addModel) FinalOutput() string {
 			drivers = append(drivers, jsonschema.AddResponseDriver{
 				Name:              driverName,
 				VersionConstraint: constraintStr,
+				Notices:           m.notices[driverName],
 			})
 		}
 		return marshalEnvelope("add.response", jsonschema.AddResponse{

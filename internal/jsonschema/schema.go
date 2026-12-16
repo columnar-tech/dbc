@@ -61,6 +61,19 @@ type InstallStatus struct {
 	// signature: false when signature verification was skipped or the source
 	// was configured as unsigned. It is omitted when nothing was installed.
 	SignatureVerified *bool `json:"signature_verified,omitempty"`
+	// Notices are the registry's notices about the selected driver, such as
+	// a deprecation or a yank.
+	Notices []Notice `json:"notices,omitempty"`
+}
+
+// Notice is a registry's notice about the driver or version that dbc chose,
+// such as a deprecation or a yank. It does not change the outcome.
+type Notice struct {
+	// Code identifies the notice: "driver_deprecated" or "version_yanked".
+	Code string `json:"code"`
+	// Message is a human-readable description, including the registry's
+	// message or reason when it gives one.
+	Message string `json:"message"`
 }
 
 // InstallProgressEvent is a single line in the NDJSON progress stream emitted
@@ -279,6 +292,9 @@ type AddResponseDriver struct {
 	Name string `json:"name"`
 	// VersionConstraint is the optional semver constraint that was recorded.
 	VersionConstraint string `json:"version_constraint,omitempty"`
+	// Notices are the registry's notices about the version that the
+	// constraint currently selects, such as a deprecation or a yank.
+	Notices []Notice `json:"notices,omitempty"`
 }
 
 // AddResponse is the JSON payload emitted after adding drivers to a driver list.
@@ -332,6 +348,9 @@ type SyncedDriver struct {
 	// verification was skipped or the source was configured as unsigned. It
 	// is omitted for a skipped driver.
 	SignatureVerified *bool `json:"signature_verified,omitempty"`
+	// Notices are the registry's notices about a driver resolved anew, such
+	// as a deprecation or a yank. A replayed lock entry has none.
+	Notices []Notice `json:"notices,omitempty"`
 }
 
 // SyncError records a driver that failed to install during sync.
@@ -362,6 +381,9 @@ type LockedDriver struct {
 	Name string `json:"name"`
 	// Version is the version recorded in the lock file.
 	Version string `json:"version"`
+	// Notices are the registry's notices about a driver resolved anew, such
+	// as a deprecation or a yank. A replayed lock entry has none.
+	Notices []Notice `json:"notices,omitempty"`
 }
 
 // LockStatus is the final JSON payload emitted after the lock command wrote the
@@ -459,7 +481,10 @@ type UpgradeRow struct {
 	Reason           string          `json:"reason"`
 	Message          string          `json:"message,omitempty"`
 	Warning          *UpgradeWarning `json:"warning,omitempty"`
-	Result           *UpgradeResult  `json:"result,omitempty"`
+	// Notices are the registry's notices about the candidate, such as a
+	// deprecation or a yank. They do not change the plan.
+	Notices []Notice       `json:"notices,omitempty"`
+	Result  *UpgradeResult `json:"result,omitempty"`
 }
 
 // UpgradeWarning describes a limitation of an actionable plan row.

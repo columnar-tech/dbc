@@ -277,6 +277,8 @@ type progressiveInstallModel struct {
 	// alreadyInstalled is set when the selected package is not installed
 	// again since the installed driver already is that package.
 	alreadyInstalled bool
+	// notices are the registry's notices about the selected driver.
+	notices []jsonschema.Notice
 }
 
 // sameVersionDecisionMsg carries whether to leave a driver with the
@@ -408,6 +410,7 @@ func (m progressiveInstallModel) FinalOutput() string {
 				Driver:   m.conflictingInfo.ID,
 				Version:  m.conflictingInfo.Version.String(),
 				Location: m.cfg.PrimaryLocation(),
+				Notices:  m.notices,
 			}
 			if m.alreadyInstalledChecksum != "" {
 				payload.Checksum = m.alreadyInstalledChecksum
@@ -439,6 +442,7 @@ func (m progressiveInstallModel) FinalOutput() string {
 			Version:           m.DriverPackage.Version.String(),
 			Location:          m.cfg.PrimaryLocation(),
 			SignatureVerified: &m.signatureVerified,
+			Notices:           m.notices,
 		}
 		if m.hasConflict() {
 			installStatus.Conflict = fmt.Sprintf("%s (version: %s)", m.conflictingInfo.ID, m.conflictingInfo.Version)
@@ -830,6 +834,10 @@ func (m progressiveInstallModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case dbc.PkgInfo:
 		m.DriverPackage = msg
+		m.notices = packageNotices(m.Driver, msg, m.getRegistries)
+		for _, line := range noticeWarnings(m.notices) {
+			fmt.Fprintln(os.Stderr, line)
+		}
 		di, err := config.GetDriver(m.cfg, m.Driver)
 		if err == nil {
 			m.conflictingInfo = di

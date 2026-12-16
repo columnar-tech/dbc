@@ -15,12 +15,15 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/columnar-tech/dbc"
+	"github.com/go-faster/yaml"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -50,6 +53,47 @@ func yankedTestDrivers(versions ...string) func() ([]dbc.Driver, error) {
 		panic(err)
 	}
 	return fetch
+}
+
+// statusTestDrivers reads the test index with test-driver-1 deprecated in it
+// when deprecation is not empty, using it as the message unless it is "-",
+// and with the given versions of test-driver-1 yanked.
+func statusTestDrivers(deprecation string, yanked ...string) func() ([]dbc.Driver, error) {
+	return func() ([]dbc.Driver, error) {
+		data, err := os.ReadFile("testdata/test_index.yaml")
+		if err != nil {
+			return nil, err
+		}
+		// test-driver-1 is the first driver, so the first record of each
+		// version belongs to it.
+		index := string(data)
+		for _, version := range yanked {
+			line := "      - version: v" + version + "\n"
+			index = strings.Replace(index, line, line+"        yanked: true\n        yank_reason: Broken.\n", 1)
+		}
+		if deprecation != "" {
+			line := "    path: test-driver-1\n"
+			fields := "    deprecated: true\n"
+			if deprecation != "-" {
+				quoted, err := json.Marshal(deprecation)
+				if err != nil {
+					return nil, err
+				}
+				fields += "    deprecation_message: " + string(quoted) + "\n"
+			}
+			index = strings.Replace(index, line, line+fields, 1)
+		}
+		var decoded struct {
+			Drivers []dbc.Driver `yaml:"drivers"`
+		}
+		if err := yaml.Unmarshal([]byte(index), &decoded); err != nil {
+			return nil, err
+		}
+		for i := range decoded.Drivers {
+			decoded.Drivers[i].Registry = &testRegistry
+		}
+		return decoded.Drivers, nil
+	}
 }
 
 // testIndexDriver returns the only entry of drivers with path.

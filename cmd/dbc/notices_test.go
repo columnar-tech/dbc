@@ -1,0 +1,185 @@
+// Copyright 2026 Columnar Technologies Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"encoding/json"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/internal/jsonschema"
+	"github.com/columnar-tech/dbc/internal/registryindex"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// The index provides this message: it contains a control sequence, a line
+// break and a URL with credentials.
+const hostileDeprecation = "Use test-driver-2.\x1b[31m\nSee https://user:secret@example.com/moved?token=t0ken"
+
+const wantDeprecation = "driver test-driver-1 is deprecated in registry https://registry.columnar.tech: Use test-driver-2. [31m See https://example.com/moved"
+
+func TestCleanRegistryText(t *testing.T) {
+	assert.Equal(t, "a b c", cleanRegistryText(" a\tb\r\n‮c\x00 "))
+	long := cleanRegistryText(strings.Repeat("x", 2*maxRegistryTextRunes))
+	assert.Equal(t, maxRegistryTextRunes+1, len([]rune(long)))
+	assert.True(t, strings.HasSuffix(long, "…"))
+}
+
+func TestSelectionNoticesUseTheSelectedEntry(t *testing.T) {
+	// The same path in two registries: only the losing one is deprecated.
+	private := &dbc.Registry{Name: "private", BaseURL: must(url.Parse("https://private.test"))}
+	public := &dbc.Registry{BaseURL: must(url.Parse("https://public.test"))}
+	decode := func(registry *dbc.Registry, deprecated bool, version string) dbc.Driver {
+		drivers, err := decodeTestIndex("drivers:\n  - path: foo\n    deprecated: " + map[bool]string{true: "true", false: "false"}[deprecated] +
+			"\n    pkginfo:\n      - version: " + version + "\n        packages:\n          - platform: linux_amd64\n")
+		require.NoError(t, err)
+		drivers[0].Registry = registry
+		return drivers[0]
+	}
+	index := registryindex.New([]dbc.Driver{decode(private, true, "1.0.0"), decode(public, false, "2.0.0")}, 2, nil)
+	selected, err := dbc.SelectRegistry(&dbc.SigningOperation{}, index, dbc.Request{Name: "foo", Targets: []string{"linux_amd64"}})
+	require.NoError(t, err)
+	assert.Empty(t, selectedNotices("foo", selected, nil))
+
+	selected, err = dbc.SelectRegistry(&dbc.SigningOperation{}, index, dbc.Request{Name: "foo", Constraint: "<2", Targets: []string{"linux_amd64"}})
+	require.NoError(t, err)
+	assert.Equal(t, []jsonschema.Notice{{Code: noticeDriverDeprecated, Message: "driver foo is deprecated in registry private (https://private.test)"}},
+		selectedNotices("foo", selected, nil))
+}
+
+func payloadOf[T any](suite *SubcommandTestSuite, out, kind string) T {
+	var env jsonschema.Envelope
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		suite.Require().NoError(json.Unmarshal([]byte(line), &env), "line must be valid JSON: %s", line)
+		if env.Kind == kind {
+			break
+		}
+	}
+	suite.Require().Equal(kind, env.Kind, out)
+	var payload T
+	suite.Require().NoError(json.Unmarshal(env.Payload, &payload))
+	return payload
+}
+
+func (suite *SubcommandTestSuite) TestInstallReportsRegistryNotices() {
+	base := fetchedBaseModel(statusTestDrivers(hostileDeprecation, "1.1.0"))
+	var out string
+	stderr := captureStderr(suite, func() {
+		out = suite.runCmd(InstallCmd{Driver: "test-driver-1=1.1.0", Level: suite.configLevel, Json: true}.GetModelCustom(base))
+	})
+	status := payloadOf[jsonschema.InstallStatus](suite, out, "install.status")
+	suite.Equal([]jsonschema.Notice{
+		{Code: noticeDriverDeprecated, Message: wantDeprecation},
+		{Code: noticeVersionYanked, Message: "version 1.1.0 of driver test-driver-1 is yanked in registry https://registry.columnar.tech: Broken."},
+	}, status.Notices)
+	suite.Contains(stderr, "warning: "+wantDeprecation+"\n")
+	suite.Contains(stderr, "warning: version 1.1.0 of driver test-driver-1 is yanked")
+	suite.NotContains(stderr, "secret")
+	suite.NotContains(stderr, "t0ken")
+	suite.NotContains(stderr, "\x1b")
+}
+
+func (suite *SubcommandTestSuite) TestInstallWithoutRegistryNotices() {
+	var out string
+	stderr := captureStderr(suite, func() {
+		out = suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, Json: true}.GetModelCustom(testBaseModel()))
+	})
+	suite.NotContains(out, "notices")
+	suite.NotContains(stderr, "warning")
+}
+
+func (suite *SubcommandTestSuite) TestAddReportsRegistryNotices() {
+	path := suite.writeDriverList()
+	base := fetchedBaseModel(statusTestDrivers("-"))
+	var out string
+	stderr := captureStderr(suite, func() {
+		out = suite.runCmd(AddCmd{Path: path, Driver: []string{"test-driver-1", "test-driver-2"}, Json: true}.GetModelCustom(base))
+	})
+	resp := payloadOf[jsonschema.AddResponse](suite, out, "add.response")
+	suite.Require().Len(resp.Drivers, 2)
+	want := []jsonschema.Notice{{Code: noticeDriverDeprecated, Message: "driver test-driver-1 is deprecated in registry https://registry.columnar.tech"}}
+	suite.Equal(want, resp.Drivers[0].Notices)
+	suite.Empty(resp.Drivers[1].Notices)
+	suite.Equal("warning: "+want[0].Message+"\n", stderr)
+}
+
+func (suite *SubcommandTestSuite) TestSyncAndLockReportNoticesOnlyWhenResolving() {
+	listPath := suite.writeDriverList("test-driver-1")
+	base := fetchedBaseModel(statusTestDrivers("Moved."))
+	want := []jsonschema.Notice{{Code: noticeDriverDeprecated, Message: "driver test-driver-1 is deprecated in registry https://registry.columnar.tech: Moved."}}
+
+	var out string
+	stderr := captureStderr(suite, func() {
+		out = suite.runCmd(LockCmd{Path: listPath, Json: true}.GetModelCustom(base))
+	})
+	lock := payloadOf[jsonschema.LockStatus](suite, out, "lock.status")
+	suite.Require().Len(lock.Drivers, 1)
+	suite.Equal(want, lock.Drivers[0].Notices)
+	suite.Contains(stderr, "warning: "+want[0].Message)
+
+	// The lock entry is replayed without asking the index about the driver.
+	stderr = captureStderr(suite, func() {
+		out = suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
+	})
+	status := payloadOf[jsonschema.SyncStatus](suite, out, "sync.status")
+	suite.Require().Len(status.Installed, 1)
+	suite.Empty(status.Installed[0].Notices)
+	suite.NotContains(stderr, "deprecated")
+
+	// Resolving again reports it.
+	stderr = captureStderr(suite, func() {
+		out = suite.runCmd(LockCmd{Path: listPath, Json: true, Upgrade: true}.GetModelCustom(base))
+	})
+	lock = payloadOf[jsonschema.LockStatus](suite, out, "lock.status")
+	suite.Equal(want, lock.Drivers[0].Notices)
+	suite.Contains(stderr, "warning: "+want[0].Message)
+}
+
+func (suite *SubcommandTestSuite) TestSyncWithoutLockReportsNotices() {
+	listPath := suite.writeDriverList("test-driver-1")
+	base := fetchedBaseModel(statusTestDrivers("Moved."))
+	out := suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
+	status := payloadOf[jsonschema.SyncStatus](suite, out, "sync.status")
+	suite.Require().Len(status.Installed, 1)
+	suite.Equal(noticeDriverDeprecated, status.Installed[0].Notices[0].Code)
+}
+
+func (suite *SubcommandTestSuite) TestUpgradeReportsRegistryNotices() {
+	t := suite.T()
+	cfg := getConfig(suite.configLevel)
+	request := upgradeTestRequest(t)
+	seedUpgrade(t, cfg, upgradeTestDriver, &request)
+
+	base := testBaseModel()
+	base.getRegistryIndex = testSingleIndexFetcher(func(r dbc.Registry) ([]dbc.Driver, error) {
+		drivers, err := upgradeIndex(r, "1.0.0", "1.1.0")
+		for i := range drivers {
+			drivers[i].Deprecated, drivers[i].DeprecationMessage = true, "Moved."
+		}
+		return drivers, err
+	})
+	want := "driver test-driver-1 is deprecated in registry https://registry.columnar.tech: Moved."
+
+	preview := UpgradeCmd{Drivers: []string{upgradeTestDriver}, Level: suite.configLevel, DryRun: true, Json: true}
+	dry := readUpgradeResponse(t, suite.runCmd(preview.GetModelCustom(base)))
+	require.Len(t, dry.Drivers, 1)
+	assert.Equal(t, []jsonschema.Notice{{Code: noticeDriverDeprecated, Message: want}}, dry.Drivers[0].Notices)
+
+	preview.Json = false
+	assert.Contains(t, suite.runCmd(preview.GetModelCustom(base)), "warning: "+want)
+}
