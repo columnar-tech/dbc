@@ -1714,9 +1714,9 @@ func TestInfoCmdHonorsProjectRegistries(t *testing.T) {
 	})
 
 	msg := m.Init()()
-	drv, ok := msg.(dbc.Driver)
+	info, ok := msg.(driverInfo)
 	require.True(t, ok, "expected info to resolve the project driver, got %T: %v", msg, msg)
-	assert.Equal(t, "project-only-driver", drv.Path)
+	assert.Equal(t, "project-only-driver", info.selected.Driver().Path)
 	assert.GreaterOrEqual(t, atomic.LoadInt32(hits), int32(1),
 		"dbc info should have queried the project-declared registry")
 }

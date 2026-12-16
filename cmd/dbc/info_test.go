@@ -28,7 +28,7 @@ func (suite *SubcommandTestSuite) TestInfo() {
 	out := suite.runCmd(m)
 
 	suite.validateOutput("\r ", "Driver: test-driver-1\n"+
-		"Version: 1.1.0\nTitle: Test Driver 1\n"+
+		"Version: 1.1.0\nRegistry: https://registry.columnar.tech\nTitle: Test Driver 1\n"+
 		"License: MIT\nDescription: This is a test driver\n"+
 		"Available Packages:\n"+
 		"   - linux_amd64\n   - macos_amd64\n"+
@@ -42,7 +42,7 @@ func (suite *SubcommandTestSuite) TestInfo_DocsURL() {
 	out := suite.runCmd(m)
 
 	suite.validateOutput("\r ", "Driver: test-driver-docs-url\n"+
-		"Version: 1.0.0\nTitle: Test Driver With Docs URL Set\n"+
+		"Version: 1.0.0\nRegistry: https://registry.columnar.tech\nTitle: Test Driver With Docs URL Set\n"+
 		"License: Apache-2.0\nDescription: This is manifest-only with its docs_url key set\n"+
 		"Documentation: http://example.com\n"+
 		"Available Packages:\n"+
@@ -55,27 +55,24 @@ func (suite *SubcommandTestSuite) TestInfo_DriverNotFound() {
 		GetModelCustom(testBaseModel())
 	out := suite.runCmdErr(m)
 
-	suite.validateOutput("\r ", "\nError: driver `non-existent-driver` not found in driver registry index; try: `dbc search` to list available drivers", out)
+	suite.validateOutput("\r ", "\nError: could not find driver: driver `non-existent-driver` not found in driver registry index; try: `dbc search` to list available drivers", out)
 }
 
 func (suite *SubcommandTestSuite) TestInfoPartialRegistryFailure() {
-	// Test that info command handles partial registry failure gracefully
-	// (one registry succeeds, another fails - returns both drivers and error)
+	// One registry succeeds and another fails, so the failed one might list
+	// the driver with another signer. dbc install cannot resolve the driver
+	// then, and dbc info reports the same error.
 	partialFailingRegistry := func() ([]dbc.Driver, error) {
-		// Get drivers from the test registry (simulating one successful registry)
 		drivers, _ := getTestDriverRegistry()
-		// But also return an error (simulating another registry that failed)
 		return drivers, fmt.Errorf("registry https://secondary-registry.example.com: failed to fetch driver registry: DNS error")
 	}
+	base := baseModel{getDriverRegistry: testIndexFetcher(partialFailingRegistry), downloadPkg: downloadTestPkg}
 
-	// Should succeed if the requested driver is found in the available drivers
-	m := InfoCmd{Driver: "test-driver-1"}.
-		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(partialFailingRegistry), downloadPkg: downloadTestPkg})
-
-	out := suite.runCmd(m)
-	// Should display info successfully without printing the registry error
-	suite.Contains(out, "Driver: test-driver-1")
-	suite.Contains(out, "Version: 1.1.0")
+	out := suite.runCmdErr(InfoCmd{Driver: "test-driver-1"}.GetModelCustom(base))
+	suite.Contains(out, "cannot resolve driver test-driver-1")
+	suite.Contains(out, "DNS error")
+	install := suite.runCmdErr(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(base))
+	suite.Equal(errorLine(install), errorLine(out))
 }
 
 func (suite *SubcommandTestSuite) TestInfoPartialRegistryFailureDriverNotFound() {
@@ -87,14 +84,12 @@ func (suite *SubcommandTestSuite) TestInfoPartialRegistryFailureDriverNotFound()
 		return drivers, fmt.Errorf("registry https://secondary-registry.example.com: failed to fetch driver registry: DNS error")
 	}
 
-	// Should fail with enhanced error message if the requested driver is not found
 	m := InfoCmd{Driver: "nonexistent-driver"}.
 		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(partialFailingRegistry), downloadPkg: downloadTestPkg})
 
 	out := suite.runCmdErr(m)
-	// Should show the driver not found error AND the registry error
-	suite.Contains(out, "driver `nonexistent-driver` not found")
-	suite.Contains(out, "Note: Some driver registries were unavailable")
+	// The failed registry might list the driver, so it cannot be resolved.
+	suite.Contains(out, "cannot resolve driver nonexistent-driver")
 	suite.Contains(out, "failed to fetch driver registry")
 	suite.Contains(out, "DNS error")
 }

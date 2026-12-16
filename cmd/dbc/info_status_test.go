@@ -1,0 +1,144 @@
+// Copyright 2026 Columnar Technologies Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/config"
+	"github.com/columnar-tech/dbc/internal/jsonschema"
+)
+
+// errorLine is the error of a failed command's output, without the line
+// breaks and padding of the terminal.
+func errorLine(out string) string {
+	_, msg, _ := strings.Cut(out, "Error: ")
+	return strings.Join(strings.Fields(msg), " ")
+}
+
+// testRegistryDrivers decodes index as the index of the test registry.
+func testRegistryDrivers(index string) func() ([]dbc.Driver, error) {
+	return func() ([]dbc.Driver, error) {
+		drivers, err := decodeTestIndex(index)
+		for i := range drivers {
+			drivers[i].Registry = &testRegistry
+		}
+		return drivers, err
+	}
+}
+
+// dbc info shows what dbc install would install, not the newest record.
+func (suite *SubcommandTestSuite) TestInfoShowsTheSelectedVersion() {
+	base := fetchedBaseModel(yankedTestDrivers("1.1.0"))
+	out := suite.runCmd(InfoCmd{Driver: "test-driver-1"}.GetModelCustom(base))
+	suite.Contains(out, "Version: 1.0.0\n")
+
+	out = suite.runCmd(InfoCmd{Driver: "test-driver-1", Json: true}.GetModelCustom(base))
+	info := payloadOf[jsonschema.DriverInfo](suite, out, "driver.info")
+	suite.Equal("1.0.0", info.Version)
+	suite.Equal("https://registry.columnar.tech", info.Registry)
+	suite.Empty(info.Notices)
+
+	// The packages are those of the selected version.
+	base = fetchedBaseModel(testRegistryDrivers(fmt.Sprintf(`drivers:
+  - path: test-driver-1
+    pkginfo:
+      - version: v1.0.0
+        packages:
+          - platform: %s
+            url: a.tar.gz
+          - platform: %s
+            url: b.tar.gz
+      - version: v1.1.0
+        packages:
+          - platform: %s
+            url: c.tar.gz
+      - version: v2.0.0-beta.1
+        packages:
+          - platform: %s
+            url: d.tar.gz
+`, config.PlatformTuple(), otherTarget, otherTarget, config.PlatformTuple())))
+	out = suite.runCmd(InfoCmd{Driver: "test-driver-1", Json: true}.GetModelCustom(base))
+	info = payloadOf[jsonschema.DriverInfo](suite, out, "driver.info")
+	suite.Equal("1.0.0", info.Version)
+	suite.Equal([]string{config.PlatformTuple(), otherTarget}, info.Packages)
+}
+
+func (suite *SubcommandTestSuite) TestInfoReportsDeprecation() {
+	base := fetchedBaseModel(statusTestDrivers(hostileDeprecation))
+	var out string
+	stderr := captureStderr(suite, func() {
+		out = suite.runCmd(InfoCmd{Driver: "test-driver-1", Json: true}.GetModelCustom(base))
+	})
+	info := payloadOf[jsonschema.DriverInfo](suite, out, "driver.info")
+	suite.Equal([]jsonschema.Notice{{Code: noticeDriverDeprecated, Message: wantDeprecation}}, info.Notices)
+	suite.Contains(stderr, "warning: driver test-driver-1 is deprecated")
+	suite.NotContains(stderr, "\x1b")
+}
+
+// dbc info fails where dbc install fails to select a version, with the same
+// error.
+func (suite *SubcommandTestSuite) TestInfoFailsAsInstall() {
+	host := config.PlatformTuple()
+	for name, index := range map[string]string{
+		"two records of the newest version": fmt.Sprintf(`drivers:
+  - path: test-driver-1
+    pkginfo:
+      - version: v1.2.3+a
+        packages:
+          - platform: %[1]s
+            url: a.tar.gz
+      - version: v1.2.3+b
+        packages:
+          - platform: %[1]s
+            url: b.tar.gz
+`, host),
+		"no build for this platform": fmt.Sprintf(`drivers:
+  - path: test-driver-1
+    pkginfo:
+      - version: v1.0.0
+        packages:
+          - platform: %s
+            url: a.tar.gz
+`, otherTarget),
+		"every version yanked": fmt.Sprintf(`drivers:
+  - path: test-driver-1
+    pkginfo:
+      - version: v1.0.0
+        yanked: true
+        packages:
+          - platform: %s
+            url: a.tar.gz
+`, host),
+		"only pre-releases": fmt.Sprintf(`drivers:
+  - path: test-driver-1
+    pkginfo:
+      - version: v1.0.0-beta.1
+        packages:
+          - platform: %s
+            url: a.tar.gz
+`, host),
+	} {
+		suite.Run(name, func() {
+			base := fetchedBaseModel(testRegistryDrivers(index))
+			info := errorLine(suite.runCmdErr(InfoCmd{Driver: "test-driver-1"}.GetModelCustom(base)))
+			install := errorLine(suite.runCmdErr(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(base)))
+			suite.NotEmpty(info)
+			suite.Equal(install, info)
+		})
+	}
+}

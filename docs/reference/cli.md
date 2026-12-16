@@ -70,6 +70,8 @@ $ dbc search [PATTERN]
 
 :   Optional. A pattern to restrict the list of drivers returned by. Driver names are matched by wildcard so substrings may be used.
 
+dbc lists each registry's entry for a driver separately. Text, `--json` and `--json --verbose` list the same drivers. A [deprecated](registry_index.md#deprecated) driver is marked, and `--verbose` marks [yanked](registry_index.md#yanked) versions; neither hides a driver.
+
 <h3>Options</h3>
 
 `--json` {{ since_version('v0.2.0') }}
@@ -420,7 +422,7 @@ $ dbc lock [OPTIONS]
 
 ## info
 
-Get information about a driver. Shows information about the latest version of the driver with the given name.
+Get information about a driver. Shows the version that `dbc install DRIVER` would install on this platform and the registry it comes from. When `dbc install` could not choose a version, for example because the newest version is ambiguous or a registry's index is missing, `dbc info` reports the same error.
 
 <h3>Usage</h3>
 

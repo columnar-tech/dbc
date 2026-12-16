@@ -133,6 +133,8 @@ type SearchDriverBasic struct {
 	Installed []string `json:"installed,omitempty"`
 	// Registry is the source registry name, if not the default.
 	Registry string `json:"registry,omitempty"`
+	// Deprecated is whether the registry marks the driver as deprecated.
+	Deprecated bool `json:"deprecated,omitempty"`
 }
 
 // SearchDriverVerbose is a single driver entry in a verbose search response.
@@ -150,8 +152,17 @@ type SearchDriverVerbose struct {
 	Registry string `json:"registry,omitempty"`
 	// InstalledVersions maps platform tuple to a list of installed versions.
 	InstalledVersions map[string][]string `json:"installed_versions,omitempty"`
+	// Deprecated is whether the registry marks the driver as deprecated.
+	Deprecated bool `json:"deprecated,omitempty"`
+	// DeprecationMessage is the registry's message about the deprecation,
+	// if it gives one.
+	DeprecationMessage string `json:"deprecation_message,omitempty"`
 	// AvailableVersions lists all versions available for the current platform.
 	AvailableVersions []string `json:"available_versions,omitempty"`
+	// YankedVersions lists the versions of AvailableVersions that the
+	// registry has yanked. dbc installs them only when a request names the
+	// complete version.
+	YankedVersions []string `json:"yanked_versions,omitempty"`
 }
 
 // SearchResponse is the top-level JSON payload for the search command. The
@@ -173,8 +184,12 @@ type SearchResponse struct {
 type DriverInfo struct {
 	// Driver is the driver identifier path.
 	Driver string `json:"driver"`
-	// Version is the latest version string.
+	// Version is the version that dbc install would select for this
+	// platform: the newest stable one that is not yanked.
 	Version string `json:"version"`
+	// Registry is the base URL of the registry that version comes from,
+	// without credentials or query.
+	Registry string `json:"registry,omitempty"`
 	// Title is the human-readable display name of the driver.
 	Title string `json:"title"`
 	// License is the SPDX license identifier.
@@ -183,8 +198,11 @@ type DriverInfo struct {
 	Description string `json:"description"`
 	// DocsURL is the URL of the driver's documentation, or empty if none.
 	DocsURL string `json:"docs_url"`
-	// Packages lists the supported platform tuples.
+	// Packages lists the platform tuples that Version is published for.
 	Packages []string `json:"packages"`
+	// Notices reports registry status of the driver or Version, such as a
+	// deprecation.
+	Notices []Notice `json:"notices,omitempty"`
 }
 
 // -----------------------------------------------------------------------------

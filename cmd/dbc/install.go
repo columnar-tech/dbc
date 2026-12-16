@@ -34,7 +34,6 @@ import (
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/hostpath"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
-	"github.com/columnar-tech/dbc/internal/registryindex"
 	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
@@ -558,14 +557,8 @@ func (m progressiveInstallModel) searchForDriver(index dbc.Index) (tea.Model, te
 		platform := config.PlatformTuple()
 		selected, err := dbc.SelectRegistry(signing, index, registryRequest(driverName, vers, m.Pre, []string{platform}))
 		if err != nil {
-			if isSelectionError(err) {
-				return fmt.Errorf("%w\n%s", redactRegistryError(err, m.getRegistries), registryHint)
-			}
-			if errors.Is(err, dbc.ErrPackageMiss) && !selected.Found() && m.registrySource != nil {
+			if !isSelectionError(err) && errors.Is(err, dbc.ErrPackageMiss) && !selected.Found() && m.registrySource != nil {
 				return fmt.Errorf("could not find driver: driver `%s` is not in %s", driverName, m.registrySource)
-			}
-			if errors.Is(err, dbc.ErrPackageMiss) && !selected.Found() {
-				return wrapWithRegistryContext(fmt.Errorf("could not find driver: %w", err), redactRegistryError(registryindex.Failures(index), m.getRegistries))
 			}
 			if vers == nil && errors.Is(err, resolution.ErrPrereleaseFiltered) {
 				for _, cfg := range config.Get() {
@@ -574,12 +567,7 @@ func (m progressiveInstallModel) searchForDriver(index dbc.Index) (tea.Model, te
 					}
 				}
 			}
-			if errors.Is(err, resolution.ErrPrereleaseFiltered) {
-				return fmt.Errorf("%w; try: dbc install --pre %s", err, driverName)
-			}
-			return withYankHint(redactRegistryError(err, m.getRegistries), selected, func(version string) string {
-				return "to install it anyway, try: dbc install " + shellQuote(driverName+"="+version)
-			})
+			return selectionFailure(err, selected, index, driverName, m.getRegistries)
 		}
 		pkg, err := selected.Package(platform)
 		if err != nil {
