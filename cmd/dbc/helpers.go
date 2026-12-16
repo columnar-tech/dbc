@@ -126,7 +126,6 @@ func openAndDecodeDriverList(path string) (DriversList, error) {
 	return decodeDriverList(f, p)
 }
 
-// TODO(amoeba): Review this code and comment or refactor
 func shellQuote(s string) string {
 	if s != "" && !strings.ContainsFunc(s, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_.-", r))
