@@ -235,6 +235,33 @@ type Signer struct {
 }
 
 // -----------------------------------------------------------------------------
+// Signing key list
+// -----------------------------------------------------------------------------
+
+// SigningKeyListResponse is the JSON payload of `dbc signing-key list`.
+type SigningKeyListResponse struct {
+	// SigningKeys are the signing key definitions: the project's, the
+	// user's, then the built-in ones, each by name.
+	SigningKeys []SigningKeyListEntry `json:"signing_keys"`
+}
+
+// SigningKeyListEntry is one signing key definition of a signing key list.
+type SigningKeyListEntry struct {
+	// Name is the name of the definition.
+	Name string `json:"name"`
+	// Type is the key type; "openpgp" is the only one.
+	Type string `json:"type"`
+	// Origin is where the key is defined: "project", "user", or "built-in".
+	Origin string `json:"origin"`
+	// Fingerprint is the fingerprint of the key's primary key, in lower-case
+	// hex, when the key could be loaded.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Error is set when the key could not be loaded, as for
+	// RegistryListEntry.
+	Error *ErrorResponse `json:"error,omitempty"`
+}
+
+// -----------------------------------------------------------------------------
 // Init / Add / Remove (driver list management)
 // -----------------------------------------------------------------------------
 

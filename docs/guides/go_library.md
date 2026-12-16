@@ -131,6 +131,11 @@ client, err := dbc.NewClient(dbc.WithRegistries([]dbc.Registry{
 }))
 ```
 
+`dbc.ConfiguredSigningKeys(global, project)` lists the `[signing_keys]`
+definitions of the loaded configuration files and the built-in keys, including
+keys that no registry uses. `SigningPolicy.KeyName` returns the name of the
+definition a policy uses, `columnar` for the zero value.
+
 In WASM, set `signingKey` to `{"type":"openpgp","publicKey":"..."}` with an
 ASCII-armored key, or to `false` for an unsigned registry. In Rust, use
 `SigningKey::OpenPgp` or `SigningKey::Unsigned`.

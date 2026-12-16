@@ -50,6 +50,7 @@ $ dbc [OPTIONS] <COMMAND>
 <dt><a href="#sync">dbc sync</a></dt><dd><p>Install the drivers from the <a href="../../concepts/driver_list/">driver list</a></p></dd>
 <dt><a href="#lock">dbc lock</a></dt><dd><p>Create or update the lock file from the <a href="../../concepts/driver_list/">driver list</a> without installing drivers</p></dd>
 <dt><a href="#registry">dbc registry</a></dt><dd><p>Show the configured driver registries</p></dd>
+<dt><a href="#signing-key">dbc signing-key</a></dt><dd><p>Show the configured signing keys</p></dd>
 <dt><a href="#auth">dbc auth</a></dt><dd><p>Manage driver registry credentials</p></dd>
 </dl>
 
@@ -123,7 +124,7 @@ $ dbc install [OPTIONS] <DRIVER>
 
 `--signing-key NAME` {{ since_version('v0.4.0') }}
 
-:   Verify a local or URL archive with `NAME` from the user config's `[signing_keys]` or use `columnar` for the built-in key.
+:   Verify a local or URL archive with `NAME` from the user config's `[signing_keys]` or use `columnar` for the built-in key. Run [`dbc signing-key list --no-project`](#signing-key) to see these keys.
 
 `--no-signing-key` {{ since_version('v0.4.0') }}
 
@@ -501,6 +502,40 @@ Each registry shows its `name` if the configuration gives one, its URL without u
 `--no-project`
 
 :   Skip `dbc.toml` and list the registries used by `dbc install`. This works even if `dbc.toml` is invalid.
+
+`--quiet`, `-q`
+
+:   Suppress the table. Warnings, errors and `--json` output are still printed.
+
+## signing-key
+
+{{ since_version('v0.4.0') }}
+
+<h3>Usage</h3>
+
+```console
+$ dbc signing-key list
+```
+
+<h3>Subcommands</h3>
+
+### list
+
+List the signing keys defined in the `dbc.toml` of the current directory, then those of the user config, then dbc's built-in keys, by name within each, including keys that no registry uses. The same name in the project and the user config is listed once for each. A registry or source can name a key of its own file or a built-in key, and `dbc install --signing-key` accepts the user config's keys and the built-in keys. See [Signing keys](../concepts/driver_registry.md#signing-keys).
+
+`DBC_BASE_URL` and `exclude_builtin_registries` replace or remove registries, not keys, so they don't change the list.
+
+Each key shows its type, where it is defined (`project`, `user` or `built-in`), and the fingerprint of its primary key. `STATUS` is `ok` when the key was loaded. If a key cannot be loaded, the row shows `unavailable` and a brief reason, such as `key file not found`. With `--json`, the reason appears in `error.message`. The command still succeeds. Invalid configuration fails the command.
+
+<h3>Options</h3>
+
+`--json`
+
+:   Print output as JSON instead of plaintext
+
+`--no-project`
+
+:   Skip `dbc.toml` and list the keys accepted by `dbc install --signing-key`. This works even if `dbc.toml` is invalid.
 
 `--quiet`, `-q`
 

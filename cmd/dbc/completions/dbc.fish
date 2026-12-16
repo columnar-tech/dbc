@@ -60,6 +60,7 @@ complete -f -c dbc -n '__fish_dbc_needs_command' -a 'remove' -d 'Remove a driver
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'info' -d 'Get detailed information about a specific driver'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'docs' -d 'Open driver documentation in a web browser'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'registry' -d 'Show the configured driver registries'
+complete -f -c dbc -n '__fish_dbc_needs_command' -a 'signing-key' -d 'Show the configured signing keys'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'completion' -d 'Generate shell completions'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'auth' -d 'Authenticate with a driver registry'
 
@@ -180,6 +181,39 @@ complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -s h -d 'Help'
 complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -l help -d 'Help'
 complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -l json -d 'Print output as JSON instead of plaintext'
 complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -l no-project -d 'Skip dbc.toml and list the registries used by dbc install'
+
+# Helper function to check if we're using signing-key subcommand and need a nested subcommand
+function __fish_dbc_signing_key_needs_subcommand
+    set -l cmd (__fish_dbc_tokens)
+    if test (count $cmd) -eq 2
+        if test $cmd[2] = "signing-key"
+            return 0
+        end
+    end
+    return 1
+end
+
+# Helper function to check if we're using a specific signing-key subcommand
+function __fish_dbc_signing_key_using_subcommand
+    set -l cmd (__fish_dbc_tokens)
+    if test (count $cmd) -gt 2
+        if test $cmd[2] = "signing-key" -a $argv[1] = $cmd[3]
+            return 0
+        end
+    end
+    return 1
+end
+
+# signing-key subcommand
+complete -f -c dbc -n '__fish_dbc_using_subcommand signing-key' -s h -d 'Help'
+complete -f -c dbc -n '__fish_dbc_using_subcommand signing-key' -l help -d 'Help'
+complete -f -c dbc -n '__fish_dbc_signing_key_needs_subcommand' -a 'list' -d 'List the signing keys that can be referred to by name'
+
+# signing-key list subcommand
+complete -f -c dbc -n '__fish_dbc_signing_key_using_subcommand list' -s h -d 'Help'
+complete -f -c dbc -n '__fish_dbc_signing_key_using_subcommand list' -l help -d 'Help'
+complete -f -c dbc -n '__fish_dbc_signing_key_using_subcommand list' -l json -d 'Print output as JSON instead of plaintext'
+complete -f -c dbc -n '__fish_dbc_signing_key_using_subcommand list' -l no-project -d 'Skip dbc.toml and list the keys accepted by dbc install --signing-key'
 
 # Helper function to check if we're using auth subcommand and need a nested subcommand
 function __fish_dbc_auth_needs_subcommand

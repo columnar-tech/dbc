@@ -32,6 +32,7 @@ function _dbc {
                 'docs[Open driver documentation in a web browser]' \
                 'remove[Remove a driver from the driver list]' \
                 'registry[Show the configured driver registries]' \
+                'signing-key[Show the configured signing keys]' \
                 'completion[Generate shell completions]' \
                 'auth[Authenticate with a driver registry]'
         ;;
@@ -75,6 +76,9 @@ function _dbc {
                 ;;
                 registry)
                     _dbc_registry_completions
+                ;;
+                signing-key)
+                    _dbc_signing_key_completions
                 ;;
                 completion)
                     _dbc_completion_completions
@@ -239,6 +243,34 @@ function _dbc_registry_completions {
                         '(-h)--help[Help]' \
                         '--json[Print output as JSON instead of plaintext]' \
                         '--no-project[Skip dbc.toml and list the registries used by dbc install]'
+                ;;
+            esac
+        ;;
+    esac
+}
+
+function _dbc_signing_key_completions {
+    local line state
+
+    _arguments -C \
+        '(--help)-h[Help]' \
+        '(-h)--help[Help]' \
+        "1: :->signing_key_subcommand" \
+        "*::arg:->signing_key_args"
+
+    case $state in
+        signing_key_subcommand)
+            _values "signing-key subcommand" \
+                'list[List the signing keys that can be referred to by name]'
+        ;;
+        signing_key_args)
+            case $line[1] in
+                list)
+                    _arguments \
+                        '(--help)-h[Help]' \
+                        '(-h)--help[Help]' \
+                        '--json[Print output as JSON instead of plaintext]' \
+                        '--no-project[Skip dbc.toml and list the keys accepted by dbc install --signing-key]'
                 ;;
             esac
         ;;

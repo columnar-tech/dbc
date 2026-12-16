@@ -228,6 +228,11 @@ public_key_file = "keys/example.asc"
 - In a project, keep the key inline or in a file committed next to `dbc.toml`,
   so that everyone who uses the project has it.
 
+To see the keys defined by the project in the current directory, your user
+config and dbc, with the fingerprint of each key's primary key, run
+[`dbc signing-key list`](../reference/cli.md#signing-key). Add `--no-project` to see
+the ones `dbc install --signing-key` accepts.
+
 `dbc lock` records in `dbc.lock` which key each driver must be signed with, or
 that its registry is unsigned. If you later point a registry at a different key
 or make it unsigned, `dbc lock` and `dbc sync` fail before downloading any
