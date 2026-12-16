@@ -16,6 +16,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/columnar-tech/dbc"
@@ -124,6 +125,23 @@ func (suite *SubcommandTestSuite) TestInfoFailsAsInstall() {
           - platform: %s
             url: a.tar.gz
 `, host),
+		"package URL that is not HTTP": fmt.Sprintf(`drivers:
+  - path: test-driver-1
+    pkginfo:
+      - version: v1.0.0
+        packages:
+          - platform: %s
+            url: ftp://files.test/a.tar.gz
+`, host),
+		"malformed hash": fmt.Sprintf(`drivers:
+  - path: test-driver-1
+    pkginfo:
+      - version: v1.0.0
+        packages:
+          - platform: %s
+            url: a.tar.gz
+            hash: sha256:zz
+`, host),
 		"only pre-releases": fmt.Sprintf(`drivers:
   - path: test-driver-1
     pkginfo:
@@ -140,5 +158,60 @@ func (suite *SubcommandTestSuite) TestInfoFailsAsInstall() {
 			suite.NotEmpty(info)
 			suite.Equal(install, info)
 		})
+	}
+}
+
+// Invalid package metadata stops dbc info before it reports the registry's
+// notices, as it stops dbc install.
+func (suite *SubcommandTestSuite) TestInfoChecksThePackageFirst() {
+	base := fetchedBaseModel(testRegistryDrivers(fmt.Sprintf(`drivers:
+  - path: test-driver-1
+    deprecated: true
+    pkginfo:
+      - version: v1.0.0
+        packages:
+          - platform: %s
+            url: ftp://files.test/a.tar.gz
+`, config.PlatformTuple())))
+	var out string
+	stderr := captureStderr(suite, func() {
+		out = suite.runCmdErr(InfoCmd{Driver: "test-driver-1"}.GetModelCustom(base))
+	})
+	suite.Contains(out, "invalid package URL")
+	suite.NotContains(stderr, "deprecated")
+}
+
+// A registry's name can come from its index, so dbc info and dbc search show
+// it as they show the index's other text.
+func (suite *SubcommandTestSuite) TestRegistryNameIsCleaned() {
+	named := testRegistry
+	named.Name = "évil\x1b[31m\nname https://user:secret@x.test/"
+	base := fetchedBaseModel(func() ([]dbc.Driver, error) {
+		drivers, err := getTestDriverRegistry()
+		for i := range drivers {
+			drivers[i].Registry = &named
+		}
+		return drivers, err
+	})
+	const label = "évil [31m name https://x.test/"
+
+	info := suite.runCmd(InfoCmd{Driver: "test-driver-1"}.GetModelCustom(base))
+	suite.Contains(info, "Registry: "+label+" (https://registry.columnar.tech)\n")
+
+	pattern := regexp.MustCompile("test-driver-1$")
+	text := suite.runCmd(SearchCmd{Pattern: pattern}.GetModelCustom(base))
+	verbose := suite.runCmd(SearchCmd{Pattern: pattern, Verbose: true}.GetModelCustom(base))
+	for _, out := range []string{text, verbose} {
+		suite.Contains(out, "[évil [3...]", "the tag is shortened by characters")
+	}
+	basic := suite.runCmd(SearchCmd{Pattern: pattern, Json: true}.GetModelCustom(base))
+	verboseJSON := suite.runCmd(SearchCmd{Pattern: pattern, Json: true, Verbose: true}.GetModelCustom(base))
+	for _, out := range []string{basic, verboseJSON} {
+		suite.Contains(out, `"registry":"`+label+`"`)
+	}
+	for _, out := range []string{info, text, verbose, basic, verboseJSON} {
+		suite.NotContains(out, "secret")
+		suite.NotContains(out, "\x1b[31m")
+		suite.NotContains(out, `\u001b`)
 	}
 }

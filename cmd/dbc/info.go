@@ -25,7 +25,6 @@ import (
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
-	"github.com/columnar-tech/dbc/internal/registryurl"
 )
 
 type InfoCmd struct {
@@ -57,6 +56,9 @@ type infoModel struct {
 // select for this platform, from the registry it would use.
 type driverInfo struct {
 	selected dbc.Selection
+	// registry names the registry of the selection for display, or is
+	// empty when the selection does not identify it.
+	registry string
 	notices  []jsonschema.Notice
 }
 
@@ -76,6 +78,12 @@ func (m infoModel) Init() tea.Cmd {
 		if err != nil {
 			return selectionFailure(err, selected, index, m.driver, m.getRegistries)
 		}
+		// As dbc install does, check the package for this platform before
+		// showing anything: invalid metadata is an error, not a version to
+		// show. It needs no download.
+		if _, err := selected.Package(config.PlatformTuple()); err != nil {
+			return redactRegistryError(err, m.getRegistries)
+		}
 		if warning := registryWarning(selected, m.getRegistries); warning != "" {
 			fmt.Fprintln(os.Stderr, warning)
 		}
@@ -83,7 +91,11 @@ func (m infoModel) Init() tea.Cmd {
 		for _, warning := range noticeWarnings(notices) {
 			fmt.Fprintln(os.Stderr, warning)
 		}
-		return driverInfo{selected: selected, notices: notices}
+		info := driverInfo{selected: selected, notices: notices}
+		if r := selected.Driver().Registry; r != nil && r.BaseURL != nil {
+			info.registry = registryLabel(r, m.getRegistries)
+		}
+		return info
 	}
 }
 
@@ -91,18 +103,6 @@ func (m infoModel) Init() tea.Cmd {
 // exactly one.
 func (i driverInfo) selectedVersion() dbc.VersionInfo {
 	return i.selected.Driver().AllVersions()[0]
-}
-
-// registryLabel names the registry of the selection, without credentials.
-func (i driverInfo) registryLabel() string {
-	r := i.selected.Driver().Registry
-	if r == nil || r.BaseURL == nil {
-		return ""
-	}
-	if r.Name != "" {
-		return fmt.Sprintf("%s (%s)", r.Name, registryurl.ForMessage(r.BaseURL))
-	}
-	return registryurl.ForMessage(r.BaseURL)
 }
 
 // registrySource is the identity of the registry of the selection, as dbc
@@ -125,8 +125,8 @@ func formatDriverInfo(info driverInfo) string {
 
 	b.WriteString(bold.Render("Driver: ") + nameStyle.Render(drv.Path) + "\n")
 	b.WriteString(bold.Render("Version: ") + version.Version.String() + "\n")
-	if label := info.registryLabel(); label != "" {
-		b.WriteString(bold.Render("Registry: ") + label + "\n")
+	if info.registry != "" {
+		b.WriteString(bold.Render("Registry: ") + info.registry + "\n")
 	}
 	b.WriteString(bold.Render("Title: ") + drv.Title + "\n")
 	b.WriteString(bold.Render("License: ") + drv.License + "\n")

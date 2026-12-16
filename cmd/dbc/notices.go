@@ -103,19 +103,24 @@ func packageNotices(name string, pkg dbc.PkgInfo, configured func() ([]dbc.Regis
 	return selectionNotices(name, pkg.Driver, version, pkg.Yanked, pkg.YankReason, configured)
 }
 
-// noticeRegistry names registry r in a notice: by its name, if it has one,
-// and its URL without credentials.
+// noticeRegistry names registry r in a notice, as registryLabel does.
 func noticeRegistry(r *dbc.Registry, configured func() ([]dbc.Registry, error)) string {
 	if r == nil || r.BaseURL == nil {
 		return "its registry"
 	}
+	return "registry " + registryLabel(r, configured)
+}
+
+// registryLabel names registry r, which has a base URL, for display: by its
+// name, if it has one, and its URL without credentials. The name can come
+// from the registry's index, so it is shown as the index's other text is; a
+// name with nothing left to show is left out.
+func registryLabel(r *dbc.Registry, configured func() ([]dbc.Registry, error)) string {
 	location := registryurl.ForMessage(r.BaseURL)
-	// The name can come from the registry's index, so it is shown as the
-	// index's other text is; a name with nothing left to show is left out.
 	if name := registryText(r.Name, configured); name != "" {
-		return fmt.Sprintf("registry %s (%s)", name, location)
+		return fmt.Sprintf("%s (%s)", name, location)
 	}
-	return "registry " + location
+	return location
 }
 
 // registryText is text from a registry index as dbc shows it: without

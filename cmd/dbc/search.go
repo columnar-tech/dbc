@@ -138,6 +138,9 @@ type searchRow struct {
 	driver           dbc.Driver
 	installed        []string
 	installedVerbose map[string][]string
+	// registryName is the name of the entry's registry as dbc shows it, or
+	// empty.
+	registryName string
 	// versions are the versions for this platform that are listed: without
 	// pre-releases unless they are allowed.
 	versions []string
@@ -162,6 +165,10 @@ func searchRows(drivers []dbc.Driver, allowPre bool, configured func() ([]dbc.Re
 			continue
 		}
 		row := searchRow{driver: driver, installed: installed, installedVerbose: installedVerbose}
+		if driver.Registry != nil {
+			// The name can come from the registry's index.
+			row.registryName = registryText(driver.Registry.Name, configured)
+		}
 		yanked := map[string]bool{}
 		for _, v := range driver.AllVersions() {
 			if v.Yanked {
@@ -195,7 +202,7 @@ func viewDrivers(rows []searchRow, verbose bool) string {
 
 	hasRegistryTags := false
 	for _, row := range rows {
-		if row.driver.Registry.Name != "" {
+		if row.registryName != "" {
 			hasRegistryTags = true
 			break
 		}
@@ -215,10 +222,10 @@ func viewDrivers(rows []searchRow, verbose bool) string {
 		}
 
 		var regTag string
-		if driver.Registry.Name != "" {
-			name := driver.Registry.Name
-			if len(name) > 10 {
-				name = name[:7] + "..."
+		if row.registryName != "" {
+			name := row.registryName
+			if runes := []rune(name); len(runes) > 10 {
+				name = string(runes[:7]) + "..."
 			}
 			regTag = registryStyle.Render("[" + name + "]")
 		}
@@ -307,7 +314,7 @@ func viewDriversJSON(rows []searchRow, drivers []dbc.Driver, verbose bool, regis
 				Title:       row.driver.Title,
 				Description: row.driver.Desc,
 				Installed:   row.installed,
-				Registry:    row.driver.Registry.Name,
+				Registry:    row.registryName,
 				Deprecated:  row.driver.Deprecated,
 			})
 		}
@@ -323,7 +330,7 @@ func viewDriversJSON(rows []searchRow, drivers []dbc.Driver, verbose bool, regis
 				Title:              row.driver.Title,
 				Description:        row.driver.Desc,
 				License:            row.driver.License,
-				Registry:           row.driver.Registry.Name,
+				Registry:           row.registryName,
 				Deprecated:         row.driver.Deprecated,
 				DeprecationMessage: row.deprecation,
 				InstalledVersions:  row.installedVerbose,
