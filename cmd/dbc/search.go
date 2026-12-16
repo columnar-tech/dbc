@@ -363,18 +363,21 @@ func (m searchModel) FinalOutput() string {
 	} else {
 		output = viewDrivers(m.finalDrivers, m.verbose, m.pre)
 		if output == "" {
-			// Some matched drivers exist but all are pre-release and --pre wasn't passed.
-			if !m.pre && len(m.finalDrivers) > 0 {
+			switch {
+			case !m.pre && len(m.finalDrivers) > 0:
+				// Some matched drivers exist but all are pre-release and --pre wasn't passed.
+				// TODO(amoeba): Review this code and comment or refactor
 				if m.pattern != nil {
 					pattern := m.pattern.String()
-					return fmt.Sprintf("Only pre-release drivers matched your pattern `%s`. To include them, use: dbc search --pre %s", pattern, pattern)
+					output = fmt.Sprintf("Only pre-release drivers matched your pattern `%s`. To include them, use: dbc search --pre %s", pattern, pattern)
+				} else {
+					output = "Only pre-release drivers were found. To include them, use: dbc search --pre"
 				}
-				return "Only pre-release drivers were found. To include them, use: dbc search --pre"
-			}
-			if m.pattern != nil {
+			case m.pattern != nil:
 				return "No drivers matched your pattern `" + m.pattern.String() + "`."
+			default:
+				return "No drivers found."
 			}
-			return "No drivers found."
 		}
 	}
 
