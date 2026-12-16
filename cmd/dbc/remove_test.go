@@ -141,7 +141,7 @@ func (suite *SubcommandTestSuite) TestRemoveRejectsInvalidSigningKey() {
 
 	m := RemoveCmd{Path: path, Driver: "test-driver-1"}.GetModelCustom(testBaseModel())
 	out := suite.runCmdErr(m)
-	suite.Contains(out, `signing_key "missing" is not defined`)
+	suite.Contains(out, "invalid registries[0].signing_key: not defined")
 
 	data, err := os.ReadFile(path)
 	suite.Require().NoError(err)

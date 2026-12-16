@@ -54,8 +54,17 @@ func TestCheckPath(t *testing.T) {
 		if err != nil {
 			continue
 		}
-		assert.Error(t, CheckPath(u), bad)
+		err = CheckPath(u)
+		if assert.Error(t, err, bad) {
+			assert.NotContains(t, err.Error(), u.EscapedPath(), bad)
+		}
 	}
+	// The path can hold a token, so it isn't repeated.
+	u, err := url.Parse("https://h/s3cret/../a")
+	require.NoError(t, err)
+	err = CheckPath(u)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "s3cret")
 }
 
 func TestEscapedPath(t *testing.T) {

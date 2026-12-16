@@ -22,9 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/pelletier/go-toml/v2"
@@ -268,21 +266,23 @@ func registriesFromEntries(entries []RegistryEntry, policies map[string]SigningP
 	registries := make([]Registry, 0, len(entries))
 	// A name identifies a registry within its file, so it must not repeat
 	// there; the same name in the user config and in a project is allowed.
-	names := map[string]bool{}
-	for _, e := range entries {
+	names := map[string]int{}
+	// Errors name the entry by its index and field, never by a value: a
+	// value can be a URL with credentials or a token pasted by mistake.
+	for i, e := range entries {
 		u, err := parseRegistryEntryURL(e)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid registries[%d].url: %w", i, err)
 		}
 		if e.Name != "" {
-			if names[e.Name] {
-				return nil, fmt.Errorf("registry name %q is declared more than once", e.Name)
+			if first, ok := names[e.Name]; ok {
+				return nil, fmt.Errorf("invalid registries[%d].name: duplicates registries[%d].name", i, first)
 			}
-			names[e.Name] = true
+			names[e.Name] = i
 		}
 		policy, err := entrySigningPolicy(e.SigningKey, policies)
 		if err != nil {
-			return nil, fmt.Errorf("registry %s: %w", registryurl.ForMessage(u), err)
+			return nil, fmt.Errorf("invalid registries[%d].signing_key: %w", i, err)
 		}
 		registries = append(registries, Registry{Name: e.Name, BaseURL: u, Signing: policy})
 	}
@@ -335,55 +335,44 @@ func lookupSigningPolicy(name string, policies map[string]SigningPolicy) (Signin
 	return SigningPolicy{}, false, nil
 }
 
-// keyNameForMessage returns name quoted and followed by a space when it looks
-// like a key name, and "" otherwise, so that a value pasted by mistake, such
-// as a URL with credentials or a key, isn't repeated in a message.
-func keyNameForMessage(name string) string {
-	if len(name) > 64 || strings.IndexFunc(name, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-_.", r)
-	}) >= 0 {
-		return ""
-	}
-	return strconv.Quote(name) + " "
-}
-
 // entrySigningPolicy returns the policy that a registry entry's signing_key
-// selects, looking a name up in the same file or among built-in keys.
+// selects, looking a name up in the same file or among built-in keys. Its
+// errors omit key names. The caller identifies the entry and field.
 func entrySigningPolicy(value any, policies map[string]SigningPolicy) (SigningPolicy, error) {
 	switch v := value.(type) {
 	case nil:
 		return SigningPolicy{}, nil
 	case bool:
 		if v {
-			return SigningPolicy{}, errors.New("signing_key = true is not valid; name a [signing_keys] definition or a built-in key, omit signing_key for the Columnar key, or set it to false for an unsigned registry")
+			return SigningPolicy{}, errors.New("true is not valid; name a [signing_keys] definition or a built-in key, omit signing_key for the Columnar key, or set it to false for an unsigned registry")
 		}
 		return Unsigned(), nil
 	case string:
 		if v == "" {
-			return SigningPolicy{}, errors.New("signing_key must not be empty")
+			return SigningPolicy{}, errors.New("must not be empty")
 		}
 		policy, ok, err := lookupSigningPolicy(v, policies)
 		if !ok {
-			return SigningPolicy{}, fmt.Errorf("signing_key %sis not defined in [signing_keys] of the same file or among built-in keys", keyNameForMessage(v))
+			return SigningPolicy{}, errors.New("not defined in [signing_keys] of the same file or among built-in keys")
 		}
 		return policy, err
 	default:
-		return SigningPolicy{}, fmt.Errorf("signing_key must be a [signing_keys] name, a built-in key name, or false, not %T", value)
+		return SigningPolicy{}, fmt.Errorf("must be a [signing_keys] name, a built-in key name, or false, not %T", value)
 	}
 }
 
+// parseRegistryEntryURL parses the url of a registry entry. Like
+// registryurl.Parse and registryurl.CheckPath, its errors never contain the
+// URL.
 func parseRegistryEntryURL(e RegistryEntry) (*url.URL, error) {
-	if e.URL == "" {
-		return nil, errors.New("registry entry has empty url")
-	}
 	u, err := registryurl.Parse(e.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid registry URL: %w", err)
+		return nil, err
 	}
 	// Another spelling of the path of a registry that the user or dbc
 	// trusts must not get past the check of its signing policy.
 	if err := registryurl.CheckPath(u); err != nil {
-		return nil, fmt.Errorf("invalid registry URL %q: %w", registryurl.ForMessage(u), err)
+		return nil, err
 	}
 	return u, nil
 }

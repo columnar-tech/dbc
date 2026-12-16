@@ -158,8 +158,8 @@ func TestLoadProjectConfigSigningKeyErrors(t *testing.T) {
 		toml string
 		want string
 	}{
-		{"undefined name", registry(`"acme"`), `signing_key "acme" is not defined`},
-		{"true", registry("true"), "signing_key = true is not valid"},
+		{"undefined name", registry(`"acme"`), "invalid registries[0].signing_key: not defined"},
+		{"true", registry("true"), "invalid registries[0].signing_key: true is not valid"},
 		{"empty name", registry(`""`), "must not be empty"},
 		{"number", registry("1"), "not int64"},
 		{"table", registry("{ name = \"acme\" }"), "not map[string]interface {}"},
@@ -194,14 +194,14 @@ func TestSigningKeyNamesAreScopedToTheirFile(t *testing.T) {
 	}
 	project := &ProjectConfig{Registries: []RegistryEntry{{URL: "https://acme.example.com", SigningKey: "acme"}}}
 	_, err := NewClient(WithGlobalConfig(global), WithProjectConfig(project))
-	assert.ErrorContains(t, err, `signing_key "acme" is not defined`)
+	assert.ErrorContains(t, err, "invalid registries[0].signing_key: not defined")
 
 	global = &GlobalConfig{Registries: []RegistryEntry{{URL: "https://acme.example.com", SigningKey: "acme"}}}
 	project = &ProjectConfig{
 		SigningKeys: map[string]SigningKeyDefinition{"acme": {Type: SigningKeyTypeOpenPGP, PublicKey: &armored}},
 	}
 	_, err = NewClient(WithGlobalConfig(global), WithProjectConfig(project))
-	assert.ErrorContains(t, err, `signing_key "acme" is not defined`)
+	assert.ErrorContains(t, err, "invalid registries[0].signing_key: not defined")
 }
 
 // A project can declare a registry that the user config or dbc's defaults
@@ -410,7 +410,7 @@ func TestLoadGlobalConfigSigningKeys(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"),
 		[]byte("[[registries]]\nurl = \"https://acme.example.com\"\nsigning_key = \"missing\"\n"), 0o600))
 	_, err = LoadGlobalConfig(dir)
-	assert.ErrorContains(t, err, `signing_key "missing" is not defined`)
+	assert.ErrorContains(t, err, "invalid registries[0].signing_key: not defined")
 }
 
 func TestExplicitRegistrySigningPolicy(t *testing.T) {
@@ -462,7 +462,7 @@ func TestSigningPolicyEqual(t *testing.T) {
 func TestProjectConfigValidate(t *testing.T) {
 	assert.NoError(t, (&ProjectConfig{}).Validate())
 	err := (&ProjectConfig{Registries: []RegistryEntry{{URL: "https://a.example.com", SigningKey: true}}}).Validate()
-	assert.ErrorContains(t, err, "signing_key = true")
+	assert.ErrorContains(t, err, "invalid registries[0].signing_key: true is not valid")
 }
 
 // signing_key = false must survive a decode and encode round trip, which the

@@ -18,7 +18,6 @@ package registryurl
 
 import (
 	"errors"
-	"fmt"
 	"net/url"
 	"strings"
 )
@@ -76,7 +75,8 @@ func Authority(u *url.URL) (scheme, host string) {
 // once decoded, or an escaped "/" inside a segment. Requests resolve such a
 // path to another one (url.URL.JoinPath cleans it), so two spellings of one
 // registry would otherwise have different identities. A trailing slash is
-// allowed.
+// allowed. Errors omit the entire URL, including the
+// path, which can hold a token.
 func CheckPath(u *url.URL) error {
 	p := strings.TrimSuffix(u.EscapedPath(), "/")
 	if p == "" {
@@ -85,10 +85,11 @@ func CheckPath(u *url.URL) error {
 	for seg := range strings.SplitSeq(strings.TrimPrefix(p, "/"), "/") {
 		decoded, err := url.PathUnescape(seg)
 		if err != nil {
-			return fmt.Errorf("path %q: %w", u.EscapedPath(), err)
+			// The error repeats the escape, a part of the path.
+			return errors.New("path has an invalid escape")
 		}
 		if decoded == "" || decoded == "." || decoded == ".." || strings.Contains(decoded, "/") {
-			return fmt.Errorf("path %q must not contain empty, \".\" or \"..\" segments or an escaped \"/\"", u.EscapedPath())
+			return errors.New("path must not contain empty, \".\" or \"..\" segments or an escaped \"/\"")
 		}
 	}
 	return nil
