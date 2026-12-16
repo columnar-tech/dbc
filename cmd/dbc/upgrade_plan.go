@@ -197,11 +197,14 @@ func (p *upgradePlanner) resolve(item upgradeItem, installed config.InstalledIns
 // that is the installed version from the same registry; the same version
 // from another registry with the same signer can have another yank status.
 // The plan does not change: dbc upgrade never moves to an older version.
+// The registry is the one that installed.Request records, since a planned
+// update replaces the request's source with the candidate's registry.
 func (p *upgradePlanner) withInstalledNotices(item upgradeItem, installed config.InstalledInstallationRequest, scoped []dbc.Registry) upgradeItem {
-	if installed.Version == nil {
+	if installed.Version == nil || installed.Request == nil {
 		return item
 	}
-	if item.row.CandidateVersion == installed.Version.String() && item.row.Source == item.request.Source.URL {
+	origin := installed.Request.Source.URL
+	if item.row.CandidateVersion == installed.Version.String() && item.row.Source == origin {
 		return item
 	}
 	index, err := p.indexes.merged(scoped)
@@ -213,14 +216,14 @@ func (p *upgradePlanner) withInstalledNotices(item upgradeItem, installed config
 			continue
 		}
 		source, err := config.NewRegistryInstallationSource(drv.Registry.BaseURL)
-		if err != nil || source.URL != item.request.Source.URL {
+		if err != nil || source.URL != origin {
 			continue
 		}
 		for _, v := range drv.AllVersions() {
 			if !v.Yanked || !resolution.SameVersion(v.Version, installed.Version) {
 				continue
 			}
-			message := fmt.Sprintf("installed version %s of driver %s is yanked in %s", installed.Version, item.row.Driver, noticeRegistry(drv.Registry))
+			message := fmt.Sprintf("installed version %s of driver %s is yanked in %s", installed.Version, item.row.Driver, noticeRegistry(drv.Registry, p.registries))
 			item.row.Notices = append(item.row.Notices, jsonschema.Notice{
 				Code:    noticeInstalledVersionYanked,
 				Message: withRegistryText(message, v.YankReason, p.registries),

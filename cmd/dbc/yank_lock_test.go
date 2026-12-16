@@ -62,6 +62,21 @@ func (suite *SubcommandTestSuite) TestLockUpgradeSkipsYankedVersion() {
 	suite.Equal("1.0.0", suite.lockedDriverEntry("test-driver-1").Version)
 }
 
+// An exact version in the driver list is still an exact request when dbc
+// lock --upgrade resolves the driver again.
+func (suite *SubcommandTestSuite) TestLockUpgradeKeepsExactYankedVersion() {
+	listPath := filepath.Join(suite.tempdir, "dbc.toml")
+	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\nversion = '=1.1.0'\n"), 0o644))
+	base := fetchedBaseModel(yankedTestDrivers("1.1.0"))
+	suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(testBaseModel()))
+	out := suite.runCmd(LockCmd{Path: listPath, Upgrade: true, Json: true}.GetModelCustom(base))
+	lock := payloadOf[jsonschema.LockStatus](suite, out, "lock.status")
+	suite.Require().Len(lock.Drivers, 1)
+	suite.Equal("1.1.0", lock.Drivers[0].Version)
+	suite.Require().Len(lock.Drivers[0].Notices, 1)
+	suite.Equal(noticeVersionYanked, lock.Drivers[0].Notices[0].Code)
+}
+
 // A v1 lock pins a version, which dbc keeps even when it is yanked.
 func (suite *SubcommandTestSuite) TestLockKeepsYankedV1Pin() {
 	listPath := suite.writeDriverList("test-driver-1")
@@ -128,7 +143,9 @@ func (suite *SubcommandTestSuite) TestUpgradeReportsYankedInstalledVersion() {
 		index      func(dbc.Registry) ([]dbc.Driver, error)
 		candidate  string
 		reason     string
-		want       []jsonschema.Notice
+		// source is the registry of the candidate, when it matters.
+		source string
+		want   []jsonschema.Notice
 	}{
 		{
 			name:       "newer candidate",
@@ -155,6 +172,32 @@ func (suite *SubcommandTestSuite) TestUpgradeReportsYankedInstalledVersion() {
 			candidate: "1.0.0", reason: "same_version", want: []jsonschema.Notice{installedNotice},
 		},
 		{
+			// The update comes from the other registry, which has not
+			// yanked 1.0.0; the registry it was installed from has.
+			name:       "update from another registry, yanked where installed",
+			registries: []dbc.Registry{testRegistry, other},
+			index: func(r dbc.Registry) ([]dbc.Driver, error) {
+				if r.BaseURL.String() == testRegistry.BaseURL.String() {
+					return yankedUpgradeIndex(r, map[string]bool{"1.0.0": true})
+				}
+				return yankedUpgradeIndex(r, map[string]bool{"1.0.0": false, "1.1.0": false})
+			},
+			candidate: "1.1.0", reason: "newer_version", source: "https://other.example", want: []jsonschema.Notice{installedNotice},
+		},
+		{
+			// Only the registry of the update has yanked 1.0.0, so nothing
+			// is said about the installed version.
+			name:       "update from another registry, yanked there only",
+			registries: []dbc.Registry{testRegistry, other},
+			index: func(r dbc.Registry) ([]dbc.Driver, error) {
+				if r.BaseURL.String() == testRegistry.BaseURL.String() {
+					return yankedUpgradeIndex(r, map[string]bool{"1.0.0": false})
+				}
+				return yankedUpgradeIndex(r, map[string]bool{"1.0.0": true, "1.1.0": false})
+			},
+			candidate: "1.1.0", reason: "newer_version", source: "https://other.example",
+		},
+		{
 			name:       "not yanked in the installed registry",
 			registries: []dbc.Registry{testRegistry, other},
 			index: func(r dbc.Registry) ([]dbc.Driver, error) {
@@ -175,6 +218,9 @@ func (suite *SubcommandTestSuite) TestUpgradeReportsYankedInstalledVersion() {
 			assert.Equal(t, tc.reason, row.Reason)
 			assert.Equal(t, tc.candidate, row.CandidateVersion)
 			assert.Equal(t, tc.want, row.Notices)
+			if tc.source != "" {
+				assert.Equal(t, tc.source, row.Source)
+			}
 		})
 	}
 }

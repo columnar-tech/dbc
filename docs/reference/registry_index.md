@@ -131,7 +131,7 @@ A yank applies only to this registry's record. The same version of the same `pat
 
 dbc skips a yanked version when it chooses a version, for example for `dbc install foo` or `dbc install 'foo>=1.0'`, and takes the newest version that is not yanked instead. A request that names the complete version, such as `dbc install foo=1.1.0` or `version = '=1.1.0'` in `dbc.toml`, can still select it, with a warning that includes `yank_reason`. When every matching version is yanked, dbc reports that instead of installing one. Versions of dbc before v0.4.0 ignore it.
 
-A lock file keeps a yanked version. `dbc sync` installs the version that `dbc.lock` records without checking whether it was yanked since. When `dbc lock` adds a platform to an entry, it keeps the version and warns if it is yanked. `dbc lock --upgrade` resolves the driver again and skips the yanked version. `dbc upgrade` never moves to an older version, but warns when the installed version is yanked in the registry it was installed from.
+A lock file keeps a yanked version. `dbc sync` installs the version that `dbc.lock` records without checking whether it was yanked since. When `dbc lock` adds a platform to an entry, it keeps the version and warns if it is yanked. `dbc lock --upgrade` resolves the driver again and skips the yanked version, unless the driver list names the complete version, such as `version = '=1.1.0'`. `dbc upgrade` never moves to an older version, but warns when the installed version is yanked in the registry it was installed from.
 
 To keep a version from being installed at all, even by an exact request or a lock file, remove it from the index and stop serving its archives instead of yanking it.
 
