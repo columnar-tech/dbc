@@ -218,3 +218,25 @@ func (suite *SubcommandTestSuite) TestAddReportsNoticesPerRequest() {
 	suite.Equal(noticeVersionYanked, resp.Drivers[0].Notices[0].Code)
 	suite.Empty(resp.Drivers[1].Notices)
 }
+
+// A registry's name can come from its index, so a notice shows it as it
+// shows the index's other text.
+func TestNoticeRegistryCleansTheName(t *testing.T) {
+	configured := func() ([]dbc.Registry, error) {
+		return []dbc.Registry{{BaseURL: must(url.Parse("https://registry.test/?token=abcdefgh1234"))}}, nil
+	}
+	location := must(url.Parse("https://registry.test/?token=abcdefgh1234"))
+	for _, tc := range []struct {
+		name, want string
+	}{
+		{"main", "registry main (https://registry.test/)"},
+		{"evil\x1b[31m\nname https://user:secret@x.test/?k=abcdefgh1234", "registry evil [31m name https://x.test/ (https://registry.test/)"},
+		{"leak abcdefgh1234", "registry leak REDACTED (https://registry.test/)"},
+		{strings.Repeat("n", maxRegistryTextRunes+10), "registry " + strings.Repeat("n", maxRegistryTextRunes) + "… (https://registry.test/)"},
+		{"\x1b\n​\t", "registry https://registry.test/"},
+		{"", "registry https://registry.test/"},
+	} {
+		got := noticeRegistry(&dbc.Registry{Name: tc.name, BaseURL: location}, configured)
+		assert.Equal(t, tc.want, got, "%q", tc.name)
+	}
+}

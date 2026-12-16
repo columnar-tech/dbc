@@ -40,7 +40,7 @@ const (
 // cleaned and stripped of credentials.
 func selectionNotices(name string, drv dbc.Driver, version string, yanked bool, yankReason string, configured func() ([]dbc.Registry, error)) []jsonschema.Notice {
 	var notices []jsonschema.Notice
-	registry := noticeRegistry(drv.Registry)
+	registry := noticeRegistry(drv.Registry, configured)
 	if drv.Deprecated {
 		message := fmt.Sprintf("driver %s is deprecated in %s", name, registry)
 		notices = append(notices, jsonschema.Notice{
@@ -67,15 +67,19 @@ func packageNotices(name string, pkg dbc.PkgInfo, configured func() ([]dbc.Regis
 	return selectionNotices(name, pkg.Driver, version, pkg.Yanked, pkg.YankReason, configured)
 }
 
-func noticeRegistry(r *dbc.Registry) string {
-	switch {
-	case r == nil || r.BaseURL == nil:
+// noticeRegistry names registry r in a notice: by its name, if it has one,
+// and its URL without credentials.
+func noticeRegistry(r *dbc.Registry, configured func() ([]dbc.Registry, error)) string {
+	if r == nil || r.BaseURL == nil {
 		return "its registry"
-	case r.Name != "":
-		return fmt.Sprintf("registry %s (%s)", r.Name, registryurl.ForMessage(r.BaseURL))
-	default:
-		return "registry " + registryurl.ForMessage(r.BaseURL)
 	}
+	location := registryurl.ForMessage(r.BaseURL)
+	// The name can come from the registry's index, so it is shown as the
+	// index's other text is; a name with nothing left to show is left out.
+	if name := registryText(r.Name, configured); name != "" {
+		return fmt.Sprintf("registry %s (%s)", name, location)
+	}
+	return "registry " + location
 }
 
 // withRegistryText appends text from a registry index to message, as one
@@ -84,14 +88,19 @@ func noticeRegistry(r *dbc.Registry) string {
 // could change a credential so that it no longer matches, and truncating
 // could cut a URL so that its credentials are no longer recognized.
 func withRegistryText(message, text string, configured func() ([]dbc.Registry, error)) string {
-	if text == "" {
-		return message
-	}
-	text = cleanRegistryText(redactRegistryError(errors.New(text), configured).Error())
-	if text == "" {
+	if text = registryText(text, configured); text == "" {
 		return message
 	}
 	return message + ": " + text
+}
+
+// registryText is text from a registry index as dbc shows it: without
+// credentials, as one line without control characters, of bounded length.
+func registryText(text string, configured func() ([]dbc.Registry, error)) string {
+	if text == "" {
+		return ""
+	}
+	return cleanRegistryText(redactRegistryError(errors.New(text), configured).Error())
 }
 
 // cleanRegistryText reduces text to one line without control or format
