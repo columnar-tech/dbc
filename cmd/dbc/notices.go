@@ -80,15 +80,23 @@ func noticeRegistry(r *dbc.Registry) string {
 
 // withRegistryText appends text from a registry index to message, as one
 // line without control characters or credentials, of bounded length.
+// Credentials are removed first, from the text as the index gives it: cleaning
+// could change a credential so that it no longer matches, and truncating
+// could cut a URL so that its credentials are no longer recognized.
 func withRegistryText(message, text string, configured func() ([]dbc.Registry, error)) string {
-	text = cleanRegistryText(text)
 	if text == "" {
 		return message
 	}
-	text = redactRegistryError(errors.New(text), configured).Error()
+	text = cleanRegistryText(redactRegistryError(errors.New(text), configured).Error())
+	if text == "" {
+		return message
+	}
 	return message + ": " + text
 }
 
+// cleanRegistryText reduces text to one line without control or format
+// characters, of at most maxRegistryTextRunes runes and an ellipsis. It does
+// not remove credentials.
 func cleanRegistryText(text string) string {
 	text = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {

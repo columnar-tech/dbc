@@ -183,3 +183,38 @@ func (suite *SubcommandTestSuite) TestUpgradeReportsRegistryNotices() {
 	preview.Json = false
 	assert.Contains(t, suite.runCmd(preview.GetModelCustom(base)), "warning: "+want)
 }
+
+func TestWithRegistryTextRedactsBeforeCleaning(t *testing.T) {
+	t.Run("URL cut by the length limit", func(t *testing.T) {
+		// Truncating first would cut the URL before "@", so that it no longer
+		// looks like credentials.
+		prefix := strings.Repeat("x", maxRegistryTextRunes-20)
+		got := withRegistryText("m", prefix+" https://user:secretpassword@example.com/a?token=tokenvalue", nil)
+		assert.True(t, strings.HasPrefix(got, "m: "+prefix+" https://example.com"), got)
+		for _, secret := range []string{"user", "secret", "token"} {
+			assert.NotContains(t, got, secret)
+		}
+		assert.LessOrEqual(t, len([]rune(strings.TrimPrefix(got, "m: "))), maxRegistryTextRunes+1)
+	})
+
+	t.Run("credential with a control character", func(t *testing.T) {
+		configured := func() ([]dbc.Registry, error) {
+			return []dbc.Registry{{BaseURL: must(url.Parse("https://registry.test/?token=abcdefgh%0Aijklmnop"))}}, nil
+		}
+		// Cleaning first would turn the line break into a space, so the
+		// credential would no longer match.
+		got := withRegistryText("m", "token abcdefgh\nijklmnop leaked", configured)
+		assert.Equal(t, "m: token REDACTED leaked", got)
+	})
+}
+
+func (suite *SubcommandTestSuite) TestAddReportsNoticesPerRequest() {
+	path := suite.writeDriverList()
+	base := fetchedBaseModel(yankedTestDrivers("1.1.0"))
+	out := suite.runCmd(AddCmd{Path: path, Driver: []string{"test-driver-1=1.1.0", "test-driver-1=1.0.0"}, Json: true}.GetModelCustom(base))
+	resp := payloadOf[jsonschema.AddResponse](suite, out, "add.response")
+	suite.Require().Len(resp.Drivers, 2)
+	suite.Require().Len(resp.Drivers[0].Notices, 1)
+	suite.Equal(noticeVersionYanked, resp.Drivers[0].Notices[0].Code)
+	suite.Empty(resp.Drivers[1].Notices)
+}

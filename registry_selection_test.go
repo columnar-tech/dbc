@@ -515,3 +515,20 @@ func TestSelectRegistryYankChecksOnlyTheUnyankedWinner(t *testing.T) {
 		assert.ErrorContains(t, err, "more than one record for version 1.0.0")
 	})
 }
+
+func TestSelectRegistryNewestYankedKeepsBuildMetadata(t *testing.T) {
+	// NewestYanked names the record as the index lists it. A request for the
+	// same version without the build metadata, which constraints do not
+	// accept, still selects it.
+	registry := &Registry{BaseURL: mustParseURL("https://registry.test")}
+	selected, err := SelectRegistry(&SigningOperation{}, yankIndex(registry, yankRecord("2.0.0+build.1", true)),
+		Request{Name: "foo", Targets: []string{"linux_amd64"}})
+	require.ErrorIs(t, err, resolution.ErrYankedFiltered)
+	require.NotNil(t, selected.NewestYanked())
+	assert.Equal(t, "2.0.0+build.1", selected.NewestYanked().String())
+
+	selected, err = SelectRegistry(&SigningOperation{}, yankIndex(registry, yankRecord("2.0.0+build.1", true)),
+		Request{Name: "foo", Constraint: "=2.0.0", Targets: []string{"linux_amd64"}})
+	require.NoError(t, err, "the request without build metadata selects the yanked version")
+	assert.Equal(t, "2.0.0+build.1", selected.Version().String())
+}
