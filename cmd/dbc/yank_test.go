@@ -15,39 +15,72 @@
 package main
 
 import (
-	"os"
-	"strings"
+	"fmt"
+	"testing"
 
 	"github.com/columnar-tech/dbc"
-	"github.com/go-faster/yaml"
+	"github.com/stretchr/testify/assert"
 )
 
 // yankedTestDrivers reads the test index with the given versions of
-// test-driver-1 yanked.
+// test-driver-1 yanked. It changes the decoded records, so it depends neither
+// on the line endings of the file nor on the order of its entries. A driver
+// or version that the index does not have is a broken test, so it panics
+// when the fixture is made.
 func yankedTestDrivers(versions ...string) func() ([]dbc.Driver, error) {
-	return func() ([]dbc.Driver, error) {
-		data, err := os.ReadFile("testdata/test_index.yaml")
+	fetch := func() ([]dbc.Driver, error) {
+		drivers, err := getTestDriverRegistry()
 		if err != nil {
 			return nil, err
 		}
-		// test-driver-1 is the first driver, so the first record of each
-		// version belongs to it.
-		index := string(data)
-		for _, version := range versions {
-			line := "      - version: v" + version + "\n"
-			index = strings.Replace(index, line, line+"        yanked: true\n        yank_reason: Broken.\n", 1)
-		}
-		var decoded struct {
-			Drivers []dbc.Driver `yaml:"drivers"`
-		}
-		if err := yaml.Unmarshal([]byte(index), &decoded); err != nil {
+		drv, err := testIndexDriver(drivers, "test-driver-1")
+		if err != nil {
 			return nil, err
 		}
-		for i := range decoded.Drivers {
-			decoded.Drivers[i].Registry = &testRegistry
+		for _, version := range versions {
+			if err := yankTestVersion(drv, version); err != nil {
+				return nil, err
+			}
 		}
-		return decoded.Drivers, nil
+		return drivers, nil
 	}
+	if _, err := fetch(); err != nil {
+		panic(err)
+	}
+	return fetch
+}
+
+// testIndexDriver returns the only entry of drivers with path.
+func testIndexDriver(drivers []dbc.Driver, path string) (*dbc.Driver, error) {
+	var found *dbc.Driver
+	for i := range drivers {
+		if drivers[i].Path != path {
+			continue
+		}
+		if found != nil {
+			return nil, fmt.Errorf("the test index lists driver %s more than once", path)
+		}
+		found = &drivers[i]
+	}
+	if found == nil {
+		return nil, fmt.Errorf("the test index has no driver %s", path)
+	}
+	return found, nil
+}
+
+// yankTestVersion marks every record of version in drv as yanked.
+func yankTestVersion(drv *dbc.Driver, version string) error {
+	found := false
+	for i := range drv.PkgInfo {
+		if v := drv.PkgInfo[i].Version; v != nil && v.String() == version {
+			drv.PkgInfo[i].Yanked, drv.PkgInfo[i].YankReason = true, "Broken."
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Errorf("driver %s in the test index has no version %s", drv.Path, version)
+	}
+	return nil
 }
 
 func (suite *SubcommandTestSuite) TestInstallSkipsYankedVersion() {
@@ -70,4 +103,20 @@ func (suite *SubcommandTestSuite) TestInstallEveryVersionYanked() {
 	suite.Contains(out, "every version of driver test-driver-1 that matches the request is yanked")
 	suite.Contains(out, "test-driver-1=1.1.0")
 	suite.driverIsNotInstalled("test-driver-1")
+}
+
+// The fixture fails instead of leaving the index unchanged.
+func TestYankedTestDriversRequiresItsTargets(t *testing.T) {
+	assert.PanicsWithError(t, "driver test-driver-1 in the test index has no version 9.9.9", func() {
+		yankedTestDrivers("9.9.9")
+	})
+	drivers, err := yankedTestDrivers("1.1.0")()
+	assert.NoError(t, err)
+	drv, err := testIndexDriver(drivers, "test-driver-1")
+	assert.NoError(t, err)
+	for _, v := range drv.AllVersions() {
+		assert.Equal(t, v.Version.String() == "1.1.0", v.Yanked, v.Version.String())
+	}
+	_, err = testIndexDriver(drivers, "no-such-driver")
+	assert.EqualError(t, err, "the test index has no driver no-such-driver")
 }
