@@ -375,7 +375,7 @@ _dbc_registry_completions() {
     case "${COMP_WORDS[2]}" in
         list)
             if [[ "$cur" == -* ]]; then
-                COMPREPLY=($(compgen -W "-h --help --json" -- "$cur"))
+                COMPREPLY=($(compgen -W "-h --help --json --no-project" -- "$cur"))
                 return 0
             fi
             COMPREPLY=()

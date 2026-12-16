@@ -222,7 +222,7 @@ func (m upgradeModel) FinalOutput() string {
 			continue
 		}
 		if row.Result.Status == "updated" {
-			fmt.Fprintf(&out, "Updated %s to %s\n", upgradeCell(row.Driver), upgradeCell(row.CandidateVersion))
+			fmt.Fprintf(&out, "Updated %s to %s\n", tableCell(row.Driver), tableCell(row.CandidateVersion))
 		} else {
 			out.WriteString(upgradeFailure(row))
 		}
@@ -242,10 +242,10 @@ func (m upgradeModel) ExitWarning() string {
 	if m.quiet {
 		for _, row := range m.response.Drivers {
 			if !m.planShown && row.Warning != nil {
-				fmt.Fprintf(&out, "warning: %s (%s): %s\n", upgradeCell(row.Driver), row.Warning.Code, upgradeCell(row.Warning.Message))
+				fmt.Fprintf(&out, "warning: %s (%s): %s\n", tableCell(row.Driver), row.Warning.Code, tableCell(row.Warning.Message))
 			}
 			if m.planRowFailed(row) {
-				fmt.Fprintf(&out, "%s: %s (%s): %s\n", row.Status, upgradeCell(row.Driver), row.Reason, upgradeCell(row.Message))
+				fmt.Fprintf(&out, "%s: %s (%s): %s\n", row.Status, tableCell(row.Driver), row.Reason, tableCell(row.Message))
 			}
 			if row.Result != nil && row.Result.Status == "failed" {
 				out.WriteString(upgradeFailure(row))
@@ -264,7 +264,7 @@ func (m upgradeModel) planRowFailed(row jsonschema.UpgradeRow) bool {
 }
 
 func upgradeFailure(row jsonschema.UpgradeRow) string {
-	return fmt.Sprintf("Failed to update %s (%s): %s\n", upgradeCell(row.Driver), row.Result.Reason, upgradeCell(row.Result.Message))
+	return fmt.Sprintf("Failed to update %s (%s): %s\n", tableCell(row.Driver), row.Result.Reason, tableCell(row.Result.Message))
 }
 
 func upgradePlanTable(response jsonschema.UpgradeResponse) string {
@@ -283,14 +283,17 @@ func upgradePlanTable(response jsonschema.UpgradeResponse) string {
 		if row.Warning != nil {
 			reason += " (warning " + row.Warning.Code + ": " + row.Warning.Message + ")"
 		}
-		fmt.Fprintf(w, "%s	%s	%s	%s	%s	%s\n", upgradeCell(row.Driver), upgradeCell(row.CurrentVersion),
-			upgradeCell(row.CandidateVersion), upgradeCell(row.Source), row.Status, upgradeCell(reason))
+		fmt.Fprintf(w, "%s	%s	%s	%s	%s	%s\n", tableCell(row.Driver), tableCell(row.CurrentVersion),
+			tableCell(row.CandidateVersion), tableCell(row.Source), row.Status, tableCell(reason))
 	}
 	w.Flush()
 	return out.String()
 }
 
-func upgradeCell(value string) string {
+// tableCell returns value for a cell of a plain-text table or message: "-"
+// when it's empty, and with control characters, such as a tab or a line
+// break that would break the layout, replaced by spaces.
+func tableCell(value string) string {
 	if value == "" {
 		return "-"
 	}

@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/columnar-tech/dbc/internal/signingkey"
 )
 
 // signingKeyFile is a public_key_file of a [signing_keys] definition. The file
@@ -118,6 +120,9 @@ func (f *signingKeyFile) load() (*SigningKey, error) {
 	}
 	key, err := NewOpenPGPSigningKey(data)
 	if err != nil {
+		// Marked so that a caller can tell a bad key from a file it
+		// cannot read, without matching the message.
+		err = &signingkey.InvalidKeyError{Err: err}
 		if f.hidden {
 			return nil, &hiddenPathError{msg: "public_key_file: invalid public key", err: err}
 		}

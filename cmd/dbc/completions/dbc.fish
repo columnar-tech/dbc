@@ -179,6 +179,7 @@ complete -f -c dbc -n '__fish_dbc_registry_needs_subcommand' -a 'list' -d 'List 
 complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -s h -d 'Help'
 complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -l help -d 'Help'
 complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -l json -d 'Print output as JSON instead of plaintext'
+complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -l no-project -d 'Skip dbc.toml and list the registries used by dbc install'
 
 # Helper function to check if we're using auth subcommand and need a nested subcommand
 function __fish_dbc_auth_needs_subcommand

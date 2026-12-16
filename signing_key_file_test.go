@@ -17,6 +17,7 @@
 package dbc
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -25,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/columnar-tech/dbc/internal/signingkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -189,10 +191,11 @@ func TestPublicKeyFileErrors(t *testing.T) {
 
 	for _, tt := range []struct {
 		name, file, want string
+		invalidKey       bool
 	}{
-		{"directory", "keys", "not a regular file"},
-		{"too large", "large.asc", "larger than"},
-		{"not a key", "invalid.asc", "armored PGP PUBLIC KEY BLOCK"},
+		{"directory", "keys", "not a regular file", false},
+		{"too large", "large.asc", "larger than", false},
+		{"not a key", "invalid.asc", "armored PGP PUBLIC KEY BLOCK", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, err := LoadProjectConfig(keyFileProject(t, dir, tt.file))
@@ -200,6 +203,10 @@ func TestPublicKeyFileErrors(t *testing.T) {
 			_, err = resolveFirstKey(t, cfg)
 			assert.ErrorContains(t, err, tt.want)
 			assert.ErrorContains(t, err, filepath.Join(dir, tt.file))
+			// A list of keys tells a bad key from an unreadable file by
+			// the error's type, not by its message.
+			_, invalid := errors.AsType[*signingkey.InvalidKeyError](err)
+			assert.Equal(t, tt.invalidKey, invalid)
 		})
 	}
 
@@ -426,6 +433,8 @@ func TestKeyFileURLIsNotRepeated(t *testing.T) {
 		require.NoError(t, os.WriteFile(f.path, []byte("not a key"), 0o644))
 		_, err = f.load()
 		require.EqualError(t, err, "public_key_file: invalid public key")
+		var invalid *signingkey.InvalidKeyError
+		assert.ErrorAs(t, err, &invalid, "a hidden path keeps the kind of error")
 	}
 
 	// An ordinary path is still named.

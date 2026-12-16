@@ -15,7 +15,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -26,6 +28,7 @@ import (
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
 	"github.com/columnar-tech/dbc/internal/registryurl"
+	"github.com/columnar-tech/dbc/internal/signingkey"
 )
 
 type RegistryCmd struct {
@@ -33,24 +36,44 @@ type RegistryCmd struct {
 }
 
 type RegistryListCmd struct {
-	Json bool `arg:"--json" help:"Print output as JSON instead of plaintext"`
+	Json      bool `arg:"--json" help:"Print output as JSON instead of plaintext"`
+	NoProject bool `arg:"--no-project" help:"Skip dbc.toml and list the registries used by dbc install"`
 }
 
 func (RegistryListCmd) Description() string {
 	return "List the driver registries that search, info and docs resolve drivers from, in the order they are resolved.\n" +
-		"A dbc.toml in the current directory is included; dbc install uses only the user config and the built-in registries.\n" +
+		"By default, the list includes registries from dbc.toml in the current directory.\n" +
 		"When DBC_BASE_URL is set, dbc.toml is skipped and only the registry it names is listed."
 }
 
 func (c RegistryListCmd) GetModel() tea.Model {
-	return registryListModel{baseModel: defaultBaseModel(), jsonOutput: c.Json}
+	return registryListModel{baseModel: defaultBaseModel(), jsonOutput: c.Json, noProject: c.NoProject}
 }
 
-// errSigningKeyUnavailable is the error of a registry whose signing key
-// cannot be loaded. Its message is fixed: the cause can name a key file.
-var errSigningKeyUnavailable = jsonschema.ErrorResponse{
-	Code:    "signing_key_unavailable",
-	Message: "The signing key could not be loaded.",
+// signingKeyUnavailable describes why a signing key could not be loaded, for
+// a list of registries or keys. Its message is one of a few short texts, not
+// err's message: that can name a key file, and the row already names the key.
+func signingKeyUnavailable(err error) *jsonschema.ErrorResponse {
+	_, invalid := errors.AsType[*signingkey.InvalidKeyError](err)
+	msg := "could not be loaded"
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		msg = "key file not found"
+	case errors.Is(err, fs.ErrPermission):
+		msg = "key file not readable: permission denied"
+	case invalid:
+		msg = "not a valid public key"
+	}
+	return &jsonschema.ErrorResponse{Code: "signing_key_unavailable", Message: msg}
+}
+
+// signingKeyStatus is the STATUS cell of a row whose signing key was loaded
+// unless e says why it was not.
+func signingKeyStatus(e *jsonschema.ErrorResponse) string {
+	if e == nil {
+		return "ok"
+	}
+	return "unavailable (" + e.Message + ")"
 }
 
 type registryListMsg []jsonschema.RegistryListEntry
@@ -59,13 +82,18 @@ type registryListModel struct {
 	baseModel
 
 	jsonOutput bool
+	// noProject leaves out a dbc.toml in the current directory, so the list
+	// is the one dbc install uses.
+	noProject  bool
 	registries []jsonschema.RegistryListEntry
 }
 
 func (m registryListModel) Init() tea.Cmd {
 	return func() tea.Msg {
-		if err := applyProjectRegistriesFromCWD(); err != nil {
-			return err
+		if !m.noProject {
+			if err := applyProjectRegistriesFromCWD(); err != nil {
+				return err
+			}
 		}
 		if _, err := configuredRegistries(); err != nil {
 			return err
@@ -96,8 +124,7 @@ func registryListEntries(registries []dbc.ConfiguredRegistry, fromBaseURL bool) 
 		} else {
 			entry.Signer = jsonschema.Signer{Type: dbc.SigningKeyTypeOpenPGP, SigningKey: policy.KeyName()}
 			if key, err := op.ResolveKey(policy); err != nil {
-				e := errSigningKeyUnavailable
-				entry.Error = &e
+				entry.Error = signingKeyUnavailable(err)
 			} else {
 				entry.Signer.Fingerprint = key.Fingerprint()
 			}
@@ -154,13 +181,10 @@ func registryListTable(registries []jsonschema.RegistryListEntry) string {
 			if r.Signer.SigningKey != "" {
 				signer += " (" + r.Signer.SigningKey + ")"
 			}
-			status = "ok"
-			if r.Error != nil {
-				status = "unavailable"
-			}
+			status = signingKeyStatus(r.Error)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", upgradeCell(r.Name), upgradeCell(r.URL), r.Origin,
-			upgradeCell(signer), upgradeCell(r.Signer.Fingerprint), status)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", tableCell(r.Name), tableCell(r.URL), r.Origin,
+			tableCell(signer), tableCell(r.Signer.Fingerprint), status)
 	}
 	w.Flush()
 	return strings.TrimRight(out.String(), "\n")

@@ -216,7 +216,9 @@ type RegistryListEntry struct {
 	Origin string `json:"origin"`
 	// Signer is how packages from the registry are verified.
 	Signer Signer `json:"signer"`
-	// Error is set when the registry's signing key could not be loaded.
+	// Error is set when the registry's signing key could not be loaded. Its
+	// code is "signing_key_unavailable" and its message a short reason that
+	// never names the key file.
 	Error *ErrorResponse `json:"error,omitempty"`
 }
 

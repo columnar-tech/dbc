@@ -237,7 +237,8 @@ function _dbc_registry_completions {
                     _arguments \
                         '(--help)-h[Help]' \
                         '(-h)--help[Help]' \
-                        '--json[Print output as JSON instead of plaintext]'
+                        '--json[Print output as JSON instead of plaintext]' \
+                        '--no-project[Skip dbc.toml and list the registries used by dbc install]'
                 ;;
             esac
         ;;
