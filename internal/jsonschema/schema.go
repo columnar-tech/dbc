@@ -194,6 +194,47 @@ type ListResponse struct {
 }
 
 // -----------------------------------------------------------------------------
+// Registry list
+// -----------------------------------------------------------------------------
+
+// RegistryListResponse is the JSON payload of `dbc registry list`.
+type RegistryListResponse struct {
+	// Registries are the registries drivers are resolved from, in the order
+	// of their resolution. It is empty when every registry is excluded.
+	Registries []RegistryListEntry `json:"registries"`
+}
+
+// RegistryListEntry is one registry of a registry list.
+type RegistryListEntry struct {
+	// Name is the name the configuration gives the registry, if any.
+	Name string `json:"name,omitempty"`
+	// URL is the configured base URL of the registry, without user
+	// information, query or fragment.
+	URL string `json:"url"`
+	// Origin is where the registry is configured: "project", "user",
+	// "built-in", or "environment" (DBC_BASE_URL).
+	Origin string `json:"origin"`
+	// Signer is how packages from the registry are verified.
+	Signer Signer `json:"signer"`
+	// Error is set when the registry's signing key could not be loaded. Its
+	// code is "signing_key_unavailable" and its message a short reason that
+	// never names the key file.
+	Error *ErrorResponse `json:"error,omitempty"`
+}
+
+// Signer describes how packages from a source are verified.
+type Signer struct {
+	// Type is "openpgp" for packages signed with an OpenPGP key, or "none"
+	// for a source declared unsigned.
+	Type string `json:"type"`
+	// SigningKey is the name of the signing key definition, if any.
+	SigningKey string `json:"signing_key,omitempty"`
+	// Fingerprint is the fingerprint of the key's primary key, in lower-case
+	// hex, when the key could be loaded.
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
+// -----------------------------------------------------------------------------
 // Init / Add / Remove (driver list management)
 // -----------------------------------------------------------------------------
 

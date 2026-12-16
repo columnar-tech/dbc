@@ -31,6 +31,7 @@ function _dbc {
                 'info[Get detailed information about a specific driver]' \
                 'docs[Open driver documentation in a web browser]' \
                 'remove[Remove a driver from the driver list]' \
+                'registry[Show the configured driver registries]' \
                 'completion[Generate shell completions]' \
                 'auth[Authenticate with a driver registry]'
         ;;
@@ -71,6 +72,9 @@ function _dbc {
                 ;;
                 remove)
                     _dbc_remove_completions
+                ;;
+                registry)
+                    _dbc_registry_completions
                 ;;
                 completion)
                     _dbc_completion_completions
@@ -211,6 +215,34 @@ function _dbc_completion_completions {
         '(--help)-h[Help]' \
         '(-h)--help[Help]' \
         ':shell type:(bash zsh fish)'
+}
+
+function _dbc_registry_completions {
+    local line state
+
+    _arguments -C \
+        '(--help)-h[Help]' \
+        '(-h)--help[Help]' \
+        "1: :->registry_subcommand" \
+        "*::arg:->registry_args"
+
+    case $state in
+        registry_subcommand)
+            _values "registry subcommand" \
+                'list[List the driver registries in use]'
+        ;;
+        registry_args)
+            case $line[1] in
+                list)
+                    _arguments \
+                        '(--help)-h[Help]' \
+                        '(-h)--help[Help]' \
+                        '--json[Print output as JSON instead of plaintext]' \
+                        '--no-project[Skip dbc.toml and list the registries used by dbc install]'
+                ;;
+            esac
+        ;;
+    esac
 }
 
 function _dbc_auth_completions {

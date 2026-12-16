@@ -4,7 +4,7 @@ _dbc() {
     local cur prev words cword
     _init_completion || return
 
-    local subcommands="install upgrade uninstall list init add sync lock search info docs remove completion auth"
+    local subcommands="install upgrade uninstall list init add sync lock search info docs remove registry completion auth"
     local global_opts="--help -h --version --quiet -q"
 
     # Skip leading global options to find the subcommand.
@@ -71,6 +71,9 @@ _dbc() {
             ;;
         remove)
             _dbc_remove_completions
+            ;;
+        registry)
+            _dbc_registry_completions
             ;;
         completion)
             _dbc_completion_completions
@@ -353,6 +356,34 @@ _dbc_completion_completions() {
     fi
 
     COMPREPLY=()
+}
+
+_dbc_registry_completions() {
+    local cur
+    cur="${COMP_WORDS[COMP_CWORD]}"
+
+    # If we're at position 2 (right after "registry"), suggest subcommands
+    if [[ $COMP_CWORD -eq 2 ]]; then
+        if [[ "$cur" == -* ]]; then
+            COMPREPLY=($(compgen -W "-h --help" -- "$cur"))
+        else
+            COMPREPLY=($(compgen -W "list" -- "$cur"))
+        fi
+        return 0
+    fi
+
+    case "${COMP_WORDS[2]}" in
+        list)
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=($(compgen -W "-h --help --json --no-project" -- "$cur"))
+                return 0
+            fi
+            COMPREPLY=()
+            ;;
+        *)
+            COMPREPLY=()
+            ;;
+    esac
 }
 
 _dbc_auth_completions() {

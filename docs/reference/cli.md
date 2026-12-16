@@ -49,6 +49,7 @@ $ dbc [OPTIONS] <COMMAND>
 <dt><a href="#remove">dbc remove</a></dt><dd><p>Remove a driver from the <a href="../../concepts/driver_list/">driver list</a></p></dd>
 <dt><a href="#sync">dbc sync</a></dt><dd><p>Install the drivers from the <a href="../../concepts/driver_list/">driver list</a></p></dd>
 <dt><a href="#lock">dbc lock</a></dt><dd><p>Create or update the lock file from the <a href="../../concepts/driver_list/">driver list</a> without installing drivers</p></dd>
+<dt><a href="#registry">dbc registry</a></dt><dd><p>Show the configured driver registries</p></dd>
 <dt><a href="#auth">dbc auth</a></dt><dd><p>Manage driver registry credentials</p></dd>
 </dl>
 
@@ -134,7 +135,7 @@ $ dbc install [OPTIONS] <DRIVER>
 
 `--registry NAME|URL` {{ since_version('v0.4.0') }}
 
-:   Install the driver only from this registry: the `name` of a `[[registries]]` entry in the user `config.toml`, or the URL of a configured registry. dbc does not fall back to another registry, and installs the package again even when the same version is already installed. See [Configuring registries](../concepts/driver_registry.md#configuring-registries).
+:   Install the driver only from this registry: the `name` of a `[[registries]]` entry in the user `config.toml`, or the URL of a configured registry. dbc does not fall back to another registry, and installs the package again even when the same version is already installed. Run [`dbc registry list --no-project`](#registry) to see these registries. See [Configuring registries](../concepts/driver_registry.md#configuring-registries).
 
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
 
@@ -293,7 +294,7 @@ $ dbc add <DRIVER>
 
 `--registry NAME|URL` {{ since_version('v0.4.0') }}
 
-:   Take the drivers only from this registry and record it as their [`source`](driver_list.md#source): the `name` of a `[[registries]]` entry in the driver list, or the URL of a configured registry. Without it, a driver that is already in the list keeps its source.
+:   Take the drivers only from this registry and record it as their [`source`](driver_list.md#source): the `name` of a `[[registries]]` entry in the driver list, or the URL of a configured registry. Run [`dbc registry list`](#registry) in the project's directory to see them. Without it, a driver that is already in the list keeps its source.
 
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
 
@@ -470,6 +471,40 @@ $ dbc docs <DRIVER>
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
 
 :   Suppress all output
+
+## registry
+
+{{ since_version('v0.4.0') }}
+
+<h3>Usage</h3>
+
+```console
+$ dbc registry list
+```
+
+<h3>Subcommands</h3>
+
+### list
+
+List the driver registries that `dbc search`, `dbc info` and `dbc docs` resolve drivers from, in the order they are resolved. By default, dbc reads `dbc.toml` in the current directory. When `DBC_BASE_URL` is set, `dbc.toml` is skipped and only the registry that `DBC_BASE_URL` names is listed. No registry is contacted. See [Configuring registries](../concepts/driver_registry.md#configuring-registries).
+
+Each registry shows its `name` if the configuration gives one, its URL without user information, query or fragment, where it is configured (`project`, `user`, `built-in`, or `environment` for `DBC_BASE_URL`), and its signing key with the fingerprint of the key's primary key. Registries that differ only in user information or query parameters appear with the same URL. If both are in use, `--registry` cannot select either one, even by name. Keep only one configured.
+
+`STATUS` is `ok` when the key was loaded and `-` for an unsigned registry. If a key cannot be loaded, the row shows `unavailable` and a brief reason, such as `key file not found`. With `--json`, the reason appears in `error.message`. The command still succeeds. Invalid configuration fails the command.
+
+<h3>Options</h3>
+
+`--json`
+
+:   Print output as JSON instead of plaintext
+
+`--no-project`
+
+:   Skip `dbc.toml` and list the registries used by `dbc install`. This works even if `dbc.toml` is invalid.
+
+`--quiet`, `-q`
+
+:   Suppress the table. Warnings, errors and `--json` output are still printed.
 
 ## auth
 

@@ -55,6 +55,23 @@ func Unsigned() SigningPolicy {
 // IsUnsigned reports whether the policy is Unsigned.
 func (p SigningPolicy) IsUnsigned() bool { return p.kind == signingUnsigned }
 
+// KeyName returns the name of the signing key definition the policy uses:
+// the name of the built-in Columnar key for the zero value, the name of a
+// [signing_keys] definition or built-in key that a configuration referred
+// to, and "" for Unsigned and for a key given with SignWith. It reads no key.
+// The name is for display: two policies with the same name can verify with
+// different keys, as when a user config and a project define the same name.
+func (p SigningPolicy) KeyName() string {
+	switch p.kind {
+	case signingDefault:
+		return defaultSigningKey.name
+	case signingWithKey, signingFromFile:
+		return p.name
+	default:
+		return ""
+	}
+}
+
 func (p SigningPolicy) effectivePolicy() (SigningPolicy, error) {
 	if p.kind == signingDefault {
 		return defaultSigningKey.policy()
