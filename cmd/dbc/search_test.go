@@ -501,3 +501,19 @@ func (suite *SubcommandTestSuite) TestSearchOnlyPreReleaseDriversFoundNoPattern(
 	out := suite.runCmd(m)
 	suite.Equal("Only pre-release drivers were found. To include them, use: dbc search --pre", out)
 }
+
+func (suite *SubcommandTestSuite) TestSearchOnlyPreReleaseDriversPartialRegistryFailure() {
+	onlyPrePartialFailure := func() ([]dbc.Driver, error) {
+		drivers, err := getTestDriverRegistry()
+		if err != nil {
+			return nil, err
+		}
+		drivers = slices.DeleteFunc(drivers, func(d dbc.Driver) bool { return d.Path != "test-driver-only-pre" })
+		return drivers, fmt.Errorf("registry https://backup-registry.example.com: connection timeout")
+	}
+	m := SearchCmd{}.GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(onlyPrePartialFailure), downloadPkg: downloadTestPkg})
+	out := suite.runCmd(m)
+	suite.Contains(out, "Only pre-release drivers were found. To include them, use: dbc search --pre")
+	suite.Contains(out, "Some driver registries were unavailable")
+	suite.Contains(out, "connection timeout")
+}
