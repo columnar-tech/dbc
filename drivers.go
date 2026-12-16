@@ -529,6 +529,19 @@ type Driver struct {
 	URLs    []string  `yaml:"urls"`
 	DocsURL string    `yaml:"docs_url"`
 	PkgInfo []pkginfo `yaml:"pkginfo"`
+
+	// Deprecated is true when the registry marks this driver entry as
+	// deprecated. It applies only to this registry's entry. An entry with the
+	// same path in another registry has its own value. It is a notice for
+	// users and does not change which registry or version is selected.
+	//
+	// For drivers built without reading an index, such as from a lock file or
+	// an installed manifest, the zero value means the status is unknown.
+	Deprecated bool `yaml:"deprecated"`
+	// DeprecationMessage is the registry's optional plain-text explanation
+	// for users, such as which driver to use instead. It is empty when the
+	// registry gives none, and it has no effect unless Deprecated is true.
+	DeprecationMessage string `yaml:"deprecation_message"`
 }
 
 func (d Driver) HasNonPrerelease() bool {

@@ -19,6 +19,7 @@ limitations under the License.
 - [Commands](./cli.md)
 - [Config level](./config_level.md)
 - [Driver List](./driver_list.md)
+- [Registry Index](./registry_index.md)
 - [Supported Platforms](./supported_platforms.md)
 - [Environment Variables](./environment_variables.md)
 - [Analytics](./analytics.md)
