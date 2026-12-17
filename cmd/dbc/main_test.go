@@ -39,11 +39,55 @@ func renderSubcommandHelp(t *testing.T, argv ...string) string {
 	require.ErrorIs(t, err, arg.ErrHelp)
 
 	var out bytes.Buffer
-	if d, ok := p.Subcommand().(arg.Described); ok {
-		fmt.Fprintln(&out, d.Description())
-	}
-	p.WriteHelpForSubcommand(&out, p.SubcommandNames()...)
+	writeHelp(&out, p, true)
 	return out.String()
+}
+
+// The help does not show the version on a line of its own, which read as
+// part of the description, but still offers --version, which prints it.
+func TestHelpLeavesOutTheVersionLine(t *testing.T) {
+	version := dbc.Version
+	dbc.Version = "v9.8.7"
+	t.Cleanup(func() { dbc.Version = version })
+
+	check := func(t *testing.T, out string) {
+		t.Helper()
+		require.Contains(t, out, "Usage: dbc")
+		require.NotContains(t, out, "v9.8.7")
+		require.Contains(t, out, "--version")
+		require.Contains(t, out, "display version and exit")
+	}
+	for _, argv := range [][]string{
+		{"--help"}, {"-h"},
+		{"install", "--help"}, {"install", "-h"},
+		{"info", "--help"}, {"info", "-h"},
+		{"auth", "login", "--help"},
+	} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			out := renderSubcommandHelp(t, argv...)
+			check(t, out)
+			if argv[0] == "install" {
+				// The description still comes right before the usage.
+				require.Contains(t, out, "for more on version constraint syntax.\nUsage: dbc install ")
+			}
+		})
+	}
+	for _, argv := range [][]string{{}, {"auth"}} {
+		t.Run("without a subcommand to run: "+strings.Join(argv, " "), func(t *testing.T) {
+			var args cmds
+			p, err := newParser(&args)
+			require.NoError(t, err)
+			require.NoError(t, p.Parse(argv))
+			var out bytes.Buffer
+			writeHelp(&out, p, false)
+			check(t, out.String())
+		})
+	}
+
+	res := runStartup("", []string{"--version"})
+	require.Equal(t, startupVersion, res.kind)
+	res = runStartup("", []string{"install", "--version"})
+	require.Equal(t, startupVersion, res.kind)
 }
 
 func TestFormatErr(t *testing.T) {

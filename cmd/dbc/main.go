@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -436,6 +437,23 @@ func (cmds) Version() string {
 	return dbc.Version
 }
 
+// writeHelp writes the help for the subcommand that p parsed, after its
+// description when withDescription is set. go-arg puts the version on a line
+// of its own before the usage line; dbc leaves that line out, as it reads as
+// part of the description, and keeps the --version option.
+func writeHelp(w io.Writer, p *arg.Parser, withDescription bool) {
+	if d, ok := p.Subcommand().(arg.Described); ok && withDescription {
+		fmt.Fprintln(w, d.Description())
+	}
+	var help strings.Builder
+	p.WriteHelpForSubcommand(&help, p.SubcommandNames()...)
+	out := help.String()
+	if i := strings.Index(out, dbc.Version+"\nUsage: "); i == 0 || (i > 0 && out[i-1] == '\n') {
+		out = out[:i] + out[i+len(dbc.Version)+1:]
+	}
+	fmt.Fprint(w, out)
+}
+
 var prog *tea.Program
 
 func formatErr(err error) string {
@@ -623,19 +641,16 @@ func main() {
 		}
 		failSubcommandAndSuggest(p, res.parseErr.Error(), p.SubcommandNames()...)
 	case startupHelp:
-		if d, ok := p.Subcommand().(arg.Described); ok {
-			fmt.Println(d.Description())
-		}
-		p.WriteHelpForSubcommand(os.Stdout, p.SubcommandNames()...)
+		writeHelp(os.Stdout, p, true)
 		os.Exit(0)
 	case startupVersion:
 		fmt.Println(dbc.Version)
 		os.Exit(0)
 	case startupNoSubcommand:
-		p.WriteHelp(os.Stdout)
+		writeHelp(os.Stdout, p, false)
 		os.Exit(1)
 	case startupHelpOnlyCmd:
-		p.WriteHelpForSubcommand(os.Stdout, p.SubcommandNames()...)
+		writeHelp(os.Stdout, p, false)
 		os.Exit(2)
 	case startupCompletionShell:
 		fmt.Print(res.shellScript)
