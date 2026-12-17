@@ -422,7 +422,7 @@ $ dbc lock [OPTIONS]
 
 ## info
 
-Get information about a driver. Shows the version that `dbc install DRIVER` would install on this platform and the registry it comes from. When `dbc install` could not choose a version, for example because the newest version is ambiguous or a registry's index is missing, `dbc info` reports the same error.
+Get information about a driver. Shows the version that [`dbc install`](#install) with the same arguments would install on this platform, the registry it comes from and the platforms that version is published for. When `dbc install` could not choose a version, for example because the newest version is ambiguous or a registry's index is missing, `dbc info` reports the same error. When the driver has no build for this platform, the error lists the platforms it is published for.
 
 <h3>Usage</h3>
 
@@ -434,13 +434,21 @@ $ dbc info <DRIVER>
 
 `DRIVER`
 
-:   Name of the driver to get information for.
+:   Name of the driver to get information for. Like for [`dbc install`](#install), it can include a version constraint, for example `dbc info "mysql=0.1.0"`. A constraint that names the complete version shows that version even when it is yanked, with a warning.
 
 <h3>Options</h3>
 
 `--json` {{ since_version('v0.2.0') }}
 
 :   Print output as JSON instead of plaintext
+
+`--pre` {{ since_version('v0.4.0') }}
+
+:   Allow pre-release versions, as `dbc install --pre` does
+
+`--registry NAME|URL` {{ since_version('v0.4.0') }}
+
+:   Take the driver only from this registry, as `dbc install --registry` does: the `name` of a `[[registries]]` entry in the user `config.toml`, or the URL of a configured registry.
 
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
 

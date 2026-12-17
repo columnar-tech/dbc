@@ -16,8 +16,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -25,18 +27,30 @@ import (
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
+	"github.com/columnar-tech/dbc/internal/registryindex"
+	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
 type InfoCmd struct {
-	Driver string `arg:"positional,required" help:"Driver to get info about"`
-	Json   bool   `help:"Print output as JSON instead of plaintext"`
+	Driver   string `arg:"positional,required" help:"Driver to get info about, optionally with a version constraint as for dbc install (for example: mysql, mysql=0.1.0, mysql>=1,<2)"`
+	Json     bool   `help:"Print output as JSON instead of plaintext"`
+	Pre      bool   `arg:"--pre" help:"Allow pre-release versions, as dbc install --pre does"`
+	Registry string `arg:"--registry" placeholder:"NAME|URL" help:"Take the driver only from this registry, as dbc install --registry does: the name of a [[registries]] entry in the user config, or the URL of a configured registry"`
+}
+
+func (InfoCmd) Description() string {
+	return "Show information about a driver.\n\n" +
+		"It shows the version and registry that `dbc install` with the same arguments would select for this platform, " +
+		"and that version's packages. It fails where that `dbc install` would fail to select a version."
 }
 
 func (c InfoCmd) GetModelCustom(baseModel baseModel) tea.Model {
 	return infoModel{
-		baseModel:  baseModel,
-		jsonOutput: c.Json,
-		driver:     c.Driver,
+		baseModel:      baseModel,
+		jsonOutput:     c.Json,
+		driver:         c.Driver,
+		pre:            c.Pre,
+		registrySource: registrySourceFlag(c.Registry),
 	}
 }
 
@@ -49,11 +63,16 @@ type infoModel struct {
 
 	driver     string
 	jsonOutput bool
-	info       driverInfo
+	pre        bool
+	// registrySource, when set, is the only registry the driver is taken
+	// from, as for dbc install --registry.
+	registrySource *driverSource
+	info           driverInfo
 }
 
-// driverInfo is what dbc info shows: the version that dbc install would
-// select for this platform, from the registry it would use.
+// driverInfo is what dbc info shows: the version that dbc install with the
+// same arguments would select for this platform, from the registry it would
+// use.
 type driverInfo struct {
 	selected dbc.Selection
 	// registry names the registry of the selection for display, or is
@@ -67,27 +86,47 @@ func (m infoModel) Init() tea.Cmd {
 		if err := applyProjectRegistriesFromCWD(); err != nil {
 			return err
 		}
-		index, err := m.getDriverRegistry()
+		name, vers, err := parseDriverConstraint(m.driver)
 		if err != nil {
+			return err
+		}
+		if vers != nil {
+			vers.IncludePrerelease = m.pre
+		}
+		var index dbc.Index
+		if m.registrySource != nil {
+			index, err = m.registrySourceIndex(m.registrySource)
+			if err != nil {
+				return err
+			}
+		} else if index, err = m.getDriverRegistry(); err != nil {
 			return fmt.Errorf("error getting driver list: %w", redactRegistryError(err, m.getRegistries))
 		}
-		// The same request as dbc install with only a driver name: a stable
-		// version for this platform, with the same signer rules.
+		// The same request as dbc install with the same arguments, for this
+		// platform and with the same signer rules.
+		platform := config.PlatformTuple()
 		selected, err := dbc.SelectRegistry(&dbc.SigningOperation{}, index,
-			registryRequest(m.driver, nil, false, []string{config.PlatformTuple()}))
+			registryRequest(name, vers, m.pre, []string{platform}))
 		if err != nil {
-			return selectionFailure(err, selected, index, m.driver, m.getRegistries)
+			if !isSelectionError(err) && errors.Is(err, dbc.ErrPackageMiss) && !selected.Found() && m.registrySource != nil {
+				return fmt.Errorf("could not find driver: driver `%s` is not in %s", name, m.registrySource)
+			}
+			err = selectionFailure(err, selected, index, name, m.getRegistries, m.hints(name))
+			if errors.Is(err, resolution.ErrRequiredTargets) {
+				err = withPublishedPlatforms(err, index, name)
+			}
+			return err
 		}
 		// As dbc install does, check the package for this platform before
 		// showing anything: invalid metadata is an error, not a version to
 		// show. It needs no download.
-		if _, err := selected.Package(config.PlatformTuple()); err != nil {
+		if _, err := selected.Package(platform); err != nil {
 			return redactRegistryError(err, m.getRegistries)
 		}
 		if warning := registryWarning(selected, m.getRegistries); warning != "" {
 			fmt.Fprintln(os.Stderr, warning)
 		}
-		notices := selectedNotices(m.driver, selected, m.getRegistries)
+		notices := selectedNotices(name, selected, m.getRegistries)
 		for _, warning := range noticeWarnings(notices) {
 			fmt.Fprintln(os.Stderr, warning)
 		}
@@ -99,10 +138,52 @@ func (m infoModel) Init() tea.Cmd {
 	}
 }
 
-// selectedVersion returns the version record of the selection, which has
-// exactly one.
+// hints says how to retry dbc info for driver name. A registry name given
+// to --registry is repeated; a URL is not, since it can hold credentials.
+func (m infoModel) hints(name string) selectionHints {
+	command, suffix := "dbc info ", ""
+	if m.registrySource != nil {
+		if m.registrySource.Name != nil {
+			command += "--registry " + shellQuote(*m.registrySource.Name) + " "
+		} else {
+			suffix = " with the same --registry"
+		}
+	}
+	return selectionHints{
+		pre: "try: " + command + "--pre " + shellQuote(name) + suffix,
+		yank: func(version string) string {
+			return "to see it anyway, try: " + command + shellQuote(name+"="+version) + suffix
+		},
+	}
+}
+
+// withPublishedPlatforms adds to err, a selection without a build for this
+// platform, the platforms that the index publishes driver name for, in any
+// version.
+func withPublishedPlatforms(err error, index dbc.Index, name string) error {
+	var platforms []string
+	for _, drv := range registryindex.Entries(index) {
+		if drv.Path != name {
+			continue
+		}
+		for _, v := range drv.AllVersions() {
+			for _, pkg := range v.Packages {
+				if !slices.Contains(platforms, pkg.Platform) {
+					platforms = append(platforms, pkg.Platform)
+				}
+			}
+		}
+	}
+	if len(platforms) == 0 {
+		return err
+	}
+	slices.Sort(platforms)
+	return fmt.Errorf("%w; driver %s is published for %s", err, name, strings.Join(platforms, ", "))
+}
+
+// selectedVersion returns the version record of the selection.
 func (i driverInfo) selectedVersion() dbc.VersionInfo {
-	return i.selected.Driver().AllVersions()[0]
+	return i.selected.VersionInfo()
 }
 
 // registrySource is the identity of the registry of the selection, as dbc
@@ -147,7 +228,7 @@ func driverInfoJSON(info driverInfo) string {
 	driverInfo := jsonschema.DriverInfo{
 		Driver:      drv.Path,
 		Version:     version.Version.String(),
-		Registry:    info.registrySource(),
+		RegistryURL: info.registrySource(),
 		Title:       drv.Title,
 		License:     drv.License,
 		Description: drv.Desc,

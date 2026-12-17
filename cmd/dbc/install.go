@@ -320,7 +320,7 @@ func (m progressiveInstallModel) Init() tea.Cmd {
 		defer lock.Release()
 
 		if m.registrySource != nil {
-			drivers, err := m.registrySourceIndex()
+			drivers, err := m.registrySourceIndex(m.registrySource)
 			if err != nil {
 				return err
 			}
@@ -336,16 +336,17 @@ func (m progressiveInstallModel) Init() tea.Cmd {
 }
 
 // registrySourceIndex fetches the index of the registry that --registry
-// selects. A name refers to the user config, since dbc install does not
-// read a driver list. Any failure is an error; no other registry is used.
-func (m progressiveInstallModel) registrySourceIndex() (dbc.Index, error) {
+// selects as source. A name refers to the user config, since dbc install and
+// dbc info do not read a driver list. Any failure is an error; no other
+// registry is used.
+func (m baseModel) registrySourceIndex(source *driverSource) (dbc.Index, error) {
 	var entries []dbc.RegistryEntry
 	if globalRegistryConfig != nil {
 		entries = globalRegistryConfig.Registries
 	}
-	target, err := m.registrySource.target(entries)
+	target, err := source.target(entries)
 	if err != nil {
-		if m.registrySource.Name != nil {
+		if source.Name != nil {
 			return nil, fmt.Errorf("--registry: %w; a name refers to the user config", err)
 		}
 		return nil, fmt.Errorf("--registry: %w", err)
@@ -567,7 +568,7 @@ func (m progressiveInstallModel) searchForDriver(index dbc.Index) (tea.Model, te
 					}
 				}
 			}
-			return selectionFailure(err, selected, index, driverName, m.getRegistries)
+			return selectionFailure(err, selected, index, driverName, m.getRegistries, installHints(driverName))
 		}
 		pkg, err := selected.Package(platform)
 		if err != nil {

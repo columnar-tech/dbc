@@ -71,6 +71,7 @@ func (suite *SubcommandTestSuite) TestInfoPartialRegistryFailure() {
 	out := suite.runCmdErr(InfoCmd{Driver: "test-driver-1"}.GetModelCustom(base))
 	suite.Contains(out, "cannot resolve driver test-driver-1")
 	suite.Contains(out, "DNS error")
+	suite.Contains(out, registryHint, "dbc info takes --registry too")
 	install := suite.runCmdErr(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(base))
 	suite.Equal(errorLine(install), errorLine(out))
 }

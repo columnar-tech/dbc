@@ -17,6 +17,7 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/columnar-tech/dbc"
@@ -51,7 +52,7 @@ func (suite *SubcommandTestSuite) TestInfoShowsTheSelectedVersion() {
 	out = suite.runCmd(InfoCmd{Driver: "test-driver-1", Json: true}.GetModelCustom(base))
 	info := payloadOf[jsonschema.DriverInfo](suite, out, "driver.info")
 	suite.Equal("1.0.0", info.Version)
-	suite.Equal("https://registry.columnar.tech", info.Registry)
+	suite.Equal("https://registry.columnar.tech", info.RegistryURL)
 	suite.Empty(info.Notices)
 
 	// The packages are those of the selected version.
@@ -86,17 +87,26 @@ func (suite *SubcommandTestSuite) TestInfoReportsDeprecation() {
 		out = suite.runCmd(InfoCmd{Driver: "test-driver-1", Json: true}.GetModelCustom(base))
 	})
 	info := payloadOf[jsonschema.DriverInfo](suite, out, "driver.info")
-	suite.Equal([]jsonschema.Notice{{Code: noticeDriverDeprecated, Message: wantDeprecation}}, info.Notices)
+	suite.Equal([]jsonschema.Notice{{Code: noticeDriverDeprecated, Message: wantDeprecation,
+		RegistryMessage: strings.TrimPrefix(wantDeprecation, "driver test-driver-1 is deprecated in registry https://registry.columnar.tech: ")}}, info.Notices)
 	suite.Contains(stderr, "warning: driver test-driver-1 is deprecated")
 	suite.NotContains(stderr, "\x1b")
 }
 
 // dbc info fails where dbc install fails to select a version, with the same
-// error.
+// error, except that a hint names how to retry dbc info itself, and that a
+// missing build for this platform names the platforms that are published.
 func (suite *SubcommandTestSuite) TestInfoFailsAsInstall() {
 	host := config.PlatformTuple()
-	for name, index := range map[string]string{
-		"two records of the newest version": fmt.Sprintf(`drivers:
+	for name, tc := range map[string]struct {
+		index string
+		// installHint and infoHint end the install and info errors, which
+		// are the same before them.
+		installHint, infoHint string
+		// retry is the dbc info that the hint suggests, which succeeds.
+		retry *InfoCmd
+	}{
+		"two records of the newest version": {index: fmt.Sprintf(`drivers:
   - path: test-driver-1
     pkginfo:
       - version: v1.2.3+a
@@ -107,16 +117,20 @@ func (suite *SubcommandTestSuite) TestInfoFailsAsInstall() {
         packages:
           - platform: %[1]s
             url: b.tar.gz
-`, host),
-		"no build for this platform": fmt.Sprintf(`drivers:
+`, host)},
+		"no build for this platform": {index: fmt.Sprintf(`drivers:
   - path: test-driver-1
     pkginfo:
       - version: v1.0.0
         packages:
-          - platform: %s
+          - platform: %[1]s
             url: a.tar.gz
-`, otherTarget),
-		"every version yanked": fmt.Sprintf(`drivers:
+      - version: v0.9.0
+        packages:
+          - platform: %[2]s
+            url: a.tar.gz
+`, otherTarget, "plan9_arm64"), infoHint: "; driver test-driver-1 is published for " + strings.Join(slices.Sorted(slices.Values([]string{otherTarget, "plan9_arm64"})), ", ")},
+		"every version yanked": {index: fmt.Sprintf(`drivers:
   - path: test-driver-1
     pkginfo:
       - version: v1.0.0
@@ -125,15 +139,18 @@ func (suite *SubcommandTestSuite) TestInfoFailsAsInstall() {
           - platform: %s
             url: a.tar.gz
 `, host),
-		"package URL that is not HTTP": fmt.Sprintf(`drivers:
+			installHint: "; to install it anyway, try: dbc install 'test-driver-1=1.0.0'",
+			infoHint:    "; to see it anyway, try: dbc info 'test-driver-1=1.0.0'",
+			retry:       &InfoCmd{Driver: "test-driver-1=1.0.0"}},
+		"package URL that is not HTTP": {index: fmt.Sprintf(`drivers:
   - path: test-driver-1
     pkginfo:
       - version: v1.0.0
         packages:
           - platform: %s
             url: ftp://files.test/a.tar.gz
-`, host),
-		"malformed hash": fmt.Sprintf(`drivers:
+`, host)},
+		"malformed hash": {index: fmt.Sprintf(`drivers:
   - path: test-driver-1
     pkginfo:
       - version: v1.0.0
@@ -141,8 +158,8 @@ func (suite *SubcommandTestSuite) TestInfoFailsAsInstall() {
           - platform: %s
             url: a.tar.gz
             hash: sha256:zz
-`, host),
-		"only pre-releases": fmt.Sprintf(`drivers:
+`, host)},
+		"only pre-releases": {index: fmt.Sprintf(`drivers:
   - path: test-driver-1
     pkginfo:
       - version: v1.0.0-beta.1
@@ -150,14 +167,70 @@ func (suite *SubcommandTestSuite) TestInfoFailsAsInstall() {
           - platform: %s
             url: a.tar.gz
 `, host),
+			installHint: "; try: dbc install --pre test-driver-1",
+			infoHint:    "; try: dbc info --pre test-driver-1",
+			retry:       &InfoCmd{Driver: "test-driver-1", Pre: true}},
 	} {
 		suite.Run(name, func() {
-			base := fetchedBaseModel(testRegistryDrivers(index))
+			base := fetchedBaseModel(testRegistryDrivers(tc.index))
 			info := errorLine(suite.runCmdErr(InfoCmd{Driver: "test-driver-1"}.GetModelCustom(base)))
 			install := errorLine(suite.runCmdErr(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(base)))
 			suite.NotEmpty(info)
-			suite.Equal(install, info)
+			suite.Require().True(strings.HasSuffix(install, tc.installHint), install)
+			suite.Equal(strings.TrimSuffix(install, tc.installHint)+tc.infoHint, info)
+			if tc.retry != nil {
+				suite.runCmd(tc.retry.GetModelCustom(base))
+			}
 		})
+	}
+}
+
+// A version constraint and --pre select as they do for dbc install, and an
+// exact request for a yanked version shows it with a warning.
+func (suite *SubcommandTestSuite) TestInfoTakesInstallArguments() {
+	base := fetchedBaseModel(testRegistryDrivers(fmt.Sprintf(`drivers:
+  - path: test-driver-1
+    pkginfo:
+      - version: v1.0.0
+        packages:
+          - platform: %[1]s
+            url: a.tar.gz
+      - version: v1.1.0
+        yanked: true
+        yank_reason: Broken.
+        packages:
+          - platform: %[1]s
+            url: b.tar.gz
+      - version: v2.0.0-beta.1
+        packages:
+          - platform: %[1]s
+            url: c.tar.gz
+`, config.PlatformTuple())))
+	for _, tc := range []struct {
+		cmd     InfoCmd
+		version string
+	}{
+		{InfoCmd{Driver: "test-driver-1"}, "1.0.0"},
+		{InfoCmd{Driver: "test-driver-1<1.1"}, "1.0.0"},
+		{InfoCmd{Driver: "test-driver-1", Pre: true}, "2.0.0-beta.1"},
+		{InfoCmd{Driver: "test-driver-1=1.1.0"}, "1.1.0"},
+	} {
+		tc.cmd.Json = true
+		var out string
+		stderr := captureStderr(suite, func() {
+			out = suite.runCmd(tc.cmd.GetModelCustom(base))
+		})
+		info := payloadOf[jsonschema.DriverInfo](suite, out, "driver.info")
+		suite.Equal(tc.version, info.Version, "%+v", tc.cmd)
+		suite.Equal("test-driver-1", info.Driver)
+		if tc.version == "1.1.0" {
+			suite.Require().Len(info.Notices, 1)
+			suite.Equal(noticeVersionYanked, info.Notices[0].Code)
+			suite.Equal("Broken.", info.Notices[0].RegistryMessage)
+			suite.Contains(stderr, "warning: version 1.1.0 of driver test-driver-1 is yanked")
+		} else {
+			suite.Empty(info.Notices)
+		}
 	}
 }
 

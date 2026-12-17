@@ -110,20 +110,35 @@ func withYankHint(err error, selected dbc.Selection, hint func(version string) s
 	return fmt.Errorf("%w; %s", err, hint(yanked.String()))
 }
 
+// selectionHints words, for one command, how to retry a selection that
+// failed: with pre-releases, or with the newest yanked version.
+type selectionHints struct {
+	pre  string
+	yank func(version string) string
+}
+
+func installHints(name string) selectionHints {
+	return selectionHints{
+		pre: "try: dbc install --pre " + shellQuote(name),
+		yank: func(version string) string {
+			return "to install it anyway, try: dbc install " + shellQuote(name+"="+version)
+		},
+	}
+}
+
 // selectionFailure describes the error err of dbc.SelectRegistry for driver
-// name, as dbc install reports it, where index is what selected came from.
-func selectionFailure(err error, selected dbc.Selection, index dbc.Index, name string, configured func() ([]dbc.Registry, error)) error {
+// name, as dbc install and dbc info report it, where index is what selected
+// came from and hints says how to retry with the command.
+func selectionFailure(err error, selected dbc.Selection, index dbc.Index, name string, configured func() ([]dbc.Registry, error), hints selectionHints) error {
 	switch {
 	case isSelectionError(err):
 		return fmt.Errorf("%w\n%s", redactRegistryError(err, configured), registryHint)
 	case errors.Is(err, dbc.ErrPackageMiss) && !selected.Found():
 		return wrapWithRegistryContext(fmt.Errorf("could not find driver: %w", err), redactRegistryError(registryindex.Failures(index), configured))
 	case errors.Is(err, resolution.ErrPrereleaseFiltered):
-		return fmt.Errorf("%w; try: dbc install --pre %s", err, name)
+		return fmt.Errorf("%w; %s", err, hints.pre)
 	}
-	return withYankHint(redactRegistryError(err, configured), selected, func(version string) string {
-		return "to install it anyway, try: dbc install " + shellQuote(name+"="+version)
-	})
+	return withYankHint(redactRegistryError(err, configured), selected, hints.yank)
 }
 
 func registryWarning(selected dbc.Selection, configured func() ([]dbc.Registry, error)) string {

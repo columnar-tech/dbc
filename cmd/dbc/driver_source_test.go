@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/internal/jsonschema"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -460,4 +461,33 @@ func TestNormalizeRegistryURL(t *testing.T) {
 	for _, other := range []string{"https://r.example.com:8443/m", "https://r.example.com/m?tenant=a", "https://u@r.example.com/m", "http://r.example.com/m"} {
 		assert.NotEqual(t, normalizeRegistryURL("https://r.example.com/m"), normalizeRegistryURL(other), other)
 	}
+}
+
+// dbc info takes --registry as dbc install does, and shows the version that
+// registry gives.
+func (suite *SubcommandTestSuite) TestInfoFromARegistry() {
+	regs := newTwoRegistries()
+	saved := globalRegistryConfig
+	suite.T().Cleanup(func() { globalRegistryConfig = saved })
+	globalRegistryConfig = &dbc.GlobalConfig{Registries: []dbc.RegistryEntry{{URL: secondRegistryURL, Name: "second"}}}
+
+	for _, registry := range []string{"second", secondRegistryURL} {
+		out := suite.runCmd(InfoCmd{Driver: "test-driver-1", Json: true, Registry: registry}.GetModelCustom(regs.base()))
+		info := payloadOf[jsonschema.DriverInfo](suite, out, "driver.info")
+		suite.Equal("1.1.0", info.Version)
+		suite.Equal(secondRegistryURL, info.RegistryURL)
+	}
+	out := suite.runCmd(InfoCmd{Driver: "test-driver-1", Json: true, Registry: firstRegistryURL}.GetModelCustom(regs.base()))
+	suite.Equal(firstRegistryURL, payloadOf[jsonschema.DriverInfo](suite, out, "driver.info").RegistryURL)
+	suite.Zero(regs.merged)
+
+	out = suite.runCmdErr(InfoCmd{Driver: "test-driver-3", Registry: firstRegistryURL}.GetModelCustom(regs.base()))
+	suite.Contains(out, "driver `test-driver-3` is not in registry "+firstRegistryURL)
+
+	out = suite.runCmdErr(InfoCmd{Driver: "test-driver-1", Registry: "first"}.GetModelCustom(regs.base()))
+	suite.Contains(out, "a name refers to the user config")
+
+	regs.failSecond = true
+	out = suite.runCmdErr(InfoCmd{Driver: "test-driver-1", Registry: "second"}.GetModelCustom(regs.base()))
+	suite.Contains(out, "second registry is down")
 }

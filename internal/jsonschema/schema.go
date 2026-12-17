@@ -184,12 +184,13 @@ type SearchResponse struct {
 type DriverInfo struct {
 	// Driver is the driver identifier path.
 	Driver string `json:"driver"`
-	// Version is the version that dbc install would select for this
-	// platform: the newest stable one that is not yanked.
+	// Version is the version that dbc install with the same arguments would
+	// select for this platform. With no constraint, it is the newest stable
+	// one that is not yanked.
 	Version string `json:"version"`
-	// Registry is the base URL of the registry that version comes from,
+	// RegistryURL is the base URL of the registry that version comes from,
 	// without credentials or query.
-	Registry string `json:"registry,omitempty"`
+	RegistryURL string `json:"registry_url,omitempty"`
 	// Title is the human-readable display name of the driver.
 	Title string `json:"title"`
 	// License is the SPDX license identifier.
