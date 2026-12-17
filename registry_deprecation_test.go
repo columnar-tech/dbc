@@ -119,13 +119,15 @@ func TestClientSearchReadsDeprecation(t *testing.T) {
 func TestClientSearchToleratesMalformedDeprecation(t *testing.T) {
 	// Readers that predate the deprecation fields ignore them, so a malformed
 	// value must not make the rest of the index unreadable. A value that is
-	// not a boolean still marks the entry, without a message.
+	// not a boolean still marks the entry, without a message even when
+	// deprecation_message is valid.
 	values := []struct {
 		path, deprecated, message string
 		wantDeprecated            bool
 		wantMessage               string
 	}{
-		{"quoted-true", `"true"`, "Moved.", true, "Moved."},
+		{"quoted-true", `"true"`, "Moved.", true, ""},
+		{"boolean-with-message", "true", "Moved.", true, "Moved."},
 		{"number", "1", "", true, ""},
 		{"zero", "0", "", true, ""},
 		{"list", "[yes]", "", true, ""},
