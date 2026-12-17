@@ -56,11 +56,20 @@ func selectionNotices(name string, drv dbc.Driver, version string, yanked bool, 
 // registry index gives, as registryText cleans it: appended to the message
 // and on its own.
 func registryNotice(code, message, text string, configured func() ([]dbc.Registry, error)) jsonschema.Notice {
-	text = registryText(text, configured)
-	if text != "" {
-		message += ": " + text
+	return jsonschema.Notice{
+		Code:            code,
+		Message:         withRegistryText(message, text, configured),
+		RegistryMessage: registryText(text, configured),
 	}
-	return jsonschema.Notice{Code: code, Message: message, RegistryMessage: text}
+}
+
+// withRegistryText appends text from a registry index to message, as
+// registryText shows it.
+func withRegistryText(message, text string, configured func() ([]dbc.Registry, error)) string {
+	if text = registryText(text, configured); text == "" {
+		return message
+	}
+	return message + ": " + text
 }
 
 // packageNotices is selectionNotices for a package resolved from an index.
