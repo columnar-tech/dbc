@@ -15,6 +15,7 @@
 package dbc_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -115,20 +116,54 @@ func TestClientSearchReadsDeprecation(t *testing.T) {
 	}
 }
 
-func TestClientSearchRejectsMistypedDeprecation(t *testing.T) {
-	// Like any other field of a known type, a value of the wrong type fails
-	// the whole index. Readers without the field ignore it instead.
+func TestClientSearchToleratesMalformedDeprecation(t *testing.T) {
+	// Readers that predate the deprecation fields ignore them, so a malformed
+	// value must not make the rest of the index unreadable. A value that is
+	// not a boolean still marks the entry, without a message.
+	values := []struct {
+		path, deprecated, message string
+		wantDeprecated            bool
+		wantMessage               string
+	}{
+		{"quoted-true", `"true"`, "Moved.", true, "Moved."},
+		{"number", "1", "", true, ""},
+		{"zero", "0", "", true, ""},
+		{"list", "[yes]", "", true, ""},
+		{"mapping", "{a: 1}", "", true, ""},
+		{"yes", "yes", "", true, ""},
+		{"no", "no", "", false, ""},
+		{"tilde", "~", "", false, ""},
+		{"message-list", "true", "[a, b]", true, ""},
+		{"message-mapping", "true", "{a: 1}", true, ""},
+	}
+	index := "drivers:\n"
+	for _, v := range values {
+		index += fmt.Sprintf("  - path: %s\n    deprecated: %s\n", v.path, v.deprecated)
+		if v.message != "" {
+			index += fmt.Sprintf("    deprecation_message: %s\n", v.message)
+		}
+		index += "    pkginfo:\n      - version: v1.0.0\n        packages:\n          - platform: linux_amd64\n"
+	}
+	index += "  - path: valid\n    pkginfo:\n      - version: v1.0.0\n        packages:\n          - platform: linux_amd64\n"
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`drivers:
-  - name: Old
-    path: old
-    deprecated: [yes]
-`))
+		w.Write([]byte(index))
 	}))
 	t.Cleanup(srv.Close)
 
-	_, err := newTestClientForServer(t, srv.URL).Search(t.Context(), "")
-	var indexErr *dbc.RegistryIndexError
-	require.ErrorAs(t, err, &indexErr)
-	assert.ErrorContains(t, err, "failed to parse driver registry index")
+	drivers, err := newTestClientForServer(t, srv.URL).Search(t.Context(), "")
+	require.NoError(t, err)
+	got := map[string]dbc.Driver{}
+	for _, d := range drivers {
+		got[d.Path] = d
+	}
+	require.Len(t, got, len(values)+1)
+	assert.False(t, got["valid"].Deprecated)
+	assert.Len(t, got["valid"].AllVersions(), 1)
+	for _, v := range values {
+		d := got[v.path]
+		assert.Equal(t, v.wantDeprecated, d.Deprecated, v.path)
+		assert.Equal(t, v.wantMessage, d.DeprecationMessage, v.path)
+		assert.Len(t, d.AllVersions(), 1, v.path)
+	}
 }

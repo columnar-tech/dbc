@@ -49,7 +49,7 @@ drivers:
             url: old-example/0.9.0/old-example_linux_amd64-0.9.0.tar.gz
 ```
 
-dbc ignores fields that it does not know, so a registry can add fields for its own tools, and older versions of dbc can read an index that uses fields added later. A value that dbc cannot decode, such as a list for `deprecated`, can make the whole index unreadable. A malformed [`hash`](#hash) is an exception.
+dbc ignores fields that it does not know, so a registry can add fields for its own tools, and older versions of dbc can read an index that uses fields added later. A value of the wrong type, such as a list for `version`, can make the whole index unreadable. Malformed values of [`deprecated`](#deprecated), [`deprecation_message`](#deprecation_message) and [`hash`](#hash) are exceptions, as described in their sections.
 
 ## Top level
 
@@ -63,7 +63,7 @@ The list of [driver entries](#driver-entries) the registry serves.
 
 ## Driver entries
 
-Each entry describes one driver. List each `path` only once in an index. dbc does not merge entries that repeat a path, so their fields, such as `deprecated`, may not apply to all of the versions they list.
+Each entry describes one driver. List each `path` only once in an index. dbc does not merge entries that repeat a path, and each version uses the fields of the entry that lists it.
 
 ### `path`
 
@@ -73,6 +73,10 @@ Required. The driver's name in dbc, for example in `dbc install example`. Entrie
 
 The driver's title, a one-line description and its license, shown by `dbc search` and `dbc info`.
 
+### `urls`
+
+Reserved. dbc reads this field but does not use it.
+
 ### `docs_url`
 
 Optional. The URL of the driver's documentation, opened by `dbc docs`.
@@ -81,17 +85,17 @@ Optional. The URL of the driver's documentation, opened by `dbc docs`.
 
 {{ since_version('v0.4.0') }}
 
-Optional. `true` marks the driver as deprecated in this registry. The default is `false`.
+Optional. `true` marks the driver as deprecated in this registry. The default is `false`. Use a YAML boolean. Any other value, such as the string `"true"` or the number `1`, also marks the driver as deprecated, without a message, and the rest of the index stays readable.
 
 Deprecation is a notice for users, for example that a driver was renamed or will no longer be published. It does not change which registry or version dbc chooses, and it applies only to this registry's entry. The same `path` in another registry is not deprecated by it.
 
-The Go API exposes this flag on `Driver.Deprecated`. The CLI does not display a notice yet. Versions of dbc before v0.4.0 ignore it.
+The Go API exposes this flag on `Driver.Deprecated`. Versions of dbc before v0.4.0 ignore it.
 
 ### `deprecation_message`
 
 {{ since_version('v0.4.0') }}
 
-Optional. A plain-text message for users of a deprecated driver, such as the driver to use instead. It has no effect unless `deprecated` is `true`, so removing it does not end a deprecation.
+Optional. A plain-text message for users of a deprecated driver, such as the driver to use instead. It has no effect unless `deprecated` is `true`, so removing it does not end a deprecation. A list or a mapping is ignored.
 
 ### `pkginfo`
 
