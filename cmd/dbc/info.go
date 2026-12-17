@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -115,7 +116,8 @@ func (m infoModel) Init() tea.Cmd {
 			if errors.Is(err, resolution.ErrRequiredTargets) {
 				err = withPublishedPlatforms(err, index, name)
 			}
-			return err
+			// The hints can name the registry, so redact again.
+			return redactRegistryError(err, m.getRegistries)
 		}
 		// As dbc install does, check the package for this platform before
 		// showing anything: invalid metadata is an error, not a version to
@@ -139,14 +141,18 @@ func (m infoModel) Init() tea.Cmd {
 }
 
 // hints says how to retry dbc info for driver name, with the same
-// --registry. A URL given to --registry has no credentials: one with user
-// information or a query is rejected before any selection.
+// --registry. A URL is repeated as its registry identity, as dbc shows and
+// records a registry source elsewhere, and selects the same registry.
 func (m infoModel) hints(name string) selectionHints {
 	command := "dbc info "
 	if source := m.registrySource; source != nil && source.Name != nil {
 		command += "--registry " + shellQuote(*source.Name) + " "
 	} else if source != nil && source.URL != nil {
-		command += "--registry " + shellQuote(*source.URL) + " "
+		if u, err := url.Parse(*source.URL); err == nil {
+			if id, err := canonicalRegistryIdentity(u); err == nil {
+				command += "--registry " + shellQuote(id) + " "
+			}
+		}
 	}
 	return selectionHints{
 		pre: "try: " + command + "--pre " + shellQuote(name),

@@ -294,9 +294,10 @@ func (suite *SubcommandTestSuite) TestRegistryNameIsCleaned() {
 // The hints of dbc info repeat its --registry, so they can be run as shown.
 func TestInfoHintsKeepTheRegistry(t *testing.T) {
 	for registry, prefix := range map[string]string{
-		"":                             "dbc info ",
-		"private":                      "dbc info --registry private ",
-		"https://registry.example.com": "dbc info --registry 'https://registry.example.com' ",
+		"":                                  "dbc info ",
+		"private":                           "dbc info --registry private ",
+		"https://registry.example.com":      "dbc info --registry 'https://registry.example.com' ",
+		"https://Registry.example.com:443/": "dbc info --registry 'https://registry.example.com' ",
 	} {
 		hints := infoModel{registrySource: registrySourceFlag(registry)}.hints("foo")
 		assert.Equal(t, "try: "+prefix+"--pre foo", hints.pre, registry)
