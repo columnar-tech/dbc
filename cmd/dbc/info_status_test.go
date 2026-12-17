@@ -19,12 +19,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"testing"
 
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
-	"github.com/stretchr/testify/assert"
 )
 
 // errorLine is the error of a failed command's output, without the line
@@ -96,15 +94,14 @@ func (suite *SubcommandTestSuite) TestInfoReportsDeprecation() {
 }
 
 // dbc info fails where dbc install fails to select a version, with the same
-// error, except that a hint names how to retry dbc info itself, and that a
-// missing build for this platform names the platforms that are published.
+// error and hints, except that a missing build for this platform names the
+// platforms that the matching versions are published for.
 func (suite *SubcommandTestSuite) TestInfoFailsAsInstall() {
 	host := config.PlatformTuple()
 	for name, tc := range map[string]struct {
 		index string
-		// installHint and infoHint end the install and info errors, which
-		// are the same before them.
-		installHint, infoHint string
+		// hint ends both errors, and infoHint ends only the dbc info error.
+		hint, infoHint string
 		// retry is the dbc info that the hint suggests, which succeeds.
 		retry *InfoCmd
 	}{
@@ -131,7 +128,7 @@ func (suite *SubcommandTestSuite) TestInfoFailsAsInstall() {
         packages:
           - platform: %[2]s
             url: a.tar.gz
-`, otherTarget, "plan9_arm64"), infoHint: "; driver test-driver-1 is published for " + strings.Join(slices.Sorted(slices.Values([]string{otherTarget, "plan9_arm64"})), ", ")},
+`, otherTarget, "plan9_arm64"), infoHint: "; matching versions of driver test-driver-1 are published for " + strings.Join(slices.Sorted(slices.Values([]string{otherTarget, "plan9_arm64"})), ", ")},
 		"every version yanked": {index: fmt.Sprintf(`drivers:
   - path: test-driver-1
     pkginfo:
@@ -141,9 +138,8 @@ func (suite *SubcommandTestSuite) TestInfoFailsAsInstall() {
           - platform: %s
             url: a.tar.gz
 `, host),
-			installHint: "; to install it anyway, try: dbc install 'test-driver-1=1.0.0'",
-			infoHint:    "; to see it anyway, try: dbc info 'test-driver-1=1.0.0'",
-			retry:       &InfoCmd{Driver: "test-driver-1=1.0.0"}},
+			hint:  "; to use it anyway, request it exactly: 'test-driver-1=1.0.0'",
+			retry: &InfoCmd{Driver: "test-driver-1=1.0.0"}},
 		"package URL that is not HTTP": {index: fmt.Sprintf(`drivers:
   - path: test-driver-1
     pkginfo:
@@ -169,17 +165,16 @@ func (suite *SubcommandTestSuite) TestInfoFailsAsInstall() {
           - platform: %s
             url: a.tar.gz
 `, host),
-			installHint: "; try: dbc install --pre test-driver-1",
-			infoHint:    "; try: dbc info --pre test-driver-1",
-			retry:       &InfoCmd{Driver: "test-driver-1", Pre: true}},
+			hint:  "; use --pre to allow pre-release versions",
+			retry: &InfoCmd{Driver: "test-driver-1", Pre: true}},
 	} {
 		suite.Run(name, func() {
 			base := fetchedBaseModel(testRegistryDrivers(tc.index))
 			info := errorLine(suite.runCmdErr(InfoCmd{Driver: "test-driver-1"}.GetModelCustom(base)))
 			install := errorLine(suite.runCmdErr(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(base)))
 			suite.NotEmpty(info)
-			suite.Require().True(strings.HasSuffix(install, tc.installHint), install)
-			suite.Equal(strings.TrimSuffix(install, tc.installHint)+tc.infoHint, info)
+			suite.Require().True(strings.HasSuffix(install, tc.hint), install)
+			suite.Equal(install+tc.infoHint, info)
 			if tc.retry != nil {
 				suite.runCmd(tc.retry.GetModelCustom(base))
 			}
@@ -291,16 +286,30 @@ func (suite *SubcommandTestSuite) TestRegistryNameIsCleaned() {
 	}
 }
 
-// The hints of dbc info repeat its --registry, so they can be run as shown.
-func TestInfoHintsKeepTheRegistry(t *testing.T) {
-	for registry, prefix := range map[string]string{
-		"":                                  "dbc info ",
-		"private":                           "dbc info --registry private ",
-		"https://registry.example.com":      "dbc info --registry 'https://registry.example.com' ",
-		"https://Registry.example.com:443/": "dbc info --registry 'https://registry.example.com' ",
+// The platforms named for a missing build are those of the versions that
+// the request can select.
+func (suite *SubcommandTestSuite) TestInfoNamesPlatformsOfMatchingVersions() {
+	base := fetchedBaseModel(testRegistryDrivers(fmt.Sprintf(`drivers:
+  - path: test-driver-1
+    pkginfo:
+      - version: v2.0.0-beta.1
+        packages:
+          - platform: %[1]s
+            url: a.tar.gz
+      - version: v1.0.0
+        packages:
+          - platform: %[2]s
+            url: a.tar.gz
+      - version: v0.9.0
+        packages:
+          - platform: %[3]s
+            url: a.tar.gz
+`, "plan9_386", otherTarget, "plan9_arm64")))
+	for driver, want := range map[string]string{
+		"test-driver-1":    strings.Join(slices.Sorted(slices.Values([]string{otherTarget, "plan9_arm64"})), ", "),
+		"test-driver-1>=1": otherTarget,
 	} {
-		hints := infoModel{registrySource: registrySourceFlag(registry)}.hints("foo")
-		assert.Equal(t, "try: "+prefix+"--pre foo", hints.pre, registry)
-		assert.Equal(t, "to see it anyway, try: "+prefix+"'foo=1.0.0'", hints.yank("1.0.0"), registry)
+		err := errorLine(suite.runCmdErr(InfoCmd{Driver: driver}.GetModelCustom(base)))
+		suite.True(strings.HasSuffix(err, "; matching versions of driver test-driver-1 are published for "+want), err)
 	}
 }

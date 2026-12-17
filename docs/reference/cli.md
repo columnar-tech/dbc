@@ -422,7 +422,7 @@ $ dbc lock [OPTIONS]
 
 ## info
 
-Get information about a driver. Shows the version that [`dbc install`](#install) with the same arguments would install on this platform, the registry it comes from and the platforms that version is published for. When `dbc install` could not choose a version, for example because the newest version is ambiguous or a registry's index is missing, `dbc info` reports the same error. When the driver has no build for this platform, the error lists the platforms it is published for.
+Get information about a driver. Shows the version that [`dbc install`](#install) with the same arguments would install on this platform, the registry it comes from and the platforms that version is published for. When `dbc install` could not choose a version, for example because the newest version is ambiguous or a registry's index is missing, `dbc info` reports the same error. When the versions that match have no build for this platform, the error lists the platforms they are published for.
 
 <h3>Usage</h3>
 

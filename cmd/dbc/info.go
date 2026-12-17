@@ -18,13 +18,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
@@ -112,9 +112,9 @@ func (m infoModel) Init() tea.Cmd {
 			if !isSelectionError(err) && errors.Is(err, dbc.ErrPackageMiss) && !selected.Found() && m.registrySource != nil {
 				return fmt.Errorf("could not find driver: driver `%s` is not in %s", name, m.registrySource)
 			}
-			err = selectionFailure(err, selected, index, name, m.getRegistries, m.hints(name))
+			err = selectionFailure(err, selected, index, name, m.getRegistries)
 			if errors.Is(err, resolution.ErrRequiredTargets) {
-				err = withPublishedPlatforms(err, index, name)
+				err = withPublishedPlatforms(err, index, name, vers, m.pre)
 			}
 			// The hints can name the registry, so redact again.
 			return redactRegistryError(err, m.getRegistries)
@@ -140,38 +140,21 @@ func (m infoModel) Init() tea.Cmd {
 	}
 }
 
-// hints says how to retry dbc info for driver name, with the same
-// --registry. A URL is repeated as its registry identity, as dbc shows and
-// records a registry source elsewhere, and selects the same registry.
-func (m infoModel) hints(name string) selectionHints {
-	command := "dbc info "
-	if source := m.registrySource; source != nil && source.Name != nil {
-		command += "--registry " + shellQuote(*source.Name) + " "
-	} else if source != nil && source.URL != nil {
-		if u, err := url.Parse(*source.URL); err == nil {
-			if id, err := canonicalRegistryIdentity(u); err == nil {
-				command += "--registry " + shellQuote(id) + " "
-			}
-		}
-	}
-	return selectionHints{
-		pre: "try: " + command + "--pre " + shellQuote(name),
-		yank: func(version string) string {
-			return "to see it anyway, try: " + command + shellQuote(name+"="+version)
-		},
-	}
-}
-
 // withPublishedPlatforms adds to err, a selection without a build for this
-// platform, the platforms that the index publishes driver name for, in any
-// version.
-func withPublishedPlatforms(err error, index dbc.Index, name string) error {
+// platform, the platforms that the index publishes driver name for, in the
+// versions that the request can select by version: those that constraint
+// accepts, or without one, those that are not pre-releases unless pre is
+// set. Yanked versions are counted too.
+func withPublishedPlatforms(err error, index dbc.Index, name string, constraint *semver.Constraints, pre bool) error {
 	var platforms []string
 	for _, drv := range registryindex.Entries(index) {
 		if drv.Path != name {
 			continue
 		}
 		for _, v := range drv.AllVersions() {
+			if !resolution.VersionEligible(v.Version, constraint, pre) {
+				continue
+			}
 			for _, pkg := range v.Packages {
 				if !slices.Contains(platforms, pkg.Platform) {
 					platforms = append(platforms, pkg.Platform)
@@ -183,7 +166,7 @@ func withPublishedPlatforms(err error, index dbc.Index, name string) error {
 		return err
 	}
 	slices.Sort(platforms)
-	return fmt.Errorf("%w; driver %s is published for %s", err, name, strings.Join(platforms, ", "))
+	return fmt.Errorf("%w; matching versions of driver %s are published for %s", err, name, strings.Join(platforms, ", "))
 }
 
 // selectedVersion returns the version record of the selection.

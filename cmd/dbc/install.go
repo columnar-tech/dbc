@@ -564,11 +564,11 @@ func (m progressiveInstallModel) searchForDriver(index dbc.Index) (tea.Model, te
 			if vers == nil && errors.Is(err, resolution.ErrPrereleaseFiltered) {
 				for _, cfg := range config.Get() {
 					if di, ok := cfg.Drivers[driverName]; ok && di.Version != nil && di.Version.Prerelease() != "" {
-						return fmt.Errorf("driver `%s` is already installed (version %s); only pre-release versions are available for this driver; to update, use: dbc install --pre %s", driverName, di.Version, driverName)
+						return fmt.Errorf("driver `%s` is already installed (version %s); only pre-release versions are available for this driver; use --pre to update it", driverName, di.Version)
 					}
 				}
 			}
-			return selectionFailure(err, selected, index, driverName, m.getRegistries, installHints(driverName))
+			return selectionFailure(err, selected, index, driverName, m.getRegistries)
 		}
 		pkg, err := selected.Package(platform)
 		if err != nil {

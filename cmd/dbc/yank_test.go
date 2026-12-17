@@ -116,7 +116,7 @@ func (suite *SubcommandTestSuite) TestInstallEveryVersionYanked() {
 	base := fetchedBaseModel(yankedTestDrivers("1.0.0", "1.1.0"))
 	out := suite.runCmdErr(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(base))
 	suite.Contains(out, "every version of driver test-driver-1 that matches the request is yanked; the newest is 1.1.0")
-	suite.Contains(out, "to install it anyway, try: dbc install 'test-driver-1=1.1.0'")
+	suite.Contains(out, "to use it anyway, request it exactly: 'test-driver-1=1.1.0'")
 	suite.driverIsNotInstalled("test-driver-1")
 }
 
