@@ -861,16 +861,12 @@ func (s syncModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			next = msg.err
 		}
 		model, cmd := s.Update(next)
-		if len(msg.warnings) == 0 {
-			return model, cmd
+		// Write warnings to stderr as dbc lock does: tea.Println prints
+		// nothing without a renderer, as with --quiet or without a terminal.
+		for _, warning := range msg.warnings {
+			fmt.Fprintln(os.Stderr, warning)
 		}
-		if s.jsonOutput {
-			for _, warning := range msg.warnings {
-				fmt.Fprintln(os.Stderr, warning)
-			}
-			return model, cmd
-		}
-		return model, tea.Sequence(tea.Println(strings.Join(msg.warnings, "\n")), cmd)
+		return model, cmd
 	case tea.WindowSizeMsg:
 		s.width, s.height = msg.Width, msg.Height
 	case spinner.TickMsg:

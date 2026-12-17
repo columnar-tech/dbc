@@ -382,9 +382,15 @@ func (m addModel) Init() tea.Cmd {
 		if registryNotice != "" {
 			fmt.Fprintln(os.Stderr, registryNotice)
 		}
+		// The JSON output keeps the notices of each request, but a driver
+		// named twice warns once.
+		var printed []string
 		for i := range specs {
 			for _, line := range noticeWarnings(notices[i]) {
-				fmt.Fprintln(os.Stderr, line)
+				if !slices.Contains(printed, line) {
+					printed = append(printed, line)
+					fmt.Fprintln(os.Stderr, line)
+				}
 			}
 		}
 		result += "\nuse `dbc sync` to install the drivers in the list"

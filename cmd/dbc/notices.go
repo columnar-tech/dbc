@@ -43,19 +43,24 @@ func selectionNotices(name string, drv dbc.Driver, version string, yanked bool, 
 	registry := noticeRegistry(drv.Registry, configured)
 	if drv.Deprecated {
 		message := fmt.Sprintf("driver %s is deprecated in %s", name, registry)
-		notices = append(notices, jsonschema.Notice{
-			Code:    noticeDriverDeprecated,
-			Message: withRegistryText(message, drv.DeprecationMessage, configured),
-		})
+		notices = append(notices, registryNotice(noticeDriverDeprecated, message, drv.DeprecationMessage, configured))
 	}
 	if yanked {
 		message := fmt.Sprintf("version %s of driver %s is yanked in %s", version, name, registry)
-		notices = append(notices, jsonschema.Notice{
-			Code:    noticeVersionYanked,
-			Message: withRegistryText(message, yankReason, configured),
-		})
+		notices = append(notices, registryNotice(noticeVersionYanked, message, yankReason, configured))
 	}
 	return notices
+}
+
+// registryNotice is a notice with dbc's message and the text that the
+// registry index gives, as registryText cleans it: appended to the message
+// and on its own.
+func registryNotice(code, message, text string, configured func() ([]dbc.Registry, error)) jsonschema.Notice {
+	text = registryText(text, configured)
+	if text != "" {
+		message += ": " + text
+	}
+	return jsonschema.Notice{Code: code, Message: message, RegistryMessage: text}
 }
 
 // packageNotices is selectionNotices for a package resolved from an index.
@@ -82,20 +87,11 @@ func noticeRegistry(r *dbc.Registry, configured func() ([]dbc.Registry, error)) 
 	return "registry " + location
 }
 
-// withRegistryText appends text from a registry index to message, as one
-// line without control characters or credentials, of bounded length.
+// registryText is text from a registry index as dbc shows it: without
+// credentials, as one line without control characters, of bounded length.
 // Credentials are removed first, from the text as the index gives it: cleaning
 // could change a credential so that it no longer matches, and truncating
 // could cut a URL so that its credentials are no longer recognized.
-func withRegistryText(message, text string, configured func() ([]dbc.Registry, error)) string {
-	if text = registryText(text, configured); text == "" {
-		return message
-	}
-	return message + ": " + text
-}
-
-// registryText is text from a registry index as dbc shows it: without
-// credentials, as one line without control characters, of bounded length.
 func registryText(text string, configured func() ([]dbc.Registry, error)) string {
 	if text == "" {
 		return ""
@@ -131,11 +127,9 @@ func noticeWarnings(notices []jsonschema.Notice) []string {
 
 // selectedNotices is selectionNotices for the winner of a registry selection.
 func selectedNotices(name string, selected dbc.Selection, configured func() ([]dbc.Registry, error)) []jsonschema.Notice {
-	drv := selected.Driver()
-	versions := drv.AllVersions()
-	if len(versions) != 1 {
+	v := selected.VersionInfo()
+	if v.Version == nil {
 		return nil
 	}
-	v := versions[0]
-	return selectionNotices(name, drv, v.Version.String(), v.Yanked, v.YankReason, configured)
+	return selectionNotices(name, selected.Driver(), v.Version.String(), v.Yanked, v.YankReason, configured)
 }

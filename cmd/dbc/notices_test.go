@@ -84,8 +84,8 @@ func (suite *SubcommandTestSuite) TestInstallReportsRegistryNotices() {
 	})
 	status := payloadOf[jsonschema.InstallStatus](suite, out, "install.status")
 	suite.Equal([]jsonschema.Notice{
-		{Code: noticeDriverDeprecated, Message: wantDeprecation},
-		{Code: noticeVersionYanked, Message: "version 1.1.0 of driver test-driver-1 is yanked in registry https://registry.columnar.tech: Broken."},
+		{Code: noticeDriverDeprecated, Message: wantDeprecation, RegistryMessage: strings.TrimPrefix(wantDeprecation, "driver test-driver-1 is deprecated in registry https://registry.columnar.tech: ")},
+		{Code: noticeVersionYanked, Message: "version 1.1.0 of driver test-driver-1 is yanked in registry https://registry.columnar.tech: Broken.", RegistryMessage: "Broken."},
 	}, status.Notices)
 	suite.Contains(stderr, "warning: "+wantDeprecation+"\n")
 	suite.Contains(stderr, "warning: version 1.1.0 of driver test-driver-1 is yanked")
@@ -121,7 +121,7 @@ func (suite *SubcommandTestSuite) TestAddReportsRegistryNotices() {
 func (suite *SubcommandTestSuite) TestSyncAndLockReportNoticesOnlyWhenResolving() {
 	listPath := suite.writeDriverList("test-driver-1")
 	base := fetchedBaseModel(statusTestDrivers("Moved."))
-	want := []jsonschema.Notice{{Code: noticeDriverDeprecated, Message: "driver test-driver-1 is deprecated in registry https://registry.columnar.tech: Moved."}}
+	want := []jsonschema.Notice{{Code: noticeDriverDeprecated, Message: "driver test-driver-1 is deprecated in registry https://registry.columnar.tech: Moved.", RegistryMessage: "Moved."}}
 
 	var out string
 	stderr := captureStderr(suite, func() {
@@ -178,18 +178,20 @@ func (suite *SubcommandTestSuite) TestUpgradeReportsRegistryNotices() {
 	preview := UpgradeCmd{Drivers: []string{upgradeTestDriver}, Level: suite.configLevel, DryRun: true, Json: true}
 	dry := readUpgradeResponse(t, suite.runCmd(preview.GetModelCustom(base)))
 	require.Len(t, dry.Drivers, 1)
-	assert.Equal(t, []jsonschema.Notice{{Code: noticeDriverDeprecated, Message: want}}, dry.Drivers[0].Notices)
+	assert.Equal(t, []jsonschema.Notice{{Code: noticeDriverDeprecated, Message: want, RegistryMessage: "Moved."}}, dry.Drivers[0].Notices)
 
 	preview.Json = false
 	assert.Contains(t, suite.runCmd(preview.GetModelCustom(base)), "warning: "+want)
 }
 
-func TestWithRegistryTextRedactsBeforeCleaning(t *testing.T) {
+func TestRegistryNoticeRedactsBeforeCleaning(t *testing.T) {
 	t.Run("URL cut by the length limit", func(t *testing.T) {
 		// Truncating first would cut the URL before "@", so that it no longer
 		// looks like credentials.
 		prefix := strings.Repeat("x", maxRegistryTextRunes-20)
-		got := withRegistryText("m", prefix+" https://user:secretpassword@example.com/a?token=tokenvalue", nil)
+		notice := registryNotice(noticeDriverDeprecated, "m", prefix+" https://user:secretpassword@example.com/a?token=tokenvalue", nil)
+		got := notice.Message
+		assert.Equal(t, "m: "+notice.RegistryMessage, got)
 		assert.True(t, strings.HasPrefix(got, "m: "+prefix+" https://example.com"), got)
 		for _, secret := range []string{"user", "secret", "token"} {
 			assert.NotContains(t, got, secret)
@@ -203,7 +205,9 @@ func TestWithRegistryTextRedactsBeforeCleaning(t *testing.T) {
 		}
 		// Cleaning first would turn the line break into a space, so the
 		// credential would no longer match.
-		got := withRegistryText("m", "token abcdefgh\nijklmnop leaked", configured)
+		notice := registryNotice(noticeDriverDeprecated, "m", "token abcdefgh\nijklmnop leaked", configured)
+		got := notice.Message
+		assert.Equal(t, "m: "+notice.RegistryMessage, got)
 		assert.Equal(t, "m: token REDACTED leaked", got)
 	})
 }
@@ -217,6 +221,52 @@ func (suite *SubcommandTestSuite) TestAddReportsNoticesPerRequest() {
 	suite.Require().Len(resp.Drivers[0].Notices, 1)
 	suite.Equal(noticeVersionYanked, resp.Drivers[0].Notices[0].Code)
 	suite.Empty(resp.Drivers[1].Notices)
+}
+
+// A driver named twice keeps its notices in each request of the JSON
+// output, but warns once on stderr.
+func (suite *SubcommandTestSuite) TestAddRepeatedDriverWarnsOnce() {
+	base := fetchedBaseModel(statusTestDrivers("Moved."))
+	for _, json := range []bool{false, true} {
+		path := suite.writeDriverList()
+		var out string
+		stderr := captureStderr(suite, func() {
+			out = suite.runCmd(AddCmd{Path: path, Driver: []string{"test-driver-1", "test-driver-1"}, Json: json}.GetModelCustom(base))
+		})
+		suite.Equal(1, strings.Count(stderr, "is deprecated"), "json %v: %s", json, stderr)
+		if json {
+			resp := payloadOf[jsonschema.AddResponse](suite, out, "add.response")
+			suite.Require().Len(resp.Drivers, 2)
+			suite.Len(resp.Drivers[0].Notices, 1)
+			suite.Len(resp.Drivers[1].Notices, 1)
+		}
+	}
+}
+
+// Plain-text dbc sync writes the warnings to stderr once, with a renderer or
+// without one, as with --quiet or when stdout is not a terminal.
+func (suite *SubcommandTestSuite) syncPlainTextNotices(renderer bool) {
+	base := fetchedBaseModel(statusTestDrivers("Moved."))
+	listPath := suite.writeDriverList("test-driver-1")
+	var out string
+	stderr := captureStderr(suite, func() {
+		if renderer {
+			out = suite.runCmdWithRenderer(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(base), 0)
+		} else {
+			out = suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(base))
+		}
+	})
+	want := "warning: driver test-driver-1 is deprecated in registry https://registry.columnar.tech: Moved.\n"
+	suite.Equal(1, strings.Count(stderr, want), "%q", stderr)
+	suite.NotContains(out, "deprecated")
+}
+
+func (suite *SubcommandTestSuite) TestSyncWithoutRendererReportsNoticesOnStderr() {
+	suite.syncPlainTextNotices(false)
+}
+
+func (suite *SubcommandTestSuite) TestSyncWithRendererReportsNoticesOnStderr() {
+	suite.syncPlainTextNotices(true)
 }
 
 // A registry's name can come from its index, so a notice shows it as it

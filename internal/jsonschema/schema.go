@@ -74,6 +74,11 @@ type Notice struct {
 	// Message is a human-readable description, including the registry's
 	// message or reason when it gives one.
 	Message string `json:"message"`
+	// RegistryMessage is the registry's own message or reason alone, as it
+	// appears in Message: one line, without credentials or control
+	// characters, of bounded length. It is omitted when the registry gives
+	// none.
+	RegistryMessage string `json:"registry_message,omitempty"`
 }
 
 // InstallProgressEvent is a single line in the NDJSON progress stream emitted
