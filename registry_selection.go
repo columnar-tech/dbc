@@ -49,6 +49,7 @@ type Selection struct {
 	found    bool
 	versions []string
 	warning  string
+	yanked   *semver.Version
 }
 
 // Driver returns the winning driver with only the chosen version record, or
@@ -149,6 +150,16 @@ func (s Selection) Found() bool { return s.found }
 // artifact metadata or downloading packages. It is also available on a miss.
 func (s Selection) Versions() []string { return slices.Clone(s.versions) }
 
+// NewestYanked returns, after a miss because every matching version is
+// yanked, the newest of those versions. A request for that complete version
+// can select it. It is nil otherwise.
+func (s Selection) NewestYanked() *semver.Version {
+	if s.yanked == nil {
+		return nil
+	}
+	return new(*s.yanked)
+}
+
 // Warning describes same-signer registries skipped because their indexes
 // could not be fetched. It is also available on a miss.
 func (s Selection) Warning() string { return s.warning }
@@ -162,7 +173,8 @@ func (s Selection) Warning() string { return s.warning }
 // one complete version, such as "=1.2.3" or "1.2.3". The signer check covers
 // every registry that publishes the driver, including those whose versions
 // are all yanked. When every version that would otherwise be eligible is
-// yanked, the ErrPackageMiss error says so.
+// yanked, the ErrPackageMiss error says so and NewestYanked names the newest
+// of them.
 func SelectRegistry(op *SigningOperation, index Index, req Request) (Selection, error) {
 	if index == nil || op == nil || req.Name == "" {
 		return Selection{}, errors.New("registry selection requires an index, a signing operation, and a driver name")
@@ -268,8 +280,10 @@ func SelectRegistry(op *SigningOperation, index Index, req Request) (Selection, 
 		}
 		return strings.Compare(a, b)
 	})
-	if err := checkYankedDuplicates(records); err != nil {
-		return Selection{}, err
+	if yankFiltered {
+		if err := checkYankedAmbiguity(records); err != nil {
+			return Selection{}, err
+		}
 	}
 	if err := checkVersionAmbiguity(records, out, req.Exact); err != nil {
 		return Selection{}, err
@@ -280,9 +294,12 @@ func SelectRegistry(op *SigningOperation, index Index, req Request) (Selection, 
 
 	var miss registryMiss
 	switch {
-	case yankFiltered:
-		miss.error = fmt.Errorf("every version of driver %s that matches the request is yanked; request an exact version, such as %s=%s, to install a yanked version anyway",
-			req.Name, req.Name, newestYanked(records))
+	case yankFiltered && !versionMatched:
+		// A version that is not yanked but lacks a build for the targets is
+		// reported as a missing build below instead.
+		out.yanked = newestYanked(records)
+		miss.error = fmt.Errorf("every version of driver %s that matches the request is yanked; the newest is %s",
+			req.Name, out.yanked)
 		miss.reasons = []error{resolution.ErrYankedFiltered}
 	case !found:
 		if req.Exact != nil {
@@ -413,25 +430,22 @@ func checkVersionAmbiguity(records []registryVersion, winner Selection, exact *s
 	return nil
 }
 
-// checkYankedDuplicates keeps the yank filter from hiding a version that its
-// registry lists more than once, possibly with different yank states. Such a
-// record would otherwise have been a candidate.
-func checkYankedDuplicates(records []registryVersion) error {
-	for _, yanked := range records {
-		if !yanked.yanked {
-			continue
-		}
-		count := 0
-		for _, other := range records {
-			if other.driver.Registry == yanked.driver.Registry && resolution.SameVersion(other.record.Version, yanked.record.Version) {
-				count++
-			}
-		}
-		if count > 1 {
-			return duplicateVersionError(yanked.driver, yanked.record.Version)
+// checkYankedAmbiguity keeps the yank filter from hiding an ambiguity that
+// selection would report if no record were yanked. It selects the winner as
+// SelectRegistry does, but with the yanked records that would otherwise be
+// eligible, and checks that winner as checkVersionAmbiguity checks the real
+// one. Records that would not have won are not checked, as without yanks.
+func checkYankedAmbiguity(records []registryVersion) error {
+	unyanked := make([]registryVersion, len(records))
+	var winner Selection
+	for i, candidate := range records {
+		candidate.eligible = candidate.eligible || candidate.yanked
+		unyanked[i] = candidate
+		if candidate.eligible && (winner.record.Version == nil || candidate.record.Version.Compare(winner.record.Version) > 0) {
+			winner.driver, winner.record = candidate.driver, candidate.record
 		}
 	}
-	return nil
+	return checkVersionAmbiguity(unyanked, winner, nil)
 }
 
 func duplicateVersionError(driver Driver, version *semver.Version) error {

@@ -16,6 +16,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/columnar-tech/dbc"
@@ -100,9 +102,25 @@ func (suite *SubcommandTestSuite) TestInstallExactYankedVersion() {
 func (suite *SubcommandTestSuite) TestInstallEveryVersionYanked() {
 	base := fetchedBaseModel(yankedTestDrivers("1.0.0", "1.1.0"))
 	out := suite.runCmdErr(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(base))
-	suite.Contains(out, "every version of driver test-driver-1 that matches the request is yanked")
-	suite.Contains(out, "test-driver-1=1.1.0")
+	suite.Contains(out, "every version of driver test-driver-1 that matches the request is yanked; the newest is 1.1.0")
+	suite.Contains(out, "to install it anyway, try: dbc install 'test-driver-1=1.1.0'")
 	suite.driverIsNotInstalled("test-driver-1")
+}
+
+// Each command words how to request the yanked version in its own terms.
+func (suite *SubcommandTestSuite) TestProjectEveryVersionYanked() {
+	base := fetchedBaseModel(yankedTestDrivers("1.0.0", "1.1.0"))
+	listPath := filepath.Join(suite.tempdir, "dbc.toml")
+
+	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n"), 0o644))
+	out := suite.runCmdErr(AddCmd{Path: listPath, Driver: []string{"test-driver-1"}}.GetModelCustom(base))
+	suite.Contains(out, "the newest is 1.1.0; to add it anyway, try: dbc add 'test-driver-1=1.1.0'")
+	suite.NotContains(out, "driver list")
+
+	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\n"), 0o644))
+	out = suite.runCmdErr(LockCmd{Path: listPath}.GetModelCustom(base))
+	suite.Contains(out, `the newest is 1.1.0; to use it anyway, set version = "=1.1.0" for driver test-driver-1 in the driver list`)
+	suite.NoFileExists(filepath.Join(suite.tempdir, "dbc.lock"))
 }
 
 // The fixture fails instead of leaving the index unchanged.

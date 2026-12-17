@@ -87,6 +87,29 @@ func projectSelectionError(req dbc.Request, err error) error {
 	return err
 }
 
+// projectYankHint adds to err how to use a yanked version through the
+// driver list.
+func projectYankHint(err error, selected dbc.Selection, name string) error {
+	return withYankHint(err, selected, func(version string) string {
+		return fmt.Sprintf("to use it anyway, set version = \"=%s\" for driver %s in the driver list", version, name)
+	})
+}
+
+// withYankHint adds to err, a miss of dbc.SelectRegistry because every
+// matching version is yanked, how to request the newest of them anyway, as
+// hint words it for that version.
+func withYankHint(err error, selected dbc.Selection, hint func(version string) string) error {
+	yanked := selected.NewestYanked()
+	if yanked == nil || !errors.Is(err, resolution.ErrYankedFiltered) {
+		return err
+	}
+	// A version constraint does not accept build metadata.
+	if bare, metadataErr := yanked.SetMetadata(""); metadataErr == nil {
+		yanked = &bare
+	}
+	return fmt.Errorf("%w; %s", err, hint(yanked.String()))
+}
+
 func registryWarning(selected dbc.Selection, configured func() ([]dbc.Registry, error)) string {
 	if warning := selected.Warning(); warning != "" {
 		return "warning: " + redactRegistryError(errors.New(warning), configured).Error()

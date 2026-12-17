@@ -745,7 +745,8 @@ func (d Driver) Versions(platformTuple string) semver.Collection {
 //
 // GetWithConstraint can choose an older version that has a build for
 // platformTuple. GetPackage with a nil version fails if the highest version
-// lacks that build. Use SelectRegistry for constraint-based resolution.
+// lacks that build. Neither skips yanked versions: a nil version can select
+// one. Use SelectRegistry for constraint-based resolution, which does.
 func (d Driver) GetPackage(version *semver.Version, platformTuple string, allowPrerelease bool) (PkgInfo, error) {
 	target, err := resolution.TargetFromPlatformTuple(platformTuple)
 	if err != nil {

@@ -408,12 +408,21 @@ func TestSelectRegistryReportsYankedVersions(t *testing.T) {
 	req := Request{Name: "foo", Targets: []string{"linux_amd64"}}
 
 	t.Run("every version yanked", func(t *testing.T) {
-		_, err := SelectRegistry(&SigningOperation{}, yankIndex(registry, yankRecord("1.0.0", true), yankRecord("2.0.0", true)), req)
+		selected, err := SelectRegistry(&SigningOperation{}, yankIndex(registry, yankRecord("1.0.0", true), yankRecord("2.0.0", true)), req)
 		require.ErrorIs(t, err, resolution.ErrYankedFiltered)
 		assert.NotErrorIs(t, err, resolution.ErrRequiredTargets)
 		assert.NotErrorIs(t, err, resolution.ErrPrereleaseFiltered)
-		assert.ErrorContains(t, err, "every version of driver foo that matches the request is yanked")
-		assert.ErrorContains(t, err, "foo=2.0.0")
+		assert.EqualError(t, err, "every version of driver foo that matches the request is yanked; the newest is 2.0.0")
+		require.NotNil(t, selected.NewestYanked())
+		assert.Equal(t, "2.0.0", selected.NewestYanked().String())
+	})
+
+	t.Run("not yanked version without the target build", func(t *testing.T) {
+		// The real cause is the missing build, not the yank.
+		selected, err := SelectRegistry(&SigningOperation{}, yankIndex(registry, yankRecord("1.0.0", false, "macos_arm64"), yankRecord("2.0.0", true)), req)
+		require.ErrorIs(t, err, resolution.ErrRequiredTargets)
+		assert.NotErrorIs(t, err, resolution.ErrYankedFiltered)
+		assert.Nil(t, selected.NewestYanked())
 	})
 
 	t.Run("a prerelease remains", func(t *testing.T) {
@@ -429,9 +438,10 @@ func TestSelectRegistryReportsYankedVersions(t *testing.T) {
 	})
 
 	t.Run("yanked build for another platform", func(t *testing.T) {
-		_, err := SelectRegistry(&SigningOperation{}, yankIndex(registry, yankRecord("1.0.0", true, "macos_arm64")), req)
+		selected, err := SelectRegistry(&SigningOperation{}, yankIndex(registry, yankRecord("1.0.0", true, "macos_arm64")), req)
 		require.ErrorIs(t, err, resolution.ErrRequiredTargets)
 		assert.NotErrorIs(t, err, resolution.ErrYankedFiltered)
+		assert.Nil(t, selected.NewestYanked())
 	})
 }
 
@@ -458,5 +468,50 @@ func TestSelectRegistryYankKeepsConflicts(t *testing.T) {
 		index := yankIndex(registry, yankRecord("1.0.0", false), yankRecord("2.0.0", true), yankRecord("2.0.0", false, "macos_arm64"))
 		_, err := SelectRegistry(&SigningOperation{}, index, Request{Name: "foo", Targets: []string{"linux_amd64"}})
 		assert.ErrorContains(t, err, "more than one record for version 2.0.0")
+	})
+}
+
+// The yank filter checks only the version that would win without yanks, as
+// selection checks only the winner: a duplicate of an older yanked version
+// does not stop the newest one, with or without the yank.
+func TestSelectRegistryYankChecksOnlyTheUnyankedWinner(t *testing.T) {
+	registry := &Registry{BaseURL: mustParseURL("https://registry.test")}
+	other := &Registry{BaseURL: mustParseURL("https://other.test")}
+	req := Request{Name: "foo", Targets: []string{"linux_amd64"}}
+	for _, yanked := range []bool{true, false} {
+		index := yankIndex(registry, yankRecord("1.5.0", yanked), yankRecord("1.5.0", false, "macos_arm64"), yankRecord("2.0.0", false))
+		selected, err := SelectRegistry(&SigningOperation{}, index, req)
+		require.NoError(t, err, "yanked %v", yanked)
+		assert.Equal(t, "2.0.0", selected.Version().String())
+	}
+
+	twoRegistries := func(first, second Driver) Index {
+		return registryindex.New([]Driver{first, second}, 2, nil)
+	}
+	duplicated := Driver{Path: "foo", Registry: registry, PkgInfo: []pkginfo{yankRecord("2.0.0", true), yankRecord("2.0.0", true, "macos_arm64")}}
+	kept := Driver{Path: "foo", Registry: other, PkgInfo: []pkginfo{yankRecord("2.0.0", false)}}
+	t.Run("registry order breaks the tie", func(t *testing.T) {
+		// Without yanks, the first registry's duplicate wins and fails.
+		_, err := SelectRegistry(&SigningOperation{}, twoRegistries(duplicated, kept), req)
+		assert.ErrorContains(t, err, "more than one record for version 2.0.0")
+		// The other registry wins the tie, so the duplicate is never checked.
+		selected, err := SelectRegistry(&SigningOperation{}, twoRegistries(kept, duplicated), req)
+		require.NoError(t, err)
+		assert.Equal(t, other, selected.driver.Registry)
+	})
+
+	t.Run("build metadata", func(t *testing.T) {
+		// Records of the same precedence are ambiguous whichever is yanked
+		// and in either order.
+		a, b := yankRecord("1.5.0+a", true), yankRecord("1.5.0+b", false)
+		for _, records := range [][]pkginfo{{a, b}, {b, a}} {
+			_, err := SelectRegistry(&SigningOperation{}, yankIndex(registry, records...), req)
+			assert.ErrorContains(t, err, "with the same SemVer precedence")
+		}
+	})
+
+	t.Run("every version yanked", func(t *testing.T) {
+		_, err := SelectRegistry(&SigningOperation{}, yankIndex(registry, yankRecord("1.0.0", true), yankRecord("1.0.0", true, "macos_arm64")), req)
+		assert.ErrorContains(t, err, "more than one record for version 1.0.0")
 	})
 }

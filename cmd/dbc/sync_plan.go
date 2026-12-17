@@ -869,7 +869,7 @@ func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version,
 		selected, err = dbc.SelectRegistry(op, index, req)
 	}
 	if err != nil {
-		err = projectSelectionError(req, err)
+		err = projectYankHint(projectSelectionError(req, err), selected, name)
 		switch {
 		case target != nil && errors.Is(err, dbc.ErrPackageMiss) && !selected.Found():
 			return plannedDriver{}, fmt.Errorf("driver %s is not in %s (%s), which the driver list takes it from", name, target.source, target.identity)
