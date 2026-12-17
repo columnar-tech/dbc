@@ -18,8 +18,8 @@ limitations under the License.
 
 The dbc cheatsheet covers commands for installing dbc, driver discovery, driver management, and driver lists.
 
-<a href="/dbc/assets/cheatsheet.pdf" class="md-button md-button--primary">Download</a>
+<a href="../assets/cheatsheet.pdf" class="md-button md-button--primary">Download</a>
 
-[![dbc cheatsheet](/dbc/assets/cheatsheet.png)](/dbc/assets/cheatsheet.pdf)
+[![dbc cheatsheet](../assets/cheatsheet.png)](../assets/cheatsheet.pdf)
 
 This work is licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
