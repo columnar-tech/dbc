@@ -437,22 +437,30 @@ func (cmds) Version() string {
 	return dbc.Version
 }
 
-// writeHelp writes the help for the subcommand that p parsed, after its
-// description when withDescription is set. go-arg puts the version on a line
-// of its own before the usage line; dbc leaves that line out, as it reads as
-// part of the description, and keeps the --version option.
+// writeHelp writes the help for the subcommand that p parsed. With
+// withDescription set, the description of the subcommand follows the usage
+// line, set apart by blank lines. go-arg puts the version on a line of its
+// own before the usage line; dbc leaves that line out, as it reads as part of
+// the help text, and keeps the --version option.
 func writeHelp(w io.Writer, p *arg.Parser, withDescription bool) {
-	if d, ok := p.Subcommand().(arg.Described); ok && withDescription {
-		// One blank line sets the description apart from the usage.
-		if desc := strings.TrimRight(d.Description(), "\n"); desc != "" {
-			fmt.Fprint(w, desc+"\n\n")
-		}
-	}
-	var help strings.Builder
+	var usage, help strings.Builder
+	p.WriteUsageForSubcommand(&usage, p.SubcommandNames()...)
 	p.WriteHelpForSubcommand(&help, p.SubcommandNames()...)
 	out := help.String()
 	if i := strings.Index(out, dbc.Version+"\nUsage: "); i == 0 || (i > 0 && out[i-1] == '\n') {
 		out = out[:i] + out[i+len(dbc.Version)+1:]
+	}
+	var desc string
+	if d, ok := p.Subcommand().(arg.Described); ok && withDescription {
+		desc = strings.TrimRight(d.Description(), "\n")
+	}
+	switch u := usage.String(); {
+	case desc == "":
+	case strings.HasPrefix(out, u):
+		// The rest of the help starts with a blank line.
+		out = u + "\n" + desc + "\n" + out[len(u):]
+	default:
+		out = desc + "\n\n" + out
 	}
 	fmt.Fprint(w, out)
 }

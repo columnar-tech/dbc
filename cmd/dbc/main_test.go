@@ -69,11 +69,19 @@ func TestHelpLeavesOutTheVersionLine(t *testing.T) {
 			check(t, out)
 			switch argv[0] {
 			case "install", "list", "registry", "signing-key":
-				// One blank line separates the description from the usage.
-				require.NotContains(t, out, "\n\n\nUsage: ")
-				require.Contains(t, out, ".\n\nUsage: dbc "+strings.Join(argv[:len(argv)-1], " ")+" ")
+				// The usage line, a blank line, the description and another
+				// blank line come before the arguments and options.
+				command := strings.Join(argv[:len(argv)-1], " ")
+				lines := strings.SplitN(out, "\n", 4)
+				require.True(t, strings.HasPrefix(lines[0], "Usage: dbc "+command+" "), out)
+				require.Empty(t, lines[1], out)
+				require.NotEmpty(t, lines[2], out)
+				require.False(t, strings.HasPrefix(lines[2], "Usage:"), out)
+				require.NotContains(t, out, "\n\n\n")
+				require.Equal(t, 1, strings.Count(out, "Usage: "), out)
 				if argv[0] == "install" {
-					require.Contains(t, out, "for more on version constraint syntax.\n\nUsage: dbc install ")
+					require.Equal(t, "Install a driver.", lines[2])
+					require.Contains(t, out, "for more on version constraint syntax.\n\nPositional arguments:\n")
 				}
 			default:
 				// Without a description, the help starts with the usage.
