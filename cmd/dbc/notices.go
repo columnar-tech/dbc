@@ -78,7 +78,10 @@ func withRegistryText(message, text string, configured func() ([]dbc.Registry, e
 }
 
 // lockedVersionNotices is selectionNotices for version v of drv, a driver
-// entry read from an index to complete a lock entry: the lock keeps v.
+// entry read from an index to complete a lock entry: the lock keeps v. It
+// takes the first record of v: both callers get drv from
+// findLockedVersionDriver, which has already rejected a version that the
+// registry lists more than once, whatever the yank status of the records.
 func lockedVersionNotices(name string, drv dbc.Driver, v *semver.Version, configured func() ([]dbc.Registry, error)) []jsonschema.Notice {
 	var yanked bool
 	var reason string

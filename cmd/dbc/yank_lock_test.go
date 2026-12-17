@@ -133,7 +133,8 @@ func (suite *SubcommandTestSuite) TestUpgradeReportsYankedInstalledVersion() {
 	request := upgradeTestRequest(t)
 	seedUpgrade(t, cfg, upgradeTestDriver, &request)
 	installedNotice := jsonschema.Notice{Code: noticeInstalledVersionYanked,
-		Message: "installed version 1.0.0 of driver test-driver-1 is yanked in registry https://registry.columnar.tech: Broken."}
+		Message:         "installed version 1.0.0 of driver test-driver-1 is yanked in registry https://registry.columnar.tech: Broken.",
+		RegistryMessage: "Broken."}
 	// The other registry has the same signer and lists the same version.
 	other := dbc.Registry{BaseURL: must(url.Parse("https://other.example"))}
 

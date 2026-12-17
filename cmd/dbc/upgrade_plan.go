@@ -209,6 +209,7 @@ func (p *upgradePlanner) withInstalledNotices(item upgradeItem, installed config
 	}
 	index, err := p.indexes.merged(scoped)
 	if err != nil {
+		// selectCandidate has already reported this failure for the item.
 		return item
 	}
 	for _, drv := range registryindex.Entries(index) {
@@ -224,10 +225,7 @@ func (p *upgradePlanner) withInstalledNotices(item upgradeItem, installed config
 				continue
 			}
 			message := fmt.Sprintf("installed version %s of driver %s is yanked in %s", installed.Version, item.row.Driver, noticeRegistry(drv.Registry, p.registries))
-			item.row.Notices = append(item.row.Notices, jsonschema.Notice{
-				Code:    noticeInstalledVersionYanked,
-				Message: withRegistryText(message, v.YankReason, p.registries),
-			})
+			item.row.Notices = append(item.row.Notices, registryNotice(noticeInstalledVersionYanked, message, v.YankReason, p.registries))
 			return item
 		}
 	}
