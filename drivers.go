@@ -420,27 +420,33 @@ type registryHash struct {
 // registryFlag is an optional advisory boolean of a registry index, such as
 // "deprecated". Decoding never fails. A value that the decoder accepts as a
 // boolean keeps its meaning, and an omitted or null value is false. Any other
-// value is malformed and true: a registry that sets the field most likely
-// means to raise it.
-type registryFlag struct {
-	value     bool
-	malformed bool
-}
+// value is true: a registry that sets the field most likely means to raise it.
+// malformedFlag tells such a value apart.
+type registryFlag bool
 
 func (f *registryFlag) UnmarshalYAML(value *yaml.Node) error {
-	if err := value.Decode(&f.value); err != nil {
-		f.value, f.malformed = true, true
+	var b bool
+	if err := value.Decode(&b); err != nil {
+		b = true
 	}
+	*f = registryFlag(b)
 	return nil
 }
 
-// text returns the text that goes with the flag: none when the flag is
-// malformed, since the registry's intent is then unclear.
-func (f registryFlag) text(t registryText) string {
-	if f.malformed {
-		return ""
+// malformedFlag reports whether the mapping value sets key to a value that
+// the decoder does not accept as a boolean. The text that goes with such a
+// flag is not used, since the registry's intent is unclear.
+func malformedFlag(value *yaml.Node, key string) bool {
+	if value.Kind != yaml.MappingNode {
+		return false
 	}
-	return string(t)
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		if value.Content[i].Value == key {
+			var b bool
+			return value.Content[i+1].Decode(&b) != nil
+		}
+	}
+	return false
 }
 
 // registryText is an optional advisory text of a registry index, such as
@@ -603,13 +609,16 @@ func (d *Driver) UnmarshalYAML(value *yaml.Node) error {
 	advisory := struct {
 		Deprecated         registryFlag `yaml:"deprecated"`
 		DeprecationMessage registryText `yaml:"deprecation_message"`
-	}{registryFlag{value: d.Deprecated}, registryText(d.DeprecationMessage)}
+	}{registryFlag(d.Deprecated), registryText(d.DeprecationMessage)}
 	if err := value.Decode(&advisory); err != nil {
 		return err
 	}
 	*d = Driver(entry)
-	d.Deprecated = advisory.Deprecated.value
-	d.DeprecationMessage = advisory.Deprecated.text(advisory.DeprecationMessage)
+	d.Deprecated = bool(advisory.Deprecated)
+	d.DeprecationMessage = string(advisory.DeprecationMessage)
+	if malformedFlag(value, "deprecated") {
+		d.DeprecationMessage = ""
+	}
 	return nil
 }
 
