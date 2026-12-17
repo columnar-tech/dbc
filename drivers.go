@@ -417,40 +417,6 @@ type registryHash struct {
 	valid   bool
 }
 
-// registryFlag is an optional advisory boolean of a registry index, such as
-// "deprecated". Decoding never fails. A value that the decoder accepts as a
-// boolean keeps its meaning, and an omitted or null value is false. Any other
-// value is true: a registry that sets the field most likely means to raise it.
-// malformedFlag tells such a value apart.
-type registryFlag bool
-
-func (f *registryFlag) UnmarshalYAML(value *yaml.Node) error {
-	var b bool
-	if err := value.Decode(&b); err != nil {
-		b = true
-	}
-	*f = registryFlag(b)
-	return nil
-}
-
-// malformedFlag reports whether the mapping value sets key to a value that
-// the decoder does not accept as a boolean. The text that goes with such a
-// flag is not used, since the registry's intent is unclear.
-func malformedFlag(value *yaml.Node, key string) bool {
-	if value.Kind != yaml.MappingNode {
-		return false
-	}
-	// The decoder rejects a mapping that repeats a key, so the first match
-	// is the value that the entry decodes.
-	for i := 0; i+1 < len(value.Content); i += 2 {
-		if value.Content[i].Value == key {
-			var b bool
-			return value.Content[i+1].Decode(&b) != nil
-		}
-	}
-	return false
-}
-
 // registryStatus is an optional advisory boolean of a registry index, such
 // as "deprecated", with the text that goes with it. Decoding never fails. A
 // value that the decoder accepts as a boolean keeps its meaning, and an
@@ -595,6 +561,10 @@ func filter[T any](items iter.Seq[T], predicate func(T) bool) iter.Seq[T] {
 }
 
 // Driver is a single driver in a registry and its available versions.
+//
+// A Driver is read from a registry index. Encoding it as YAML does not give
+// back the entry it was read from: fields such as the deprecation status are
+// not encoded.
 type Driver struct {
 	Registry *Registry `yaml:"-"`
 
