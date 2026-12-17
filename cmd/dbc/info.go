@@ -144,15 +144,17 @@ func (m infoModel) Init() tea.Cmd {
 // platform, the platforms that the index publishes driver name for, in the
 // versions that the request can select by version: those that constraint
 // accepts, or without one, those that are not pre-releases unless pre is
-// set. Yanked versions are counted too.
+// set. As in a selection, yanked versions count only when constraint names a
+// complete version.
 func withPublishedPlatforms(err error, index dbc.Index, name string, constraint *semver.Constraints, pre bool) error {
+	allowYanked := constraint != nil && resolution.ExplicitVersion(constraint.String())
 	var platforms []string
 	for _, drv := range registryindex.Entries(index) {
 		if drv.Path != name {
 			continue
 		}
 		for _, v := range drv.AllVersions() {
-			if !resolution.VersionEligible(v.Version, constraint, pre) {
+			if !resolution.VersionEligible(v.Version, constraint, pre) || (v.Yanked && !allowYanked) {
 				continue
 			}
 			for _, pkg := range v.Packages {

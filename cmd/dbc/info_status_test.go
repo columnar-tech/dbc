@@ -287,7 +287,7 @@ func (suite *SubcommandTestSuite) TestRegistryNameIsCleaned() {
 }
 
 // The platforms named for a missing build are those of the versions that
-// the request can select.
+// the request can select, so a yanked version counts only when named.
 func (suite *SubcommandTestSuite) TestInfoNamesPlatformsOfMatchingVersions() {
 	base := fetchedBaseModel(testRegistryDrivers(fmt.Sprintf(`drivers:
   - path: test-driver-1
@@ -304,10 +304,16 @@ func (suite *SubcommandTestSuite) TestInfoNamesPlatformsOfMatchingVersions() {
         packages:
           - platform: %[3]s
             url: a.tar.gz
-`, "plan9_386", otherTarget, "plan9_arm64")))
+      - version: v0.8.0
+        yanked: true
+        packages:
+          - platform: %[4]s
+            url: a.tar.gz
+`, "plan9_386", otherTarget, "plan9_arm64", "plan9_amd64")))
 	for driver, want := range map[string]string{
-		"test-driver-1":    strings.Join(slices.Sorted(slices.Values([]string{otherTarget, "plan9_arm64"})), ", "),
-		"test-driver-1>=1": otherTarget,
+		"test-driver-1":       strings.Join(slices.Sorted(slices.Values([]string{otherTarget, "plan9_arm64"})), ", "),
+		"test-driver-1>=1":    otherTarget,
+		"test-driver-1=0.8.0": "plan9_amd64",
 	} {
 		err := errorLine(suite.runCmdErr(InfoCmd{Driver: driver}.GetModelCustom(base)))
 		suite.True(strings.HasSuffix(err, "; matching versions of driver test-driver-1 are published for "+want), err)
