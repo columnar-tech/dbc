@@ -440,6 +440,8 @@ func malformedFlag(value *yaml.Node, key string) bool {
 	if value.Kind != yaml.MappingNode {
 		return false
 	}
+	// The decoder rejects a mapping that repeats a key, so the first match
+	// is the value that the entry decodes.
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		if value.Content[i].Value == key {
 			var b bool

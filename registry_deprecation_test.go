@@ -169,3 +169,15 @@ func TestClientSearchToleratesMalformedDeprecation(t *testing.T) {
 		assert.Len(t, d.AllVersions(), 1, v.path)
 	}
 }
+
+func TestClientSearchRejectsRepeatedDeprecated(t *testing.T) {
+	// A repeated key fails decoding like any other, so a malformed value
+	// cannot be hidden behind a valid one.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("drivers:\n  - path: old\n    deprecated: [yes]\n    deprecated: true\n"))
+	}))
+	t.Cleanup(srv.Close)
+	_, err := newTestClientForServer(t, srv.URL).Search(t.Context(), "")
+	var indexErr *dbc.RegistryIndexError
+	require.ErrorAs(t, err, &indexErr)
+}
