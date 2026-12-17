@@ -181,3 +181,41 @@ func TestClientSearchRejectsRepeatedDeprecated(t *testing.T) {
 	var indexErr *dbc.RegistryIndexError
 	require.ErrorAs(t, err, &indexErr)
 }
+
+func TestClientSearchReadsMergedDeprecation(t *testing.T) {
+	// A malformed value inherited through a YAML merge key is malformed too.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`malformed: &malformed
+  deprecated: "true"
+  deprecation_message: Moved.
+valid: &valid
+  deprecated: true
+  deprecation_message: Moved.
+drivers:
+  - <<: *malformed
+    path: merged-malformed
+  - <<: *valid
+    path: merged-valid
+  - <<: *malformed
+    path: overridden
+    deprecated: false
+`))
+	}))
+	t.Cleanup(srv.Close)
+
+	drivers, err := newTestClientForServer(t, srv.URL).Search(t.Context(), "")
+	require.NoError(t, err)
+	type state struct {
+		deprecated bool
+		message    string
+	}
+	got := map[string]state{}
+	for _, d := range drivers {
+		got[d.Path] = state{d.Deprecated, d.DeprecationMessage}
+	}
+	assert.Equal(t, map[string]state{
+		"merged-malformed": {true, ""},
+		"merged-valid":     {true, "Moved."},
+		"overridden":       {false, "Moved."},
+	}, got)
+}
