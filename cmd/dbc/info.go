@@ -138,21 +138,20 @@ func (m infoModel) Init() tea.Cmd {
 	}
 }
 
-// hints says how to retry dbc info for driver name. A registry name given
-// to --registry is repeated; a URL is not, since it can hold credentials.
+// hints says how to retry dbc info for driver name, with the same
+// --registry. A URL given to --registry has no credentials: one with user
+// information or a query is rejected before any selection.
 func (m infoModel) hints(name string) selectionHints {
-	command, suffix := "dbc info ", ""
-	if m.registrySource != nil {
-		if m.registrySource.Name != nil {
-			command += "--registry " + shellQuote(*m.registrySource.Name) + " "
-		} else {
-			suffix = " with the same --registry"
-		}
+	command := "dbc info "
+	if source := m.registrySource; source != nil && source.Name != nil {
+		command += "--registry " + shellQuote(*source.Name) + " "
+	} else if source != nil && source.URL != nil {
+		command += "--registry " + shellQuote(*source.URL) + " "
 	}
 	return selectionHints{
-		pre: "try: " + command + "--pre " + shellQuote(name) + suffix,
+		pre: "try: " + command + "--pre " + shellQuote(name),
 		yank: func(version string) string {
-			return "to see it anyway, try: " + command + shellQuote(name+"="+version) + suffix
+			return "to see it anyway, try: " + command + shellQuote(name+"="+version)
 		},
 	}
 }

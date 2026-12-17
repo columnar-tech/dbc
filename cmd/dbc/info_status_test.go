@@ -19,10 +19,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"testing"
 
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
+	"github.com/stretchr/testify/assert"
 )
 
 // errorLine is the error of a failed command's output, without the line
@@ -286,5 +288,18 @@ func (suite *SubcommandTestSuite) TestRegistryNameIsCleaned() {
 		suite.NotContains(out, "secret")
 		suite.NotContains(out, "\x1b[31m")
 		suite.NotContains(out, `\u001b`)
+	}
+}
+
+// The hints of dbc info repeat its --registry, so they can be run as shown.
+func TestInfoHintsKeepTheRegistry(t *testing.T) {
+	for registry, prefix := range map[string]string{
+		"":                             "dbc info ",
+		"private":                      "dbc info --registry private ",
+		"https://registry.example.com": "dbc info --registry 'https://registry.example.com' ",
+	} {
+		hints := infoModel{registrySource: registrySourceFlag(registry)}.hints("foo")
+		assert.Equal(t, "try: "+prefix+"--pre foo", hints.pre, registry)
+		assert.Equal(t, "to see it anyway, try: "+prefix+"'foo=1.0.0'", hints.yank("1.0.0"), registry)
 	}
 }
