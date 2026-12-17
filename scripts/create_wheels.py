@@ -228,7 +228,7 @@ def create_wheel(version: str, platform: str, archive: bytes):
     found_license_files = set()
 
     # Scan the binary archive and extract what we need from it
-    bin_prefix = PACKAGE_NAME[:-3]
+    binary = f"{PACKAGE_NAME}.exe" if platform.startswith("win") else PACKAGE_NAME
     bin_found = False
 
     # Copy all files from the source zip into the wheel
@@ -245,7 +245,7 @@ def create_wheel(version: str, platform: str, archive: bytes):
             license_files[entry_name] = entry_data
             found_license_files.add(entry_name)
 
-        if entry_name.startswith(bin_prefix):
+        if entry_name == binary:
             bin_found = True
             contents[f"{PACKAGE_NAME}/__main__.py"] = f'''\
 import os, sys
