@@ -443,7 +443,10 @@ func (cmds) Version() string {
 // part of the description, and keeps the --version option.
 func writeHelp(w io.Writer, p *arg.Parser, withDescription bool) {
 	if d, ok := p.Subcommand().(arg.Described); ok && withDescription {
-		fmt.Fprintln(w, d.Description())
+		// One blank line sets the description apart from the usage.
+		if desc := strings.TrimRight(d.Description(), "\n"); desc != "" {
+			fmt.Fprint(w, desc+"\n\n")
+		}
 	}
 	var help strings.Builder
 	p.WriteHelpForSubcommand(&help, p.SubcommandNames()...)

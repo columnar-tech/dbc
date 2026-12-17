@@ -62,13 +62,22 @@ func TestHelpLeavesOutTheVersionLine(t *testing.T) {
 		{"install", "--help"}, {"install", "-h"},
 		{"info", "--help"}, {"info", "-h"},
 		{"auth", "login", "--help"},
+		{"list", "-h"}, {"registry", "list", "-h"}, {"signing-key", "list", "-h"},
 	} {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {
 			out := renderSubcommandHelp(t, argv...)
 			check(t, out)
-			if argv[0] == "install" {
-				// The description still comes right before the usage.
-				require.Contains(t, out, "for more on version constraint syntax.\nUsage: dbc install ")
+			switch argv[0] {
+			case "install", "list", "registry", "signing-key":
+				// One blank line separates the description from the usage.
+				require.NotContains(t, out, "\n\n\nUsage: ")
+				require.Contains(t, out, ".\n\nUsage: dbc "+strings.Join(argv[:len(argv)-1], " ")+" ")
+				if argv[0] == "install" {
+					require.Contains(t, out, "for more on version constraint syntax.\n\nUsage: dbc install ")
+				}
+			default:
+				// Without a description, the help starts with the usage.
+				require.True(t, strings.HasPrefix(out, "Usage: dbc"), out)
 			}
 		})
 	}
@@ -81,6 +90,7 @@ func TestHelpLeavesOutTheVersionLine(t *testing.T) {
 			var out bytes.Buffer
 			writeHelp(&out, p, false)
 			check(t, out.String())
+			require.True(t, strings.HasPrefix(out.String(), "Usage: dbc"), out.String())
 		})
 	}
 
