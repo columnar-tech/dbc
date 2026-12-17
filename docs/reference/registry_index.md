@@ -85,7 +85,7 @@ Optional. The URL of the driver's documentation, opened by `dbc docs`.
 
 {{ since_version('v0.4.0') }}
 
-Optional. `true` marks the driver as deprecated in this registry. The default is `false`. Use a YAML boolean. Any other value, such as the string `"true"` or the number `1`, also marks the driver as deprecated, without a message, and the rest of the index stays readable.
+Optional. `true` marks the driver as deprecated in this registry. An omitted or null value is `false`. Use a YAML boolean. Any other value, such as the string `"true"` or the number `1`, also marks the driver as deprecated, and the rest of the index stays readable.
 
 Deprecation is a notice for users, for example that a driver was renamed or will no longer be published. It does not change which registry or version dbc chooses, and it applies only to this registry's entry. The same `path` in another registry is not deprecated by it.
 
