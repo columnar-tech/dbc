@@ -233,3 +233,25 @@ func TestSubcommandSuggestions(t *testing.T) {
 		})
 	}
 }
+
+// With an empty version, go-arg writes no version line and offers no
+// --version option, and the help keeps its order.
+func TestHelpWithoutAVersion(t *testing.T) {
+	version := dbc.Version
+	dbc.Version = ""
+	t.Cleanup(func() { dbc.Version = version })
+
+	for _, argv := range [][]string{{"--help"}, {"info", "-h"}} {
+		out := renderSubcommandHelp(t, argv...)
+		require.True(t, strings.HasPrefix(out, "Usage: dbc "), out)
+		require.NotContains(t, out, "display version and exit")
+	}
+	lines := strings.SplitN(renderSubcommandHelp(t, "install", "-h"), "\n", 4)
+	require.True(t, strings.HasPrefix(lines[0], "Usage: dbc install "), lines[0])
+	require.Empty(t, lines[1])
+	require.Equal(t, "Install a driver.", lines[2])
+
+	res := runStartup("", []string{"--version"})
+	require.Equal(t, startupParseError, res.kind)
+	require.EqualError(t, res.parseErr, "unknown argument --version")
+}
