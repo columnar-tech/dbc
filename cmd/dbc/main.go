@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -436,6 +437,26 @@ func (cmds) Version() string {
 	return dbc.Version
 }
 
+// writeHelp writes the help for the subcommand that p parsed. With
+// withDescription set, the description of the subcommand follows the usage
+// line, set apart by blank lines. go-arg starts the help with the version on
+// a line of its own, which dbc leaves out; --version still prints it.
+func writeHelp(w io.Writer, p *arg.Parser, withDescription bool) {
+	var help strings.Builder
+	p.WriteHelpForSubcommand(&help, p.SubcommandNames()...)
+	out := strings.TrimPrefix(help.String(), dbc.Version+"\n")
+	if d, ok := p.Subcommand().(arg.Described); ok && withDescription {
+		// The usage ends at the first blank line, so this still works if
+		// go-arg wraps a long usage line.
+		usage, rest, ok := strings.Cut(out, "\n\n")
+		out = strings.TrimRight(usage, "\n") + "\n\n" + strings.TrimRight(d.Description(), "\n") + "\n"
+		if ok {
+			out += "\n" + rest
+		}
+	}
+	fmt.Fprint(w, out)
+}
+
 var prog *tea.Program
 
 func formatErr(err error) string {
@@ -461,29 +482,33 @@ func formatErr(err error) string {
 var subcommandSuggestions = map[string]string{}
 
 func failSubcommandAndSuggest(p *arg.Parser, msg string, subcommand ...string) {
-	// Extract the invalid command from os.Args by scanning for the first non-flag
+	writeParseError(os.Stderr, p, msg, os.Args[1:], subcommand...)
+	os.Exit(2)
+}
+
+// writeParseError writes the usage and an error from parsing argv to w. The
+// error ends with a newline, with or without a suggestion.
+func writeParseError(w io.Writer, p *arg.Parser, msg string, argv []string, subcommand ...string) {
+	// Extract the invalid command from argv by scanning for the first non-flag
 	// arg
 	var invalidCmd string
-	if len(os.Args) > 1 {
-		for _, arg := range os.Args[1:] {
-			if !strings.HasPrefix(arg, "-") {
-				invalidCmd = arg
-				break
-			}
+	for _, arg := range argv {
+		if !strings.HasPrefix(arg, "-") {
+			invalidCmd = arg
+			break
 		}
 	}
 
-	p.WriteUsageForSubcommand(os.Stderr, subcommand...)
-	fmt.Fprintf(os.Stderr, "error: %s", msg)
+	p.WriteUsageForSubcommand(w, subcommand...)
+	fmt.Fprintf(w, "error: %s", msg)
 
 	// Optionally add suggestion
 	if invalidCmd != "" {
 		if suggestion, ok := subcommandSuggestions[invalidCmd]; ok {
-			fmt.Fprintf(os.Stderr, ". Did you mean: dbc %s?\n", suggestion)
+			fmt.Fprintf(w, ". Did you mean: dbc %s?", suggestion)
 		}
 	}
-
-	os.Exit(2)
+	fmt.Fprintln(w)
 }
 
 // loadStartupRegistryConfig reads the user's global config.toml and stashes
@@ -623,19 +648,16 @@ func main() {
 		}
 		failSubcommandAndSuggest(p, res.parseErr.Error(), p.SubcommandNames()...)
 	case startupHelp:
-		if d, ok := p.Subcommand().(arg.Described); ok {
-			fmt.Println(d.Description())
-		}
-		p.WriteHelpForSubcommand(os.Stdout, p.SubcommandNames()...)
+		writeHelp(os.Stdout, p, true)
 		os.Exit(0)
 	case startupVersion:
 		fmt.Println(dbc.Version)
 		os.Exit(0)
 	case startupNoSubcommand:
-		p.WriteHelp(os.Stdout)
+		writeHelp(os.Stdout, p, false)
 		os.Exit(1)
 	case startupHelpOnlyCmd:
-		p.WriteHelpForSubcommand(os.Stdout, p.SubcommandNames()...)
+		writeHelp(os.Stdout, p, false)
 		os.Exit(2)
 	case startupCompletionShell:
 		fmt.Print(res.shellScript)
