@@ -230,6 +230,19 @@ See [Configuring registries](../concepts/driver_registry.md#configuring-registri
 
 {{ since_version('v0.4.0') }}
 
-dbc rejects a driver list with a key that it does not know, at any level, including custom tables such as `[tool.other]`. The error gives the line and column of each such key, but not its name or value, since either could be a pasted secret. A misspelled key, such as `versions` for `version`, therefore stops dbc instead of being ignored. A key that a newer version of dbc added also fails, which can mean that the newer version is required.
+dbc rejects unknown keys at any level of `dbc.toml`. In this example, line 2 uses `versions` instead of `version`.
 
-Earlier versions of dbc ignored unknown keys, and `dbc add` and `dbc remove` dropped them when they rewrote the file. When upgrading, fix or remove the key at each position that the error gives.
+```toml
+[drivers.mysql]
+versions = "1.0.0"
+```
+
+Running `dbc sync` in `/project` produces this error.
+
+```text
+Error: /project/dbc.toml: unknown key at line 2, column 1; check the spelling, or a newer version of dbc may be required to support it
+```
+
+The error shows the line and column of each unknown key. It omits key names and values because either could contain sensitive information.
+
+Earlier versions of dbc ignored unknown keys. When upgrading, correct any misspellings and remove unsupported keys.
