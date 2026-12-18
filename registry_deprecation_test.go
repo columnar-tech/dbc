@@ -116,29 +116,49 @@ func TestClientSearchReadsDeprecation(t *testing.T) {
 	}
 }
 
-func TestClientSearchToleratesMalformedDeprecation(t *testing.T) {
-	// Readers that predate the deprecation fields ignore them, so a malformed
-	// value must not make the rest of the index unreadable. A value that is
-	// not a boolean still marks the entry, without a message even when
-	// deprecation_message is valid.
+func TestClientSearchReadsOnlyCoreBooleanDeprecation(t *testing.T) {
+	// Only a boolean of the YAML 1.2 core schema is recognized. Any other
+	// value is read as false, like an omitted one, and the rest of the index
+	// stays readable, since readers that predate the field ignore it. The
+	// message is read on its own, as when deprecated is omitted.
 	values := []struct {
 		path, deprecated, message string
 		wantDeprecated            bool
 		wantMessage               string
 	}{
-		{"quoted-true", `"true"`, "Moved.", true, ""},
-		{"boolean-with-message", "true", "Moved.", true, "Moved."},
-		{"number", "1", "", true, ""},
-		{"zero", "0", "", true, ""},
-		{"list", "[yes]", "", true, ""},
-		{"mapping", "{a: 1}", "", true, ""},
-		{"yes", "yes", "", true, ""},
+		{"true", "true", "Moved.", true, "Moved."},
+		{"title-true", "True", "", true, ""},
+		{"upper-true", "TRUE", "", true, ""},
+		{"false", "false", "Moved.", false, "Moved."},
+		{"title-false", "False", "", false, ""},
+		{"upper-false", "FALSE", "", false, ""},
+		{"tagged-true", "!!bool true", "", true, ""},
+		{"tagged-quoted-true", `!!bool "true"`, "", true, ""},
+		{"alias-true", "*yes", "", true, ""},
+		{"quoted-true", `"true"`, "Moved.", false, "Moved."},
+		{"single-quoted-true", `'True'`, "", false, ""},
+		{"quoted-false", `"false"`, "", false, ""},
+		{"string-tagged-true", "!!str true", "", false, ""},
+		{"bool-tagged-yes", "!!bool yes", "", false, ""},
+		{"bool-tagged-word", "!!bool maybe", "", false, ""},
+		{"mixed-case", "tRue", "", false, ""},
+		{"yes", "yes", "", false, ""},
+		{"on", "on", "", false, ""},
+		{"y", "y", "", false, ""},
 		{"no", "no", "", false, ""},
+		{"one", "1", "", false, ""},
+		{"zero", "0", "", false, ""},
+		{"empty-string", `""`, "", false, ""},
+		{"empty", "", "", false, ""},
 		{"tilde", "~", "", false, ""},
+		{"list", "[true]", "", false, ""},
+		{"mapping", "{a: true}", "", false, ""},
+		{"message-number", "true", "123", true, "123"},
+		{"message-boolean", "true", "false", true, "false"},
 		{"message-list", "true", "[a, b]", true, ""},
 		{"message-mapping", "true", "{a: 1}", true, ""},
 	}
-	index := "drivers:\n"
+	index := "anchors: [&yes true]\ndrivers:\n"
 	for _, v := range values {
 		index += fmt.Sprintf("  - path: %s\n    deprecated: %s\n", v.path, v.deprecated)
 		if v.message != "" {
@@ -171,8 +191,8 @@ func TestClientSearchToleratesMalformedDeprecation(t *testing.T) {
 }
 
 func TestClientSearchRejectsRepeatedDeprecated(t *testing.T) {
-	// A repeated key fails decoding like any other, so a malformed value
-	// cannot be hidden behind a valid one.
+	// A repeated key fails decoding like any other, even when one of the
+	// values would be ignored.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("drivers:\n  - path: old\n    deprecated: [yes]\n    deprecated: true\n"))
 	}))
@@ -183,22 +203,31 @@ func TestClientSearchRejectsRepeatedDeprecated(t *testing.T) {
 }
 
 func TestClientSearchReadsMergedDeprecation(t *testing.T) {
-	// A malformed value inherited through a YAML merge key is malformed too.
+	// A value inherited through a YAML merge key is read like any other. A
+	// key of the entry itself takes precedence, even when its value is not a
+	// boolean and so is read as false.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`malformed: &malformed
+		w.Write([]byte(`string: &string
   deprecated: "true"
   deprecation_message: Moved.
 valid: &valid
   deprecated: true
   deprecation_message: Moved.
 drivers:
-  - <<: *malformed
-    path: merged-malformed
+  - <<: *string
+    path: merged-string
   - <<: *valid
     path: merged-valid
-  - <<: *malformed
+  - <<: *valid
     path: overridden
     deprecated: false
+  - <<: *valid
+    path: overridden-by-string
+    deprecated: "true"
+  - <<: *string
+    path: overriding-string
+    deprecated: true
+    deprecation_message: Gone.
 `))
 	}))
 	t.Cleanup(srv.Close)
@@ -214,8 +243,10 @@ drivers:
 		got[d.Path] = state{d.Deprecated, d.DeprecationMessage}
 	}
 	assert.Equal(t, map[string]state{
-		"merged-malformed": {true, ""},
-		"merged-valid":     {true, "Moved."},
-		"overridden":       {false, "Moved."},
+		"merged-string":        {false, "Moved."},
+		"merged-valid":         {true, "Moved."},
+		"overridden":           {false, "Moved."},
+		"overridden-by-string": {false, "Moved."},
+		"overriding-string":    {true, "Gone."},
 	}, got)
 }

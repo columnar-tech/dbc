@@ -417,37 +417,22 @@ type registryHash struct {
 	valid   bool
 }
 
-// registryStatus is an optional advisory boolean of a registry index, such
-// as "deprecated", with the text that goes with it. Decoding never fails. A
-// value that the decoder accepts as a boolean keeps its meaning, and an
-// omitted or null value is false. Any other value is malformed and true: a
-// registry that sets the field most likely means to raise it, but its intent
-// is unclear, so the text that goes with it is not used.
-type registryStatus struct {
-	value     bool
-	malformed bool
-}
+// registryBool is an optional advisory boolean of a registry index, such as
+// "deprecated". Decoding never fails. Only a boolean of the YAML 1.2 core
+// schema is recognized: true, True or TRUE is true, and any other value is
+// false, like an omitted one. This includes quoted strings such as "true",
+// words such as yes, numbers, lists and mappings.
+type registryBool bool
 
-func (s *registryStatus) UnmarshalYAML(value *yaml.Node) error {
-	s.malformed = false
-	if err := value.Decode(&s.value); err != nil {
-		s.value, s.malformed = true, true
-	}
+func (b *registryBool) UnmarshalYAML(value *yaml.Node) error {
+	*b = registryBool(value.Kind == yaml.ScalarNode && value.ShortTag() == "!!bool" &&
+		slices.Contains([]string{"true", "True", "TRUE"}, value.Value))
 	return nil
 }
 
-// text returns t, the text that goes with the status, unless the status is
-// malformed.
-func (s registryStatus) text(t registryText) string {
-	if s.malformed {
-		return ""
-	}
-	return string(t)
-}
-
 // registryText is an optional advisory text of a registry index, such as
-// "deprecation_message". Decoding never fails: a value that cannot be decoded
-// as a string is read as empty.
+// "deprecation_message". Decoding never fails: a scalar such as a number or a
+// boolean is read as its text, and a list or a mapping is read as empty.
 type registryText string
 
 func (t *registryText) UnmarshalYAML(value *yaml.Node) error {
@@ -586,14 +571,15 @@ type Driver struct {
 	// For drivers built without reading an index, such as from a lock file or
 	// an installed manifest, the zero value means the status is unknown.
 	//
-	// Decoding an index never fails because of this field. A value that the
-	// decoder does not accept as a boolean marks the entry as deprecated,
-	// without a message.
+	// Only a boolean of the YAML 1.2 core schema is recognized. Any other
+	// value, such as the quoted string "true", is read as false, and the rest
+	// of the index stays readable.
 	Deprecated bool `yaml:"-"`
 	// DeprecationMessage is the registry's optional plain-text explanation
 	// for users, such as which driver to use instead. It is empty when the
 	// registry gives none, and it has no effect unless Deprecated is true.
-	// A value that cannot be decoded as a string is read as empty.
+	// A number or a boolean is read as its text, and a list or a mapping is
+	// read as empty.
 	DeprecationMessage string `yaml:"-"`
 }
 
@@ -604,15 +590,15 @@ func (d *Driver) UnmarshalYAML(value *yaml.Node) error {
 	type plain Driver // drops this method
 	entry := struct {
 		plain              `yaml:",inline"`
-		Deprecated         registryStatus `yaml:"deprecated"`
-		DeprecationMessage registryText   `yaml:"deprecation_message"`
-	}{plain(*d), registryStatus{value: d.Deprecated}, registryText(d.DeprecationMessage)}
+		Deprecated         registryBool `yaml:"deprecated"`
+		DeprecationMessage registryText `yaml:"deprecation_message"`
+	}{plain(*d), registryBool(d.Deprecated), registryText(d.DeprecationMessage)}
 	if err := value.Decode(&entry); err != nil {
 		return err
 	}
 	*d = Driver(entry.plain)
-	d.Deprecated = entry.Deprecated.value
-	d.DeprecationMessage = entry.Deprecated.text(entry.DeprecationMessage)
+	d.Deprecated = bool(entry.Deprecated)
+	d.DeprecationMessage = string(entry.DeprecationMessage)
 	return nil
 }
 

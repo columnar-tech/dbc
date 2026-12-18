@@ -49,7 +49,7 @@ drivers:
             url: old-example/0.9.0/old-example_linux_amd64-0.9.0.tar.gz
 ```
 
-dbc ignores fields that it does not know, so a registry can add fields for its own tools, and older versions of dbc can read an index that uses fields added later. A value of the wrong type, such as a list for `version`, can make the whole index unreadable. Malformed values of [`deprecated`](#deprecated), [`deprecation_message`](#deprecation_message) and [`hash`](#hash) are exceptions, as described in their sections.
+dbc ignores fields that it does not know, so a registry can add fields for its own tools, and older versions of dbc can read an index that uses fields added later. A value of the wrong type, such as a list for `version`, can make the whole index unreadable. [`deprecated`](#deprecated), [`deprecation_message`](#deprecation_message) and [`hash`](#hash) are exceptions, as described in their sections.
 
 ## Top level
 
@@ -85,7 +85,7 @@ Optional. The URL of the driver's documentation, opened by `dbc docs`.
 
 {{ since_version('v0.4.0') }}
 
-Optional. `true` marks the driver as deprecated in this registry. An omitted or null value is `false`. Use a YAML boolean. Any other value, such as the string `"true"` or the number `1`, also marks the driver as deprecated, but without a message, even if `deprecation_message` is set. The rest of the index stays readable.
+Optional. `true` marks the driver as deprecated in this registry. dbc recognizes only the booleans of the YAML 1.2 core schema: `true`, `True` and `TRUE`, or `false`, `False` and `FALSE`. Any other value is read as `false`, like an omitted one, and the rest of the index stays readable. This includes a quoted string such as `"true"`, a word such as `yes` or `on`, and a number such as `1`.
 
 Deprecation is a notice for users, for example that a driver was renamed or will no longer be published. It does not change which registry or version dbc chooses, and it applies only to this registry's entry. The same `path` in another registry is not deprecated by it.
 
@@ -95,7 +95,7 @@ The Go API exposes this flag on `Driver.Deprecated`. Versions of dbc before v0.4
 
 {{ since_version('v0.4.0') }}
 
-Optional. A plain-text message for users of a deprecated driver, such as the driver to use instead. It has no effect unless `deprecated` is `true`, so removing it does not end a deprecation. A list or a mapping is ignored.
+Optional. A plain-text message for users of a deprecated driver, such as the driver to use instead. It has no effect unless `deprecated` is `true`, so removing it does not end a deprecation. A number or a boolean is read as written. A list or a mapping is ignored.
 
 ### `pkginfo`
 
