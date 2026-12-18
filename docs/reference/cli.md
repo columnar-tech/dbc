@@ -440,7 +440,7 @@ $ dbc info <DRIVER>
 
 `--json` {{ since_version('v0.2.0') }}
 
-:   Print output as JSON instead of plaintext
+:   Print output as JSON instead of plaintext. Since v0.4.0, its `version` is the version described above, not the newest one, and `packages` is an empty list rather than `null` when there are none.
 
 `--pre` {{ since_version('v0.4.0') }}
 

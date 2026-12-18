@@ -146,6 +146,12 @@ func (m infoModel) Init() tea.Cmd {
 // accepts, or without one, those that are not pre-releases unless pre is
 // set. As in a selection, yanked versions count only when constraint names a
 // complete version.
+//
+// It reads every entry of index with that path, not only the registry that
+// the selection would use. Without --registry, the list can therefore name a
+// platform that only another registry publishes, for example one that ranks
+// lower or has another signer. Repeating the selection's choice of registry
+// here would duplicate it, and the list only helps explain the error.
 func withPublishedPlatforms(err error, index dbc.Index, name string, constraint *semver.Constraints, pre bool) error {
 	allowYanked := constraint != nil && resolution.ExplicitVersion(constraint.String())
 	var platforms []string

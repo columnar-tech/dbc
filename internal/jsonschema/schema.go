@@ -199,7 +199,8 @@ type DriverInfo struct {
 	Description string `json:"description"`
 	// DocsURL is the URL of the driver's documentation, or empty if none.
 	DocsURL string `json:"docs_url"`
-	// Packages lists the platform tuples that Version is published for.
+	// Packages lists the platform tuples that Version is published for. It is
+	// an empty list, never null, when there are none.
 	Packages []string `json:"packages"`
 	// Notices reports registry status of the driver or Version, such as a
 	// deprecation.
