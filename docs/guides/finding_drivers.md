@@ -38,6 +38,7 @@ mysql                An ADBC Driver for MySQL developed by the ADBC Driver Found
 oracle               An ADBC driver for Oracle Database developed by the ADBC Driver Foundry
 postgresql           An ADBC driver for PostgreSQL developed under the Apache Software Foundation
 quack                An ADBC driver for remote DuckDB via Quack
+quixote              An ADBC driver for Quixote developed by Kenn Software, Inc.
 redshift             An ADBC driver for Amazon Redshift developed by Columnar
 snowflake            An ADBC driver for Snowflake developed under the Apache Software Foundation
 spark                An ADBC driver for Apache Spark developed by the ADBC Driver Foundry
@@ -113,7 +114,8 @@ $ dbc search --verbose
     ├── 1.14.0
     ├── 1.14.1
     ├── 1.15.0
-    ╰── 1.16.0
+    ├── 1.16.0
+    ╰── 1.17.0
 • chdb
    Title: chDB Driver
    Description: An embedded ADBC driver powered by ClickHouse
@@ -217,7 +219,8 @@ $ dbc search --verbose
    License: Apache-2.0
    Available Versions:
     ├── 7.2.1
-    ╰── 7.2.2
+    ├── 7.2.2
+    ╰── 7.2.3
 • mariadb
    Title: ADBC Driver Foundry Driver for MariaDB
    Description: An ADBC Driver for MariaDB developed by the ADBC Driver Foundry
@@ -286,6 +289,12 @@ $ dbc search --verbose
    Available Versions:
     ├── 0.1.0
     ╰── 0.1.1
+• quixote
+   Title: Quixote Driver
+   Description: An ADBC driver for Quixote developed by Kenn Software, Inc.
+   License: MIT
+   Available Versions:
+    ╰── 0.5.1
 • redshift
    Title: Columnar ADBC Driver for Amazon Redshift
    Description: An ADBC driver for Amazon Redshift developed by Columnar
