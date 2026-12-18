@@ -225,3 +225,11 @@ rejected.
 Optional. When `true`, dbc's built-in registries are not used; the registries configured in this file and in the global `config.toml` still are. When omitted or `false`, the built-in registries are used unless the global `config.toml` sets `exclude_builtin_registries = true`, which a driver list cannot override. dbc warns when a driver list sets `false` while the global `config.toml` excludes the built-in registries.
 
 See [Configuring registries](../concepts/driver_registry.md#configuring-registries) for the full priority order across project, global, and built-in registries.
+
+## Unknown keys
+
+{{ since_version('v0.4.0') }}
+
+dbc rejects a driver list with a key that it does not know, at any level, including custom tables such as `[tool.other]`. The error names each such key with its line and column, but not its value. A misspelled key, such as `versions` for `version`, therefore stops dbc instead of being ignored. A key that a newer version of dbc added also fails, which can mean that the newer version is required.
+
+Earlier versions of dbc ignored unknown keys, and `dbc add` and `dbc remove` dropped them when they rewrote the file. When upgrading, fix or remove each key that the error names.
