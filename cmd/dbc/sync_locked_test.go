@@ -359,16 +359,32 @@ func noIndexBase(calls *int) baseModel {
 }
 
 func TestSyncErrorPayload(t *testing.T) {
-	const secretURL = "https://user:hunter2@registry.test/index?token=s3cret"
+	// Each entry loses the credentials, query and fragment of its URLs, and
+	// keeps the driver, the reason and the host and path.
+	const secretURL = "https://alice:hunter2@registry.test/v1/index.yaml?token=s3cret#k3y"
+	const shownURL = "https://registry.test/v1/index.yaml"
+	missing := "driver a is in the driver list but not in the lock file"
+	source := func(url string) string {
+		return "driver b: the lock file has it from " + url + ", which the driver list does not name"
+	}
+	signer := func(url string) string {
+		return "driver c: the signer recorded for " + url + " is not trusted"
+	}
 	t.Run("lock validation", func(t *testing.T) {
 		for _, tc := range []struct {
-			name       string
-			mismatches []string
-			trust      []string
+			name                      string
+			mismatches, trust         []string
+			wantMismatches, wantTrust []string
 		}{
-			{"both kinds", []string{"driver a is in the driver list but not in the lock file", "driver b: from " + secretURL}, []string{"driver c: signer from " + secretURL}},
-			{"only mismatches", []string{"driver b: from " + secretURL}, nil},
-			{"only trust", nil, []string{"driver c: signer from " + secretURL}},
+			{"both kinds",
+				[]string{missing, source(secretURL)}, []string{signer(secretURL)},
+				[]string{missing, source(shownURL)}, []string{signer(shownURL)}},
+			{"only mismatches",
+				[]string{source(secretURL)}, nil,
+				[]string{source(shownURL)}, []string{}},
+			{"only trust",
+				nil, []string{signer(secretURL)},
+				[]string{}, []string{signer(shownURL)}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				lockedErr := &lockedSyncError{mismatches: slices.Clone(tc.mismatches), trust: slices.Clone(tc.trust)}
@@ -378,10 +394,12 @@ func TestSyncErrorPayload(t *testing.T) {
 				require.True(t, ok)
 				assert.Equal(t, "lock_validation_failed", payload.Code)
 				assert.Equal(t, err.Error(), payload.Message, "the message is the text output")
+				assert.Equal(t, tc.wantMismatches, payload.Mismatches)
+				assert.Equal(t, tc.wantTrust, payload.Trust)
 
 				out, marshalErr := json.Marshal(payload)
 				require.NoError(t, marshalErr)
-				for _, secret := range []string{"hunter2", "s3cret"} {
+				for _, secret := range []string{"alice", "hunter2", "token", "s3cret", "k3y"} {
 					assert.NotContains(t, string(out), secret)
 				}
 				var fields map[string]json.RawMessage
@@ -389,8 +407,6 @@ func TestSyncErrorPayload(t *testing.T) {
 				assert.NotEqual(t, "null", string(fields["mismatches"]))
 				assert.NotEqual(t, "null", string(fields["trust"]))
 
-				require.Len(t, payload.Mismatches, len(tc.mismatches))
-				require.Len(t, payload.Trust, len(tc.trust))
 				for _, item := range append(slices.Clone(payload.Mismatches), payload.Trust...) {
 					assert.Contains(t, payload.Message, item, "each entry is shown in the message")
 				}
@@ -612,6 +628,36 @@ func (suite *SubcommandTestSuite) TestSyncLockedWithCustomSigningKey() {
 func (suite *SubcommandTestSuite) TestSyncLockedWithUnsignedRegistry() {
 	archive, key := suite.signedArchiveFile()
 	suite.assertSignedLockedSync(dbc.Unsigned(), dbc.SignWith(key), archive)
+}
+
+// TestSyncLockedJSONReportsBothKinds fails dbc sync --locked --json with a
+// mismatch and a trust problem at once: both are listed under their kind in
+// one error, before any index or download, and the lock file stays as it is.
+func (suite *SubcommandTestSuite) TestSyncLockedJSONReportsBothKinds() {
+	archive, key := suite.signedArchiveFile()
+	_, other := suite.signedArchiveFile()
+	listPath := suite.writeDriverList("test-driver-no-sig")
+	suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(signedBase(dbc.SignWith(key), archive)))
+	lock := suite.readLockBytes()
+
+	// A driver that is not locked, and a registry that no longer has the
+	// locked signer.
+	suite.writeDriverList("test-driver-no-sig", "test-driver-1")
+	var counters syncCounters
+	cmd := SyncCmd{Path: listPath, Level: suite.configLevel, Locked: true, Json: true}
+	payload := suite.lockValidationPayload(suite.runCmdErr(cmd.GetModelCustom(counters.counted(signedBase(dbc.SignWith(other), archive)))))
+
+	suite.Equal([]string{"driver test-driver-1 is in the driver list but not in the lock file"}, payload.Mismatches)
+	suite.Require().Len(payload.Trust, 1)
+	suite.Contains(payload.Trust[0], "driver test-driver-no-sig")
+	suite.Contains(payload.Message, "run `dbc lock`")
+	suite.Contains(payload.Message, "check the registries and signing keys")
+	suite.Zero(counters.index)
+	suite.Zero(counters.boundIndex)
+	suite.Zero(counters.downloads)
+	suite.Equal(lock, suite.readLockBytes())
+	suite.driverIsNotInstalled("test-driver-no-sig")
+	suite.driverIsNotInstalled("test-driver-1")
 }
 
 // TestSyncLockedVerifiesWithTheCertificateOfTheSignerCheck replaces the key
