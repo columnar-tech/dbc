@@ -156,9 +156,9 @@ func (suite *SubcommandTestSuite) TestAddAndRemoveRejectUnknownKeys() {
 	suite.Require().NoError(os.WriteFile(path, []byte(content), 0o600))
 
 	out := suite.runCmdErr(RemoveCmd{Path: path, Driver: "test-driver-1"}.GetModelCustom(testBaseModel()))
-	suite.Contains(out, "unknown keys tool.other (line 1, column 2), drivers.test-driver-1.versions (line 5, column 1)")
+	suite.Contains(out, "unknown keys at line 1, column 2; line 5, column 1;")
 	out = suite.runCmdErr(AddCmd{Path: path, Driver: []string{"test-driver-2"}}.GetModelCustom(testBaseModel()))
-	suite.Contains(out, "unknown keys tool.other (line 1, column 2), drivers.test-driver-1.versions (line 5, column 1)")
+	suite.Contains(out, "unknown keys at line 1, column 2; line 5, column 1;")
 
 	data, err := os.ReadFile(path)
 	suite.Require().NoError(err)

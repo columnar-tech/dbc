@@ -43,17 +43,17 @@ func TestUnmarshal(t *testing.T) {
 	var decodeErr *toml.DecodeError
 	assert.ErrorAs(t, err, &decodeErr)
 
-	err = Unmarshal([]byte("title = 'https://u:s3cret@x.test'\n[[items]]\nurl = 'u'\ntoken = 's3cret'\n"), &c)
-	require.EqualError(t, err, "unknown keys title (line 1, column 1), items.token (line 4, column 1); "+
+	// Neither the keys, bare or quoted, nor the tables that hold them, nor
+	// any value is shown.
+	err = Unmarshal([]byte("secretToken123 = 'https://u:s3cret@x.test'\n[[items]]\nurl = 'u'\n'https://u:s3cret@x.test' = 1\n[secretTable456]\nx = 1\n"), &c)
+	require.EqualError(t, err, "unknown keys at line 1, column 1; line 4, column 1; line 5, column 2; "+
 		"check the spelling, or a newer version of dbc may be required to support them")
+	for _, leak := range []string{"secretToken123", "s3cret", "secretTable456", "items"} {
+		assert.NotContains(t, err.Error(), leak)
+	}
 	_, isStrict := errors.AsType[*toml.StrictMissingError](err)
 	assert.False(t, isStrict, "the go-toml error, which can print the file, is not kept")
-}
 
-func TestKey(t *testing.T) {
-	assert.Equal(t, "registries.signing_keey", Key("registries", "signing_keey"))
-	assert.Equal(t, "signing_keys.Key-1.type", Key("signing_keys", "Key-1", "type"))
-	assert.Equal(t, "<quoted key>", Key("https://u:s3cret@x.test"))
-	assert.Equal(t, "drivers.<quoted key>.version", Key("drivers", "a b", "version"))
-	assert.Equal(t, "<quoted key>", Key(""))
+	err = Unmarshal([]byte("name = 'a'\ntitle = 'b'\n"), &c)
+	require.EqualError(t, err, "unknown key at line 2, column 1; check the spelling, or a newer version of dbc may be required to support it")
 }

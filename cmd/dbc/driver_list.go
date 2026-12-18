@@ -71,15 +71,10 @@ func decodeDriverList(r io.Reader, path string) (DriversList, error) {
 		return DriversList{}, err
 	}
 	var list DriversList
-	if err := toml.Unmarshal(data, &list); err != nil {
-		return DriversList{}, err
-	}
-	if err := decodeHTTPSources(data, &list); err != nil {
+	if err := tomlconfig.Unmarshal(data, &list); err != nil {
 		return DriversList{}, fmt.Errorf("%s: %w", path, err)
 	}
-	// After the checks of HTTP sources, which describe an unknown key of
-	// one more precisely, reject every key that a driver list does not have.
-	if err := tomlconfig.Unmarshal(data, new(DriversList)); err != nil {
+	if err := decodeHTTPSources(data, &list); err != nil {
 		return DriversList{}, fmt.Errorf("%s: %w", path, err)
 	}
 	list.path = path
@@ -335,8 +330,10 @@ func decodeHTTPSources(data []byte, list *DriversList) error {
 		}
 		for _, key := range slices.Sorted(maps.Keys(d.Source)) {
 			if !slices.Contains(httpSourceKeys, key) {
-				return fmt.Errorf("driver %s: an HTTP source has no key %s; this version of dbc supports %s, and a newer version of dbc may be required",
-					name, tomlconfig.Key(key), strings.Join(httpSourceKeys, ", "))
+				// Only a key of another source type gets here, but the key is
+				// not shown, like an unknown one.
+				return fmt.Errorf("driver %s: an HTTP source has a key that it does not support; this version of dbc supports %s, and a newer version of dbc may be required",
+					name, strings.Join(httpSourceKeys, ", "))
 			}
 		}
 		if d.Prerelease != nil {

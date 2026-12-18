@@ -20,17 +20,17 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 )
 
 // Unmarshal decodes data into v like toml.Unmarshal, except that a key for
-// which v has no field is an error. The error names every such key, with its
-// line and column, but never shows a value or a line of the file: the
-// configuration can hold credentials, which go-toml's own description of the
-// error would print.
+// which v has no field is an error. The error gives the line and column of
+// every such key, but never its name, the names of the tables that hold it,
+// a value or a line of the file: any of them can be text pasted into the
+// configuration, such as a URL with credentials, and go-toml's own
+// description of the error would print it.
 func Unmarshal(data []byte, v any) error {
 	err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(v)
 	if strictErr, ok := errors.AsType[*toml.StrictMissingError](err); ok {
@@ -40,34 +40,16 @@ func Unmarshal(data []byte, v any) error {
 }
 
 func unknownKeysError(strictErr *toml.StrictMissingError) error {
-	keys := make([]string, 0, len(strictErr.Errors))
+	positions := make([]string, 0, len(strictErr.Errors))
 	for _, e := range strictErr.Errors {
 		row, column := e.Position()
-		keys = append(keys, fmt.Sprintf("%s (line %d, column %d)", Key(e.Key()...), row, column))
+		positions = append(positions, fmt.Sprintf("line %d, column %d", row, column))
 	}
-	noun, pronoun := "key", "it"
-	if len(keys) > 1 {
-		noun, pronoun = "keys", "them"
+	noun, pronoun := "unknown key", "it"
+	if len(positions) > 1 {
+		noun, pronoun = "unknown keys", "them"
 	}
 	// Not wrapped: the go-toml error can print the lines of the file.
-	return fmt.Errorf("unknown %s %s; check the spelling, or a newer version of dbc may be required to support %s",
-		noun, strings.Join(keys, ", "), pronoun)
-}
-
-// bareKey matches a key that TOML allows without quotes.
-var bareKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-
-// Key returns the dotted path of a key for an error message. A part that
-// would need quotes in TOML is not shown, since such a key could be any
-// text that was pasted into the file, such as a URL with credentials.
-func Key(parts ...string) string {
-	shown := make([]string, len(parts))
-	for i, part := range parts {
-		if bareKey.MatchString(part) {
-			shown[i] = part
-		} else {
-			shown[i] = "<quoted key>"
-		}
-	}
-	return strings.Join(shown, ".")
+	return fmt.Errorf("%s at %s; check the spelling, or a newer version of dbc may be required to support %s",
+		noun, strings.Join(positions, "; "), pronoun)
 }

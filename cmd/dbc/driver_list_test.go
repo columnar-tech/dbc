@@ -108,8 +108,10 @@ func TestUnmarshalDriverList(t *testing.T) {
 }
 
 // A driver list rejects every key that it does not have, before a command
-// could drop the key by writing the list back. An HTTP source keeps its own
-// description of an unknown key. No error shows a value or a quoted key.
+// could drop the key by writing the list back. The error gives the line and
+// column of each key, but never its name, the names of the tables that hold
+// it or a value. An HTTP source rejects a key of another source type, again
+// without showing it.
 func TestDecodeDriverListRejectsUnknownKeys(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dbc.toml")
 	decode := func(contents string) error {
@@ -129,23 +131,34 @@ func TestDecodeDriverListRejectsUnknownKeys(t *testing.T) {
 	}
 
 	const secret = "s3cret"
-	for name, tc := range map[string]struct{ contents, want string }{
-		"top level": {"exclude_builtin_registry = true\n[drivers.a]\n", "unknown key exclude_builtin_registry (line 1, column 1)"},
-		"table":     {"[tool.other]\ntoken = '" + secret + "'\n[drivers.a]\n", "unknown key tool.other (line 1, column 2)"},
-		"driver":    {"[drivers.a]\nversions = '=1.0.0'\n", "unknown key drivers.a.versions (line 2, column 1)"},
-		// go-toml leaves the inline table out of the key, but the column is the key's.
-		"registry source": {"[[registries]]\nurl = 'https://r.test'\nname = 'r'\n[drivers.a]\nsource = { type = 'registry', registry = 'r' }\n", "unknown key drivers.a.registry (line 5, column 31)"},
-		"registry":        {"[[registries]]\nurl = 'https://r.test'\nsigning_keey = false\n[drivers.a]\n", "unknown key registries.signing_keey (line 3, column 1)"},
-		"signing key":     {"[signing_keys.k]\ntype = 'openpgp'\npublic_key_path = '" + secret + "'\n[drivers.a]\n", "unknown key signing_keys.k.public_key_path (line 3, column 1)"},
-		"quoted key":      {"'https://u:" + secret + "@r.test' = 1\n[drivers.a]\n", "unknown key <quoted key> (line 1, column 1)"},
-		"HTTP source": {"[drivers.a]\nversion = '=1.0.0'\n[drivers.a.source]\ntype = 'http'\nurl = 'https://h.test/{version}/a_{os}_{arch}.tar.gz'\n'https://u:" + secret + "@x.test' = 1\n",
-			"driver a: an HTTP source has no key <quoted key>; this version of dbc supports type, url, checksum_url, signing_key"},
+	const httpSource = "[drivers.a]\nversion = '=1.0.0'\n[drivers.a.source]\ntype = 'http'\nurl = 'https://h.test/{version}/a_{os}_{arch}.tar.gz'\n"
+	for name, tc := range map[string]struct {
+		contents, want string
+		hidden         []string
+	}{
+		"top level":           {"exclude_builtin_registry = true\n[drivers.a]\n", "unknown key at line 1, column 1;", []string{"exclude_builtin_registry"}},
+		"table":               {"[tool.other]\ntoken = '" + secret + "'\n[drivers.a]\n", "unknown key at line 1, column 2;", []string{"tool", "other"}},
+		"driver":              {"[drivers.secretDriver42]\nversions = '=1.0.0'\n", "unknown key at line 2, column 1;", []string{"secretDriver42", "versions"}},
+		"registry source":     {"[[registries]]\nurl = 'https://r.test'\nname = 'r'\n[drivers.a]\nsource = { type = 'registry', registry = 'r' }\n", "unknown key at line 5, column 31;", []string{"registry ="}},
+		"registry":            {"[[registries]]\nurl = 'https://r.test'\nsigning_keey = false\n[drivers.a]\n", "unknown key at line 3, column 1;", []string{"signing_keey"}},
+		"signing key":         {"[signing_keys.k]\ntype = 'openpgp'\npublic_key_path = '" + secret + "'\n[drivers.a]\n", "unknown key at line 3, column 1;", []string{"public_key_path"}},
+		"bare token-like key": {"secretToken123 = 1\n[drivers.a]\n", "unknown key at line 1, column 1;", []string{"secretToken123"}},
+		"quoted key":          {"'https://u:" + secret + "@r.test' = 1\n[drivers.a]\n", "unknown key at line 1, column 1;", []string{"r.test"}},
+		"every key at once": {"exclude_builtin_registry = true\n[drivers.a]\nversions = '1'\n",
+			"unknown keys at line 1, column 1; line 3, column 1; check the spelling, or a newer version of dbc may be required to support them", nil},
+		"HTTP source unknown key": {httpSource + "'https://u:" + secret + "@x.test' = 1\n", "unknown key at line 6, column 1;", []string{"x.test"}},
+		"HTTP source registry key": {httpSource + "name = 'r'\n",
+			"driver a: an HTTP source has a key that it does not support; this version of dbc supports type, url, checksum_url, signing_key", []string{"name ="}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := decode(tc.contents)
 			require.ErrorContains(t, err, tc.want)
 			assert.ErrorContains(t, err, path)
-			assert.NotContains(t, err.Error(), secret)
+			_, msg, found := strings.Cut(err.Error(), ".toml: ")
+			require.True(t, found, err.Error())
+			for _, hidden := range append([]string{secret}, tc.hidden...) {
+				assert.NotContains(t, msg, hidden)
+			}
 		})
 	}
 }
