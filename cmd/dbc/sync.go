@@ -360,8 +360,7 @@ func jsonErrorCode(err error, fallback string) string {
 // sync --locked also lists its problems, each redacted on its own, since err
 // unwraps to the unredacted check.
 func syncErrorPayload(err error) any {
-	var lockedErr *lockedSyncError
-	if errors.As(err, &lockedErr) {
+	if lockedErr, ok := errors.AsType[*lockedSyncError](err); ok {
 		return jsonschema.LockValidationErrorResponse{
 			ErrorResponse: jsonschema.ErrorResponse{Code: "lock_validation_failed", Message: err.Error()},
 			Mismatches:    redactItems(lockedErr.mismatches),
