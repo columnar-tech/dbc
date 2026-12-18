@@ -230,6 +230,6 @@ See [Configuring registries](../concepts/driver_registry.md#configuring-registri
 
 {{ since_version('v0.4.0') }}
 
-dbc rejects a driver list with a key that it does not know, at any level, including custom tables such as `[tool.other]`. The error names each such key with its line and column, but not its value. A misspelled key, such as `versions` for `version`, therefore stops dbc instead of being ignored. A key that a newer version of dbc added also fails, which can mean that the newer version is required.
+dbc rejects a driver list with a key that it does not know, at any level, including custom tables such as `[tool.other]`. The error gives the line and column of each such key, but not its name or value, since either could be a pasted secret. A misspelled key, such as `versions` for `version`, therefore stops dbc instead of being ignored. A key that a newer version of dbc added also fails, which can mean that the newer version is required.
 
-Earlier versions of dbc ignored unknown keys, and `dbc add` and `dbc remove` dropped them when they rewrote the file. When upgrading, fix or remove each key that the error names.
+Earlier versions of dbc ignored unknown keys, and `dbc add` and `dbc remove` dropped them when they rewrote the file. When upgrading, fix or remove the key at each position that the error gives.

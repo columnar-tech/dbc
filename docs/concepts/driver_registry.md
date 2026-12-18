@@ -52,7 +52,7 @@ url = "https://my-registry.example.com"
 name = "my-registry"
 ```
 
-dbc rejects a `config.toml` or `dbc.toml` with a key that it does not know, so that a misspelled key, such as `exclude_builtin_registry`, does not silently keep the built-in registries or the default signing key. The error names each such key with its line and column, but not its value. Earlier versions of dbc ignored unknown keys in `dbc.toml`. See [Unknown keys](../reference/driver_list.md#unknown-keys).
+dbc rejects a `config.toml` or `dbc.toml` with a key that it does not know, so that a misspelled key, such as `exclude_builtin_registry`, does not silently keep the built-in registries or the default signing key. The error gives the line and column of each such key, but not its name or value, since either could be a pasted secret. Earlier versions of dbc ignored unknown keys in `dbc.toml`. See [Unknown keys](../reference/driver_list.md#unknown-keys).
 
 ### Priority and conflicts
 
