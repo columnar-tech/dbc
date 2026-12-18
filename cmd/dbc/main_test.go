@@ -234,6 +234,33 @@ func TestSubcommandSuggestions(t *testing.T) {
 	}
 }
 
+// An error from parsing the arguments ends with exactly one newline, so the
+// shell prompt starts on a line of its own.
+func TestParseErrorEndsWithANewline(t *testing.T) {
+	check := func(t *testing.T, argv []string, wantErr string) {
+		t.Helper()
+		res := runStartup("", argv)
+		require.Equal(t, startupParseError, res.kind)
+		require.NotNil(t, res.parser)
+
+		var out bytes.Buffer
+		writeParseError(&out, res.parser, res.parseErr.Error(), argv, res.parser.SubcommandNames()...)
+		s := out.String()
+		require.True(t, strings.HasPrefix(s, "Usage: dbc"), s)
+		require.True(t, strings.HasSuffix(s, "\nerror: "+wantErr+"\n"), s)
+	}
+
+	check(t, []string{"install"}, "DRIVER is required")
+	check(t, []string{"install", "--no-such-option", "foo"}, "unknown argument --no-such-option")
+	check(t, []string{"instal", "foo"}, "invalid subcommand: instal")
+
+	t.Run("with a suggestion", func(t *testing.T) {
+		subcommandSuggestions["instal"] = "install"
+		t.Cleanup(func() { delete(subcommandSuggestions, "instal") })
+		check(t, []string{"instal", "foo"}, "invalid subcommand: instal. Did you mean: dbc install?")
+	})
+}
+
 // With an empty version, go-arg writes no version line and offers no
 // --version option, and the help keeps its order.
 func TestHelpWithoutAVersion(t *testing.T) {

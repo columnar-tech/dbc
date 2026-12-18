@@ -446,9 +446,13 @@ func writeHelp(w io.Writer, p *arg.Parser, withDescription bool) {
 	p.WriteHelpForSubcommand(&help, p.SubcommandNames()...)
 	out := strings.TrimPrefix(help.String(), dbc.Version+"\n")
 	if d, ok := p.Subcommand().(arg.Described); ok && withDescription {
-		// The rest of the help starts with a blank line.
-		usage, rest, _ := strings.Cut(out, "\n")
-		out = usage + "\n\n" + strings.TrimRight(d.Description(), "\n") + "\n" + rest
+		// The usage ends at the first blank line, so this still works if
+		// go-arg wraps a long usage line.
+		usage, rest, ok := strings.Cut(out, "\n\n")
+		out = strings.TrimRight(usage, "\n") + "\n\n" + strings.TrimRight(d.Description(), "\n") + "\n"
+		if ok {
+			out += "\n" + rest
+		}
 	}
 	fmt.Fprint(w, out)
 }
@@ -478,29 +482,33 @@ func formatErr(err error) string {
 var subcommandSuggestions = map[string]string{}
 
 func failSubcommandAndSuggest(p *arg.Parser, msg string, subcommand ...string) {
-	// Extract the invalid command from os.Args by scanning for the first non-flag
+	writeParseError(os.Stderr, p, msg, os.Args[1:], subcommand...)
+	os.Exit(2)
+}
+
+// writeParseError writes the usage and an error from parsing argv to w. The
+// error ends with a newline, with or without a suggestion.
+func writeParseError(w io.Writer, p *arg.Parser, msg string, argv []string, subcommand ...string) {
+	// Extract the invalid command from argv by scanning for the first non-flag
 	// arg
 	var invalidCmd string
-	if len(os.Args) > 1 {
-		for _, arg := range os.Args[1:] {
-			if !strings.HasPrefix(arg, "-") {
-				invalidCmd = arg
-				break
-			}
+	for _, arg := range argv {
+		if !strings.HasPrefix(arg, "-") {
+			invalidCmd = arg
+			break
 		}
 	}
 
-	p.WriteUsageForSubcommand(os.Stderr, subcommand...)
-	fmt.Fprintf(os.Stderr, "error: %s", msg)
+	p.WriteUsageForSubcommand(w, subcommand...)
+	fmt.Fprintf(w, "error: %s", msg)
 
 	// Optionally add suggestion
 	if invalidCmd != "" {
 		if suggestion, ok := subcommandSuggestions[invalidCmd]; ok {
-			fmt.Fprintf(os.Stderr, ". Did you mean: dbc %s?\n", suggestion)
+			fmt.Fprintf(w, ". Did you mean: dbc %s?", suggestion)
 		}
 	}
-
-	os.Exit(2)
+	fmt.Fprintln(w)
 }
 
 // loadStartupRegistryConfig reads the user's global config.toml and stashes
