@@ -163,6 +163,38 @@ func TestDecodeDriverListRejectsUnknownKeys(t *testing.T) {
 	}
 }
 
+// Every way of reading a driver list names its file once in an error, for
+// each kind of error that decoding it can report.
+func TestDriverListErrorsNameTheFileOnce(t *testing.T) {
+	for name, contents := range map[string]string{
+		"TOML syntax":      "[drivers\n",
+		"unknown key":      "[drivers.a]\nversions = '1'\n",
+		"HTTP source":      "[drivers.a]\nversion = '>=1.0.0'\nsource = { type = 'http', url = 'https://h.test/a.tar.gz' }\n",
+		"registry setting": "[[registries]]\nurl = ''\n[drivers.a]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "dbc.toml")
+			require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+			once := func(t *testing.T, err error) {
+				t.Helper()
+				require.Error(t, err)
+				assert.Equal(t, 1, strings.Count(err.Error(), "dbc.toml"), err.Error())
+			}
+
+			_, err := decodeDriverList(strings.NewReader(contents), path)
+			once(t, err)
+			_, err = openAndDecodeDriverList(path)
+			once(t, err)
+			_, err = GetDriverList(path)
+			once(t, err)
+			t.Chdir(dir)
+			_, err = readDriverListFromCWD()
+			once(t, err)
+		})
+	}
+}
+
 func must[T any](v T, err error) T {
 	if err != nil {
 		panic(err)
