@@ -110,6 +110,16 @@ func (s Selection) Version() *semver.Version {
 	return new(*s.record.Version)
 }
 
+// VersionInfo returns the selected version record, with its packages and
+// yank status, or a zero VersionInfo when there was no winner. The result
+// shares no memory with the selection.
+func (s Selection) VersionInfo() VersionInfo {
+	if s.record.Version == nil {
+		return VersionInfo{}
+	}
+	return s.Driver().PkgInfo[0].versionInfo()
+}
+
 // Package resolves the selected record's package for the requested platform.
 // Invalid artifact metadata is terminal and never changes the selection.
 func (s Selection) Package(platform string) (PkgInfo, error) {

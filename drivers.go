@@ -480,8 +480,27 @@ type pkgEntry struct {
 type pkginfo struct {
 	Version    *semver.Version `yaml:"version"`
 	Packages   []pkgEntry      `yaml:"packages"`
-	Yanked     bool            `yaml:"yanked"`
-	YankReason string          `yaml:"yank_reason"`
+	Yanked     bool            `yaml:"-"`
+	YankReason string          `yaml:"-"`
+}
+
+// UnmarshalYAML decodes a version record of a registry index. Like the
+// deprecation fields of a driver entry, a malformed yank field cannot make
+// the whole index unreadable.
+func (p *pkginfo) UnmarshalYAML(value *yaml.Node) error {
+	type plain pkginfo // drops this method
+	record := struct {
+		plain      `yaml:",inline"`
+		Yanked     registryBool `yaml:"yanked"`
+		YankReason registryText `yaml:"yank_reason"`
+	}{plain(*p), registryBool(p.Yanked), registryText(p.YankReason)}
+	if err := value.Decode(&record); err != nil {
+		return err
+	}
+	*p = pkginfo(record.plain)
+	p.Yanked = bool(record.Yanked)
+	p.YankReason = string(record.YankReason)
+	return nil
 }
 
 // versionInfo exports a version record.
@@ -819,12 +838,16 @@ type VersionInfo struct {
 	Packages []PackageInfo
 
 	// Yanked is true when the registry marks this version record as yanked
-	// to discourage new installations. It is read from the index only.
-	// Selection does not exclude yanked versions yet.
+	// to discourage new installations. It applies to every package of the
+	// version in that registry. Only a boolean of the YAML 1.2 core schema is
+	// recognized. Any other value, such as the quoted string "true", is read
+	// as false. For a VersionInfo built without reading an index, the zero
+	// value means the status is unknown.
 	Yanked bool
 	// YankReason is the registry's optional plain-text reason for the yank.
 	// It is empty when the registry gives none, and it has no effect unless
-	// Yanked is true.
+	// Yanked is true. A number or a boolean is read as its text, and a list
+	// or a mapping is read as empty.
 	YankReason string
 }
 

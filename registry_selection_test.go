@@ -292,3 +292,48 @@ func TestSelectRegistryKeepsDeprecationPerEntry(t *testing.T) {
 		})
 	}
 }
+
+// Registries with the same signer can publish the same version with
+// different yank states. Each record keeps its own state, and the yank does
+// not change which registry wins yet: registry order breaks the tie.
+func TestSelectRegistryKeepsYankStatusPerRegistry(t *testing.T) {
+	entry := func(url string, yanked bool, reason string) Driver {
+		return Driver{
+			Path: "foo", Registry: &Registry{BaseURL: mustParseURL(url)},
+			PkgInfo: []pkginfo{{
+				Version:  semver.MustParse("1.0.0"),
+				Packages: []pkgEntry{{PlatformTuple: "linux_amd64"}},
+				Yanked:   yanked, YankReason: reason,
+			}},
+		}
+	}
+	yanked := entry("https://yanked.test", true, "Broken.")
+	kept := entry("https://kept.test", false, "Restored.")
+	for _, tc := range []struct {
+		name    string
+		drivers []Driver
+		winner  Driver
+	}{
+		{"yanked registry first", []Driver{yanked, kept}, yanked},
+		{"kept registry first", []Driver{kept, yanked}, kept},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selected, err := SelectRegistry(&SigningOperation{}, registryindex.New(tc.drivers, 2, nil),
+				Request{Name: "foo", Targets: []string{"linux_amd64"}})
+			require.NoError(t, err)
+			want := tc.winner.PkgInfo[0]
+
+			driver := selected.Driver()
+			assert.Equal(t, tc.winner.Registry.BaseURL.String(), driver.Registry.BaseURL.String())
+			versions := driver.AllVersions()
+			require.Len(t, versions, 1)
+			assert.Equal(t, want.Yanked, versions[0].Yanked)
+			assert.Equal(t, want.YankReason, versions[0].YankReason)
+
+			pkg, err := selected.Package("linux_amd64")
+			require.NoError(t, err)
+			assert.Equal(t, want.Yanked, pkg.Yanked)
+			assert.Equal(t, want.YankReason, pkg.YankReason)
+		})
+	}
+}

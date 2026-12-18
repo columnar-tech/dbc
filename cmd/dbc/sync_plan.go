@@ -888,7 +888,10 @@ func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version,
 	if drv.Registry != nil {
 		sourceURL = drv.Registry.BaseURL
 	}
-	pkg := dbc.PkgInfo{Driver: drv, Version: selected.Version()}
+	// Without the host package, take the yank status from the selected
+	// record, which was read from the index.
+	record := selected.VersionInfo()
+	pkg := dbc.PkgInfo{Driver: drv, Version: record.Version, Yanked: record.Yanked, YankReason: record.YankReason}
 	skipHost := p.platforms != nil && !p.hostDeclared() ||
 		p.platforms == nil && p.hostOptional && hostBuildMissing(drv, pkg.Version, p.target)
 	if !skipHost {

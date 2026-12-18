@@ -15,6 +15,7 @@
 package dbc_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -110,7 +111,8 @@ func TestRegistryVersionYankStatus(t *testing.T) {
 		}
 	})
 
-	t.Run("yanked versions are still selected", func(t *testing.T) {
+	// GetPackage with no version does not apply any yank policy.
+	t.Run("GetPackage without a version", func(t *testing.T) {
 		pkg, err := driver.GetPackage(nil, "linux_amd64", false)
 		require.NoError(t, err)
 		assert.Equal(t, "2.0.0", pkg.Version.String())
@@ -127,19 +129,17 @@ func TestSelectRegistryKeepsYankStatus(t *testing.T) {
 	index, err := c.FetchIndex(t.Context())
 	require.NoError(t, err)
 
-	for _, tc := range []struct {
-		constraint, version string
-	}{
-		{"", "2.0.0"},
-		{"<2", "1.2.0"},
-		{"<1.2", "1.1.0"},
-	} {
-		t.Run(tc.version, func(t *testing.T) {
+	// An exact version selects a record whatever its yank status.
+	for version, want := range wantYankStates {
+		t.Run(version, func(t *testing.T) {
 			selected, err := dbc.SelectRegistry(&dbc.SigningOperation{}, index,
-				dbc.Request{Name: "foo", Constraint: tc.constraint, Targets: []string{"linux_amd64"}})
+				dbc.Request{Name: "foo", Constraint: "=" + version, Targets: []string{"linux_amd64"}})
 			require.NoError(t, err)
-			require.Equal(t, tc.version, selected.Version().String(), "yank status must not change selection yet")
-			want := wantYankStates[tc.version]
+			require.Equal(t, version, selected.Version().String())
+
+			info := selected.VersionInfo()
+			assert.Equal(t, version, info.Version.String())
+			assert.Equal(t, want, yankState{info.Yanked, info.YankReason})
 
 			versions := selected.Driver().AllVersions()
 			require.Len(t, versions, 1)
@@ -176,4 +176,145 @@ func TestRegistryDuplicateVersionWithDifferentYankStatus(t *testing.T) {
 	_, err = dbc.SelectRegistry(&dbc.SigningOperation{}, index,
 		dbc.Request{Name: "foo", Targets: []string{"linux_amd64"}})
 	assert.ErrorContains(t, err, "more than one record for version 1.0.0")
+}
+
+func TestSelectionVersionInfo(t *testing.T) {
+	assert.Equal(t, dbc.VersionInfo{}, dbc.Selection{}.VersionInfo(), "no winner")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(yankTestIndex))
+	}))
+	t.Cleanup(srv.Close)
+	index, err := newTestClientForServer(t, srv.URL).FetchIndex(t.Context())
+	require.NoError(t, err)
+	selected, err := dbc.SelectRegistry(&dbc.SigningOperation{}, index,
+		dbc.Request{Name: "foo", Constraint: "=2.0.0", Targets: []string{"linux_amd64"}})
+	require.NoError(t, err)
+
+	info := selected.VersionInfo()
+	require.Len(t, info.Packages, 1)
+	assert.Equal(t, "linux_amd64", info.Packages[0].Platform)
+	// Changing the result does not change the selection.
+	info.Packages[0].Platform = "changed"
+	*info.Version = *semver.MustParse("9.9.9")
+	again := selected.VersionInfo()
+	assert.Equal(t, "linux_amd64", again.Packages[0].Platform)
+	assert.Equal(t, "2.0.0", again.Version.String())
+	assert.Equal(t, "2.0.0", selected.Version().String())
+}
+
+func TestClientSearchReadsOnlyCoreBooleanYank(t *testing.T) {
+	// yanked is read like deprecated: only a boolean of the YAML 1.2 core
+	// schema is recognized, and any other value is read as false, like an
+	// omitted one, without making the rest of the index unreadable. The
+	// reason is read on its own, as when yanked is omitted.
+	values := []struct {
+		yanked, reason string
+		want           yankState
+	}{
+		{"true", "Broken.", yankState{true, "Broken."}},
+		{"TRUE", "", yankState{true, ""}},
+		{"false", "Broken.", yankState{false, "Broken."}},
+		{`"true"`, "Broken.", yankState{false, "Broken."}},
+		{`"false"`, "", yankState{false, ""}},
+		{`""`, "", yankState{false, ""}},
+		{"0", "", yankState{false, ""}},
+		{"1", "", yankState{false, ""}},
+		{"yes", "", yankState{false, ""}},
+		{"~", "", yankState{false, ""}},
+		{"[true]", "", yankState{false, ""}},
+		{"true", "123", yankState{true, "123"}},
+		{"true", "false", yankState{true, "false"}},
+		{"true", "{a: 1}", yankState{true, ""}},
+	}
+	index := "drivers:\n  - path: foo\n    pkginfo:\n"
+	for i, v := range values {
+		index += fmt.Sprintf("      - version: v1.%d.0\n        yanked: %s\n", i, v.yanked)
+		if v.reason != "" {
+			index += fmt.Sprintf("        yank_reason: %s\n", v.reason)
+		}
+		index += "        packages:\n          - platform: linux_amd64\n"
+	}
+	index += "  - path: bar\n    pkginfo:\n      - version: v1.0.0\n        packages:\n          - platform: linux_amd64\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(index))
+	}))
+	t.Cleanup(srv.Close)
+
+	drivers, err := newTestClientForServer(t, srv.URL).Search(t.Context(), "")
+	require.NoError(t, err)
+	require.Len(t, drivers, 2)
+	got := map[string]yankState{}
+	for _, d := range drivers {
+		if d.Path != "foo" {
+			assert.Len(t, d.AllVersions(), 1)
+			continue
+		}
+		for _, v := range d.AllVersions() {
+			got[v.Version.String()] = yankState{v.Yanked, v.YankReason}
+		}
+	}
+	require.Len(t, got, len(values))
+	for i, v := range values {
+		version := fmt.Sprintf("1.%d.0", i)
+		assert.Equal(t, v.want, got[version], "yanked: %s, yank_reason: %s", v.yanked, v.reason)
+	}
+}
+
+func TestClientSearchReadsMergedYank(t *testing.T) {
+	// A value inherited through a YAML merge key is read like any other. A
+	// key of the record itself takes precedence, even when its value is not
+	// a boolean and so is read as false.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`string: &string
+  yanked: "true"
+  yank_reason: Broken.
+valid: &valid
+  yanked: true
+  yank_reason: Broken.
+drivers:
+  - path: foo
+    pkginfo:
+      - <<: *string
+        version: v1.0.0
+        packages:
+          - platform: linux_amd64
+      - <<: *valid
+        version: v1.1.0
+        packages:
+          - platform: linux_amd64
+      - <<: *valid
+        version: v1.2.0
+        yanked: false
+        packages:
+          - platform: linux_amd64
+      - <<: *valid
+        version: v1.3.0
+        yanked: "true"
+        packages:
+          - platform: linux_amd64
+      - <<: *string
+        version: v1.4.0
+        yanked: true
+        yank_reason: Fixed in v1.5.0.
+        packages:
+          - platform: linux_amd64
+`))
+	}))
+	t.Cleanup(srv.Close)
+
+	drivers, err := newTestClientForServer(t, srv.URL).Search(t.Context(), "")
+	require.NoError(t, err)
+	require.Len(t, drivers, 1)
+	got := map[string]yankState{}
+	for _, v := range drivers[0].AllVersions() {
+		got[v.Version.String()] = yankState{v.Yanked, v.YankReason}
+	}
+	assert.Equal(t, map[string]yankState{
+		"1.0.0": {false, "Broken."},
+		"1.1.0": {true, "Broken."},
+		"1.2.0": {false, "Broken."},
+		"1.3.0": {false, "Broken."},
+		"1.4.0": {true, "Fixed in v1.5.0."},
+	}, got)
 }
