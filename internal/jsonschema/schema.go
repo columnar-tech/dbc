@@ -489,3 +489,18 @@ type ErrorResponse struct {
 	// OwnerPID is the PID of the process holding a lock, when applicable.
 	OwnerPID int `json:"owner_pid,omitempty"`
 }
+
+// LockValidationErrorResponse is the error payload of dbc sync --locked when
+// the lock file does not match the driver list or the configuration does not
+// accept it. Its code is "lock_validation_failed". Both lists are always
+// present, empty when there is no problem of that kind, and their entries are
+// display text, not a stable format.
+type LockValidationErrorResponse struct {
+	ErrorResponse
+	// Mismatches lists the differences between the lock file and the driver
+	// list, which dbc lock would resolve.
+	Mismatches []string `json:"mismatches"`
+	// Trust lists what the configuration does not accept in the lock file,
+	// such as a signer that it no longer trusts.
+	Trust []string `json:"trust"`
+}

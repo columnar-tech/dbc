@@ -36,6 +36,7 @@ import (
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/fslock"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
+	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
@@ -352,6 +353,31 @@ func jsonErrorCode(err error, fallback string) string {
 		return "checksum_failed"
 	}
 	return fallback
+}
+
+// syncErrorPayload returns the payload of the JSON error envelope of dbc
+// sync for err, whose text must already be redacted. A failed check of dbc
+// sync --locked also lists its problems, each redacted on its own, since err
+// unwraps to the unredacted check.
+func syncErrorPayload(err error) any {
+	var lockedErr *lockedSyncError
+	if errors.As(err, &lockedErr) {
+		return jsonschema.LockValidationErrorResponse{
+			ErrorResponse: jsonschema.ErrorResponse{Code: "lock_validation_failed", Message: err.Error()},
+			Mismatches:    redactItems(lockedErr.mismatches),
+			Trust:         redactItems(lockedErr.trust),
+		}
+	}
+	return jsonschema.ErrorResponse{Code: jsonErrorCode(err, "sync_failed"), Message: err.Error()}
+}
+
+// redactItems returns a redacted copy of items, empty rather than nil.
+func redactItems(items []string) []string {
+	redacted := make([]string, 0, len(items))
+	for _, item := range items {
+		redacted = append(redacted, registryurl.Redact(item, nil))
+	}
+	return redacted
 }
 
 // removeDownload closes a downloaded archive and removes its private directory.
@@ -1007,10 +1033,7 @@ func (s syncModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.status = 1
 		s.err = msg
 		if s.jsonOutput {
-			s.jsonErrorOutput = marshalEnvelope("error", jsonschema.ErrorResponse{
-				Code:    jsonErrorCode(msg, "sync_failed"),
-				Message: msg.Error(),
-			})
+			s.jsonErrorOutput = marshalEnvelope("error", syncErrorPayload(msg))
 			return s, tea.Quit
 		}
 	}
