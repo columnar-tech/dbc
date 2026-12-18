@@ -107,6 +107,49 @@ func TestUnmarshalDriverList(t *testing.T) {
 	}
 }
 
+// A driver list rejects every key that it does not have, before a command
+// could drop the key by writing the list back. An HTTP source keeps its own
+// description of an unknown key. No error shows a value or a quoted key.
+func TestDecodeDriverListRejectsUnknownKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dbc.toml")
+	decode := func(contents string) error {
+		_, err := decodeDriverList(strings.NewReader(contents), path)
+		return err
+	}
+
+	for name, contents := range map[string]string{
+		"v0.3.1": "[drivers.a]\nversion = '>=1.0.0'\nprerelease = 'allow'\n[drivers.b]\n",
+		"every key": "exclude_builtin_registries = true\nplatforms = ['linux_amd64']\n" +
+			"[[registries]]\nurl = 'https://r.test'\nname = 'r'\nsigning_key = false\n" +
+			"[drivers.a]\nversion = '>=1.0.0'\nsource = { type = 'registry', name = 'r' }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, decode(contents))
+		})
+	}
+
+	const secret = "s3cret"
+	for name, tc := range map[string]struct{ contents, want string }{
+		"top level": {"exclude_builtin_registry = true\n[drivers.a]\n", "unknown key exclude_builtin_registry (line 1, column 1)"},
+		"table":     {"[tool.other]\ntoken = '" + secret + "'\n[drivers.a]\n", "unknown key tool.other (line 1, column 2)"},
+		"driver":    {"[drivers.a]\nversions = '=1.0.0'\n", "unknown key drivers.a.versions (line 2, column 1)"},
+		// go-toml leaves the inline table out of the key, but the column is the key's.
+		"registry source": {"[[registries]]\nurl = 'https://r.test'\nname = 'r'\n[drivers.a]\nsource = { type = 'registry', registry = 'r' }\n", "unknown key drivers.a.registry (line 5, column 31)"},
+		"registry":        {"[[registries]]\nurl = 'https://r.test'\nsigning_keey = false\n[drivers.a]\n", "unknown key registries.signing_keey (line 3, column 1)"},
+		"signing key":     {"[signing_keys.k]\ntype = 'openpgp'\npublic_key_path = '" + secret + "'\n[drivers.a]\n", "unknown key signing_keys.k.public_key_path (line 3, column 1)"},
+		"quoted key":      {"'https://u:" + secret + "@r.test' = 1\n[drivers.a]\n", "unknown key <quoted key> (line 1, column 1)"},
+		"HTTP source": {"[drivers.a]\nversion = '=1.0.0'\n[drivers.a.source]\ntype = 'http'\nurl = 'https://h.test/{version}/a_{os}_{arch}.tar.gz'\n'https://u:" + secret + "@x.test' = 1\n",
+			"driver a: an HTTP source has no key <quoted key>; this version of dbc supports type, url, checksum_url, signing_key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := decode(tc.contents)
+			require.ErrorContains(t, err, tc.want)
+			assert.ErrorContains(t, err, path)
+			assert.NotContains(t, err.Error(), secret)
+		})
+	}
+}
+
 func must[T any](v T, err error) T {
 	if err != nil {
 		panic(err)

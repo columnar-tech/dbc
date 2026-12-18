@@ -204,6 +204,79 @@ prerelease = ["not", "a", "string"]
 	}
 }
 
+// Keys that dbc does not know are rejected, at every level, so that a typo
+// such as a missing letter cannot silently keep the built-in registries or
+// the default signing key. The error names each key with its line and
+// column, but never a value, a quoted key or a line of the file.
+func TestLoadConfigRejectsUnknownKeys(t *testing.T) {
+	const secret = "tok3n"
+	common := []struct {
+		name, toml, want string
+	}{
+		{"top level", "exclude_builtin_registry = true\n", "unknown key exclude_builtin_registry (line 1, column 1)"},
+		{"registry", "[[registries]]\nurl = \"https://u:" + secret + "@r.test\"\nsigning_keey = false\n", "unknown key registries.signing_keey (line 3, column 1)"},
+		{"signing key", "[signing_keys.acme]\ntype = \"openpgp\"\npublic_key_path = \"" + secret + "\"\n", "unknown key signing_keys.acme.public_key_path (line 3, column 1)"},
+		{"unknown table", "[mirror]\nurl = \"https://" + secret + ".test\"\n", "unknown key mirror (line 1, column 2)"},
+		{"quoted key", "\"https://u:" + secret + "@r.test\" = 1\n", "unknown key <quoted key> (line 1, column 1)"},
+		{"every key at once", "exclude_builtin_registry = true\n[[registries]]\nurl = \"https://r.test\"\ntitle = \"x\"\n",
+			"unknown keys exclude_builtin_registry (line 1, column 1), registries.title (line 4, column 1); check the spelling, or a newer version of dbc may be required to support them"},
+	}
+	check := func(t *testing.T, err error, want string) {
+		t.Helper()
+		require.ErrorContains(t, err, want)
+		assert.NotContains(t, err.Error(), secret)
+		assert.NotContains(t, err.Error(), "~~~", "no excerpt of the file")
+	}
+
+	t.Run("config.toml", func(t *testing.T) {
+		for _, tc := range append(slices.Clip(common), struct{ name, toml, want string }{
+			"url replacement", "[[network.url_replacements]]\nprefix = \"https://a.test\"\nreplace = \"https://u:" + secret + "@b.test\"\n",
+			"unknown key network.url_replacements.replace (line 3, column 1)",
+		}, struct{ name, toml, want string }{
+			"network", "[[network.url_replacement]]\nprefix = \"https://a.test\"\n", "unknown key network.url_replacement (line 1, column 3)",
+		}, struct{ name, toml, want string }{
+			// The driver list's keys belong to dbc.toml, not to config.toml.
+			"driver list key", "[drivers.foo]\n", "unknown key drivers.foo (line 1, column 2)",
+		}) {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(tc.toml), 0o600))
+				cfg, err := LoadGlobalConfig(dir)
+				check(t, err, tc.want)
+				assert.ErrorContains(t, err, filepath.Join(dir, "config.toml"))
+				assert.Nil(t, cfg)
+			})
+		}
+	})
+
+	t.Run("dbc.toml", func(t *testing.T) {
+		for _, tc := range common {
+			t.Run(tc.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "dbc.toml")
+				require.NoError(t, os.WriteFile(path, []byte(tc.toml), 0o600))
+				cfg, err := LoadProjectConfig(path)
+				check(t, err, tc.want)
+				assert.ErrorContains(t, err, path)
+				assert.Nil(t, cfg)
+			})
+		}
+	})
+
+	t.Run("dbc.toml drivers and platforms are not read", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "dbc.toml")
+		require.NoError(t, os.WriteFile(path, []byte("platforms = [\"linux_amd64\"]\n[drivers.foo]\nversions = \"=1.0.0\"\n[drivers.foo.source]\ntype = \"registry\"\ntitle = \"x\"\n"), 0o600))
+		_, err := LoadProjectConfig(path)
+		require.NoError(t, err)
+	})
+
+	t.Run("dbc.toml network keeps its own error", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "dbc.toml")
+		require.NoError(t, os.WriteFile(path, []byte("[network]\nanything = 1\n"), 0o600))
+		_, err := LoadProjectConfig(path)
+		require.ErrorIs(t, err, ErrProjectNetwork)
+	})
+}
+
 func TestLoadProjectConfigMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dbc.toml")
 	cfg, err := LoadProjectConfig(path)

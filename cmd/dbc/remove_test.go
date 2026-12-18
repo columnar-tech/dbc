@@ -148,6 +148,23 @@ func (suite *SubcommandTestSuite) TestRemoveRejectsInvalidSigningKey() {
 	suite.Equal(content, string(data))
 }
 
+// dbc add and dbc remove reject a driver list with a key that they do not
+// know, instead of dropping the key when they write the list back.
+func (suite *SubcommandTestSuite) TestAddAndRemoveRejectUnknownKeys() {
+	path := filepath.Join(suite.tempdir, "dbc.toml")
+	content := "[tool.other]\nsetting = 1\n\n[drivers.test-driver-1]\nversions = '=1.0.0'\n"
+	suite.Require().NoError(os.WriteFile(path, []byte(content), 0o600))
+
+	out := suite.runCmdErr(RemoveCmd{Path: path, Driver: "test-driver-1"}.GetModelCustom(testBaseModel()))
+	suite.Contains(out, "unknown keys tool.other (line 1, column 2), drivers.test-driver-1.versions (line 5, column 1)")
+	out = suite.runCmdErr(AddCmd{Path: path, Driver: []string{"test-driver-2"}}.GetModelCustom(testBaseModel()))
+	suite.Contains(out, "unknown keys tool.other (line 1, column 2), drivers.test-driver-1.versions (line 5, column 1)")
+
+	data, err := os.ReadFile(path)
+	suite.Require().NoError(err)
+	suite.Equal(content, string(data))
+}
+
 // The signing key settings survive dbc remove writing dbc.toml back.
 func (suite *SubcommandTestSuite) TestRemoveKeepsSigningKeys() {
 	path := filepath.Join(suite.tempdir, "dbc.toml")
