@@ -16,7 +16,7 @@ package jsonschema_test
 
 import (
 	"encoding/json"
-	"slices"
+	"reflect"
 	"testing"
 
 	"github.com/columnar-tech/dbc/internal/jsonschema"
@@ -650,7 +650,7 @@ func TestLockValidationErrorResponse(t *testing.T) {
 		Trust:         []string{},
 	}
 	got := roundTrip(t, v)
-	if got.ErrorResponse != v.ErrorResponse || !slices.Equal(got.Mismatches, v.Mismatches) || got.Trust == nil || len(got.Trust) != 0 {
+	if !reflect.DeepEqual(got, v) {
 		t.Errorf("round-trip mismatch:\n want %+v\n  got %+v", v, got)
 	}
 
