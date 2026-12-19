@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -100,4 +101,27 @@ func TestSetUserAgentSuffixCoversAuthAndDownloads(t *testing.T) {
 	t.Cleanup(func() { os.RemoveAll(filepath.Dir(f.Name())) })
 
 	assert.Equal(t, []string{want, want}, got)
+}
+
+// TestAuthContextSendsUserAgent verifies that the login flow's auth package
+// requests (OpenID discovery, API-key exchange, license fetch) send dbc's
+// User-Agent rather than Go's default.
+func TestAuthContextSendsUserAgent(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("User-Agent")
+		_, _ = w.Write([]byte(`{"access_token": "tok"}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("CI", "true")
+
+	prev := userAgentSuffix
+	t.Cleanup(func() { userAgentSuffix = prev })
+	userAgentSuffix = "my-tool/2.0"
+
+	u, err := url.Parse(srv.URL + "/login")
+	require.NoError(t, err)
+	cred := auth.Credential{Type: auth.TypeApiKey, AuthURI: auth.Uri(*u), ApiKey: "key"}
+	require.NoError(t, cred.Refresh(authContext()))
+	assert.Equal(t, defaultUserAgent()+" CI my-tool/2.0", got)
 }

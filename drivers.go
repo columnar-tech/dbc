@@ -176,6 +176,8 @@ func makereq(u string) (resp *http.Response, err error) {
 
 	ensureSetup()
 	hc := registryClient(getHTTPClient(), router, uri, mid, uid.String())
+	// Token refreshes and license fetches send dbc's User-Agent too.
+	authCtx := auth.ContextWithHTTPClient(context.Background(), getHTTPClient())
 
 	cred, err := auth.GetCredentials(uri)
 	if err != nil && !os.IsNotExist(err) {
@@ -203,9 +205,9 @@ func makereq(u string) (resp *http.Response, err error) {
 			// fetch the trial license. This will be a no-op if they have
 			// a license saved already, and if they haven't started their
 			// trial or it is expired, then this will silently fail.
-			_ = auth.FetchColumnarLicense(context.Background(), cred)
+			_ = auth.FetchColumnarLicense(authCtx, cred)
 		}
-		token = cred.GetAuthToken(context.Background())
+		token = cred.GetAuthToken(authCtx)
 	}
 
 	req, err := buildLegacyReq(token)
@@ -219,10 +221,10 @@ func makereq(u string) (resp *http.Response, err error) {
 
 	if resp.StatusCode == http.StatusUnauthorized && cred != nil {
 		resp.Body.Close()
-		if err := cred.RefreshAndPersist(context.Background()); err != nil {
+		if err := cred.RefreshAndPersist(authCtx); err != nil {
 			return nil, fmt.Errorf("failed to refresh auth token: %w", err)
 		}
-		retryReq, retryErr := buildLegacyReq(cred.GetAuthToken(context.Background()))
+		retryReq, retryErr := buildLegacyReq(cred.GetAuthToken(authCtx))
 		if retryErr != nil {
 			return nil, fmt.Errorf("failed to build retry request: %w", retryErr)
 		}
