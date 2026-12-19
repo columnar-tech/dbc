@@ -52,6 +52,8 @@ url = "https://my-registry.example.com"
 name = "my-registry"
 ```
 
+dbc rejects [unknown keys](../reference/driver_list.md#unknown-keys) in `config.toml` and `dbc.toml` so that a typo such as `exclude_builtin_registry` cannot silently leave the built-in registries enabled.
+
 ### Priority and conflicts
 
 dbc uses the registries in this order, highest priority first:

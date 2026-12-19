@@ -477,7 +477,7 @@ func (suite *SubcommandTestSuite) TestSyncHTTPSourceChecksTheLockFirst() {
 func (suite *SubcommandTestSuite) TestHTTPSourceDeclaration() {
 	f := newHTTPFiles(suite.T())
 	for name, tc := range map[string]struct{ version, url, source, want string }{
-		"unknown key":   {"=1.0.0", f.URL, "signing_key = false\ntargets = {}\n", `an HTTP source has no key "targets"`},
+		"unknown key":   {"=1.0.0", f.URL, "signing_key = false\ntargets = {}\n", `unknown key at line 7, column 1;`},
 		"not exact":     {">=1.0.0", f.URL, "signing_key = false\n", "needs an exact version"},
 		"prerelease":    {"=1.0.0", f.URL, "signing_key = false\n", "prerelease does not apply"},
 		"http checksum": {"=1.0.0", "https://example.invalid", "checksum_url = 'http://example.invalid/SHA256SUMS'\n", "checksum_url must use https"},

@@ -31,6 +31,7 @@ import (
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/columnar-tech/dbc/internal/resolution"
+	"github.com/columnar-tech/dbc/internal/tomlconfig"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -61,18 +62,29 @@ type DriversList struct {
 
 // decodeDriverList decodes a driver list read from the file at path and
 // checks its registry configuration, so that a command never works with,
-// or writes back, registries or signing keys that are invalid.
+// or writes back, registries or signing keys that are invalid. A key that
+// dbc does not know is an error, so that a command does not drop it when it
+// writes the list back. Every error names path once, so callers do not add
+// it again.
 func decodeDriverList(r io.Reader, path string) (DriversList, error) {
+	list, err := decodeDriverListAt(r, path)
+	if err != nil {
+		return DriversList{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return list, nil
+}
+
+func decodeDriverListAt(r io.Reader, path string) (DriversList, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return DriversList{}, err
 	}
 	var list DriversList
-	if err := toml.Unmarshal(data, &list); err != nil {
+	if err := tomlconfig.Unmarshal(data, &list); err != nil {
 		return DriversList{}, err
 	}
 	if err := decodeHTTPSources(data, &list); err != nil {
-		return DriversList{}, fmt.Errorf("%s: %w", path, err)
+		return DriversList{}, err
 	}
 	list.path = path
 	if abs, err := filepath.Abs(path); err == nil {
@@ -80,7 +92,7 @@ func decodeDriverList(r io.Reader, path string) (DriversList, error) {
 	}
 	if project := list.projectConfig(); project != nil {
 		if err := project.Validate(); err != nil {
-			return DriversList{}, fmt.Errorf("%s: %w", path, err)
+			return DriversList{}, err
 		}
 	}
 	return list, nil
@@ -256,7 +268,7 @@ func readDriverListFromCWD() (*DriversList, error) {
 
 	list, err := decodeDriverList(f, p)
 	if err != nil {
-		return nil, fmt.Errorf("error decoding driver list at %s: %w", p, err)
+		return nil, fmt.Errorf("error decoding driver list: %w", err)
 	}
 	return &list, nil
 }
@@ -327,7 +339,10 @@ func decodeHTTPSources(data []byte, list *DriversList) error {
 		}
 		for _, key := range slices.Sorted(maps.Keys(d.Source)) {
 			if !slices.Contains(httpSourceKeys, key) {
-				return fmt.Errorf("driver %s: an HTTP source has no key %q; this version of dbc supports %s, and a newer version of dbc may be required",
+				// Strict decoding has already rejected unknown keys, so only a
+				// key of another source type gets here. dbc defines it, so it
+				// can be shown, unlike an unknown key.
+				return fmt.Errorf("driver %s: an HTTP source cannot set %s, only %s",
 					name, key, strings.Join(httpSourceKeys, ", "))
 			}
 		}
@@ -361,7 +376,7 @@ func GetDriverList(fname string) ([]dbc.PkgInfo, error) {
 	defer f.Close()
 	m, err := decodeDriverList(f, fname)
 	if err != nil {
-		return nil, fmt.Errorf("error decoding driver list %s: %w", fname, err)
+		return nil, fmt.Errorf("error decoding driver list: %w", err)
 	}
 
 	if m.Network != nil {

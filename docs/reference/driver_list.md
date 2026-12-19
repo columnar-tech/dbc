@@ -225,3 +225,24 @@ rejected.
 Optional. When `true`, dbc's built-in registries are not used; the registries configured in this file and in the global `config.toml` still are. When omitted or `false`, the built-in registries are used unless the global `config.toml` sets `exclude_builtin_registries = true`, which a driver list cannot override. dbc warns when a driver list sets `false` while the global `config.toml` excludes the built-in registries.
 
 See [Configuring registries](../concepts/driver_registry.md#configuring-registries) for the full priority order across project, global, and built-in registries.
+
+## Unknown keys
+
+{{ since_version('v0.4.0') }}
+
+dbc rejects unknown keys at any level of `dbc.toml`. In this example, line 2 uses `versions` instead of `version`.
+
+```toml
+[drivers.mysql]
+versions = "1.0.0"
+```
+
+Running `dbc sync` in `/project` produces this error.
+
+```text
+Error: /project/dbc.toml: unknown key at line 2, column 1; check the spelling, or a newer version of dbc may be required to support it
+```
+
+The error shows the line and column of each unknown key. It omits key names and values because either could contain sensitive information.
+
+Earlier versions of dbc ignored unknown keys. When upgrading, correct any misspellings and remove unsupported keys.

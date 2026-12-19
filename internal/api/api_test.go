@@ -507,6 +507,16 @@ func TestNewClientRegistryConfigPrecedence(t *testing.T) {
 			want: defaults,
 		},
 		{
+			name:       "unknown key in global",
+			globalTOML: "exclude_builtin_registry = true\n",
+			wantErr:    "unknown key at line 1, column 1;",
+		},
+		{
+			name:        "unknown key in project",
+			projectTOML: "[[registries]]\nurl = \"https://project.test\"\nsigning_keey = false\n",
+			wantErr:     "unknown key at line 3, column 1;",
+		},
+		{
 			name:       "zero value loads global",
 			globalTOML: globalTOML,
 			want:       append([]api.Registry{global}, defaults...),

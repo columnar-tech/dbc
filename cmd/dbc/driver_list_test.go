@@ -107,6 +107,94 @@ func TestUnmarshalDriverList(t *testing.T) {
 	}
 }
 
+// A driver list rejects every key that it does not have, before a command
+// could drop the key by writing the list back. The error gives the line and
+// column of each key, but never its name, the names of the tables that hold
+// it or a value. An HTTP source rejects a key of another source type, again
+// without showing it.
+func TestDecodeDriverListRejectsUnknownKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dbc.toml")
+	decode := func(contents string) error {
+		_, err := decodeDriverList(strings.NewReader(contents), path)
+		return err
+	}
+
+	for name, contents := range map[string]string{
+		"v0.3.1": "[drivers.a]\nversion = '>=1.0.0'\nprerelease = 'allow'\n[drivers.b]\n",
+		"every key": "exclude_builtin_registries = true\nplatforms = ['linux_amd64']\n" +
+			"[[registries]]\nurl = 'https://r.test'\nname = 'r'\nsigning_key = false\n" +
+			"[drivers.a]\nversion = '>=1.0.0'\nsource = { type = 'registry', name = 'r' }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, decode(contents))
+		})
+	}
+
+	const secret = "s3cret"
+	const httpSource = "[drivers.a]\nversion = '=1.0.0'\n[drivers.a.source]\ntype = 'http'\nurl = 'https://h.test/{version}/a_{os}_{arch}.tar.gz'\n"
+	for name, tc := range map[string]struct {
+		contents, want string
+		hidden         []string
+	}{
+		"top level":           {"exclude_builtin_registry = true\n[drivers.a]\n", "unknown key at line 1, column 1;", []string{"exclude_builtin_registry"}},
+		"table":               {"[tool.other]\ntoken = '" + secret + "'\n[drivers.a]\n", "unknown key at line 1, column 2;", []string{"tool", "other"}},
+		"driver":              {"[drivers.secretDriver42]\nversions = '=1.0.0'\n", "unknown key at line 2, column 1;", []string{"secretDriver42", "versions"}},
+		"registry source":     {"[[registries]]\nurl = 'https://r.test'\nname = 'r'\n[drivers.a]\nsource = { type = 'registry', registry = 'r' }\n", "unknown key at line 5, column 31;", []string{"registry ="}},
+		"registry":            {"[[registries]]\nurl = 'https://r.test'\nsigning_keey = false\n[drivers.a]\n", "unknown key at line 3, column 1;", []string{"signing_keey"}},
+		"signing key":         {"[signing_keys.k]\ntype = 'openpgp'\npublic_key_path = '" + secret + "'\n[drivers.a]\n", "unknown key at line 3, column 1;", []string{"public_key_path"}},
+		"bare token-like key": {"secretToken123 = 1\n[drivers.a]\n", "unknown key at line 1, column 1;", []string{"secretToken123"}},
+		"quoted key":          {"'https://u:" + secret + "@r.test' = 1\n[drivers.a]\n", "unknown key at line 1, column 1;", []string{"r.test"}},
+		"every key at once": {"exclude_builtin_registry = true\n[drivers.a]\nversions = '1'\n",
+			"unknown keys at line 1, column 1 and line 3, column 1; check the spelling, or a newer version of dbc may be required to support them", nil},
+		"HTTP source unknown key": {httpSource + "'https://u:" + secret + "@x.test' = 1\n", "unknown key at line 6, column 1;", []string{"x.test"}},
+		"HTTP source registry key": {httpSource + "name = 'r'\n",
+			"driver a: an HTTP source cannot set name, only type, url, checksum_url, signing_key", []string{"name ="}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := decode(tc.contents)
+			require.ErrorContains(t, err, tc.want)
+			assert.ErrorContains(t, err, path)
+			_, msg, found := strings.Cut(err.Error(), ".toml: ")
+			require.True(t, found, err.Error())
+			for _, hidden := range append([]string{secret}, tc.hidden...) {
+				assert.NotContains(t, msg, hidden)
+			}
+		})
+	}
+}
+
+// Every way of reading a driver list names its file once in an error, for
+// each kind of error that decoding it can report.
+func TestDriverListErrorsNameTheFileOnce(t *testing.T) {
+	for name, contents := range map[string]string{
+		"TOML syntax":      "[drivers\n",
+		"unknown key":      "[drivers.a]\nversions = '1'\n",
+		"HTTP source":      "[drivers.a]\nversion = '>=1.0.0'\nsource = { type = 'http', url = 'https://h.test/a.tar.gz' }\n",
+		"registry setting": "[[registries]]\nurl = ''\n[drivers.a]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "dbc.toml")
+			require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+			once := func(t *testing.T, err error) {
+				t.Helper()
+				require.Error(t, err)
+				assert.Equal(t, 1, strings.Count(err.Error(), "dbc.toml"), err.Error())
+			}
+
+			_, err := decodeDriverList(strings.NewReader(contents), path)
+			once(t, err)
+			_, err = openAndDecodeDriverList(path)
+			once(t, err)
+			_, err = GetDriverList(path)
+			once(t, err)
+			t.Chdir(dir)
+			_, err = readDriverListFromCWD()
+			once(t, err)
+		})
+	}
+}
+
 func must[T any](v T, err error) T {
 	if err != nil {
 		panic(err)

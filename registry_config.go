@@ -25,7 +25,7 @@ import (
 	"strings"
 
 	"github.com/columnar-tech/dbc/internal/registryurl"
-	"github.com/pelletier/go-toml/v2"
+	"github.com/columnar-tech/dbc/internal/tomlconfig"
 )
 
 // RegistryEntry is a single registry declared in a global config.toml or a
@@ -137,20 +137,20 @@ type ProjectConfig struct {
 }
 
 // LoadGlobalConfig reads config.toml from configDir. It returns (nil, nil) if
-// the file does not exist; every entry is validated.
+// the file does not exist; every entry is validated, and a key that dbc does
+// not know is an error.
 func LoadGlobalConfig(configDir string) (*GlobalConfig, error) {
 	configPath := filepath.Join(configDir, "config.toml")
-	f, err := os.Open(configPath)
+	data, err := os.ReadFile(configPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	defer f.Close()
 
 	var cfg GlobalConfig
-	if err := toml.NewDecoder(f).Decode(&cfg); err != nil {
+	if err := tomlconfig.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("invalid %s: %w", configPath, err)
 	}
 	cfg.Path = absPath(configPath)
@@ -174,23 +174,27 @@ var ErrProjectNetwork = errors.New("network settings are only read from the user
 // LoadProjectConfig reads only the registry configuration (registries,
 // exclude_builtin_registries and signing_keys) from a project's dbc.toml, leaving
 // driver specifications to the caller. Missing files and malformed entries
-// are errors.
+// are errors. So is a key that dbc does not know, except within drivers and
+// platforms, which are not read.
 //
 // Pass the result to WithProjectConfig.
 func LoadProjectConfig(path string) (*ProjectConfig, error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open %s: %w", path, err)
 	}
-	defer f.Close()
 
+	// The keys at the top level are those of a driver list, which dbc's
+	// command line reads; drivers and platforms are only recognized.
 	var cfg struct {
 		Registries               []RegistryEntry                 `toml:"registries"`
 		ExcludeBuiltinRegistries bool                            `toml:"exclude_builtin_registries"`
 		SigningKeys              map[string]SigningKeyDefinition `toml:"signing_keys"`
+		Platforms                any                             `toml:"platforms"`
+		Drivers                  any                             `toml:"drivers"`
 		Network                  map[string]any                  `toml:"network"`
 	}
-	if err := toml.NewDecoder(f).Decode(&cfg); err != nil {
+	if err := tomlconfig.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("invalid %s: %w", path, err)
 	}
 	if cfg.Network != nil {
