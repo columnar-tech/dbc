@@ -25,6 +25,7 @@ import (
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
+	"github.com/columnar-tech/dbc/internal/registryindex"
 	"github.com/columnar-tech/dbc/internal/resolution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,6 +87,37 @@ func TestPlanLocksVersionWithoutHostBuild(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "1.0.0", planned[0].Entry.Version)
 	assert.Len(t, planned[0].Entry.Artifacts, 2)
+}
+
+// TestPlanKeepsYankStatusWithoutHostBuild pins that a package planned
+// without the host build still carries the yank status that the index gives
+// the selected version.
+func TestPlanKeepsYankStatusWithoutHostBuild(t *testing.T) {
+	f := hostlessPlanFixture(t, "macos_amd64", true)
+	f.useIndex(func() (dbc.Index, error) {
+		index, err := f.defaultIndex()
+		if err != nil {
+			return nil, err
+		}
+		drivers := registryindex.Entries(index)
+		for i := range drivers {
+			if drivers[i].Path != "alpha" {
+				continue
+			}
+			for j := range drivers[i].PkgInfo {
+				if drivers[i].PkgInfo[j].Version.String() == "1.1.0" {
+					drivers[i].PkgInfo[j].Yanked, drivers[i].PkgInfo[j].YankReason = true, "Broken."
+				}
+			}
+		}
+		return registryindex.New(drivers, 1, nil), nil
+	})
+	planned, _, err := f.planner.plan(listOf(map[string]driverSpec{"alpha": {Version: constraint(t, "=1.1.0")}}), parsedLockFile{})
+	require.NoError(t, err)
+	require.Len(t, planned, 1)
+	assert.False(t, planned[0].hasHostPackage())
+	assert.True(t, planned[0].Package.Yanked)
+	assert.Equal(t, "Broken.", planned[0].Package.YankReason)
 }
 
 // TestPlanWithoutHostBuildNeedsAPublishedHash pins that no archive of another

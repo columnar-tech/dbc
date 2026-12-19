@@ -280,6 +280,13 @@ type PkgInfo struct {
 	// "sha256:" prefix) of the package archive as published by the registry.
 	// It is empty when the registry did not publish a hash for this package.
 	ArchiveSHA256 string
+
+	// Yanked and YankReason report the registry's yank status and reason for
+	// this version. For packages built without reading an index, such as from
+	// a lock file or an installed manifest, the zero value means the status
+	// is unknown.
+	Yanked     bool
+	YankReason string
 }
 
 // DownloadPackage saves the package archive to a file in a private temporary
@@ -471,8 +478,46 @@ type pkgEntry struct {
 }
 
 type pkginfo struct {
-	Version  *semver.Version `yaml:"version"`
-	Packages []pkgEntry      `yaml:"packages"`
+	Version    *semver.Version `yaml:"version"`
+	Packages   []pkgEntry      `yaml:"packages"`
+	Yanked     bool            `yaml:"-"`
+	YankReason string          `yaml:"-"`
+}
+
+// UnmarshalYAML decodes a version record of a registry index. Like the
+// deprecation fields of a driver entry, a malformed yank field cannot make
+// the whole index unreadable.
+func (p *pkginfo) UnmarshalYAML(value *yaml.Node) error {
+	type plain pkginfo // drops this method
+	record := struct {
+		plain      `yaml:",inline"`
+		Yanked     registryBool `yaml:"yanked"`
+		YankReason registryText `yaml:"yank_reason"`
+	}{plain(*p), registryBool(p.Yanked), registryText(p.YankReason)}
+	if err := value.Decode(&record); err != nil {
+		return err
+	}
+	*p = pkginfo(record.plain)
+	p.Yanked = bool(record.Yanked)
+	p.YankReason = string(record.YankReason)
+	return nil
+}
+
+// versionInfo exports a version record.
+func (p pkginfo) versionInfo() VersionInfo {
+	pkgs := make([]PackageInfo, 0, len(p.Packages))
+	for _, pkg := range p.Packages {
+		pkgs = append(pkgs, PackageInfo{
+			Platform: pkg.PlatformTuple,
+			URL:      pkg.URL,
+		})
+	}
+	return VersionInfo{
+		Version:    p.Version,
+		Packages:   pkgs,
+		Yanked:     p.Yanked,
+		YankReason: p.YankReason,
+	}
 }
 
 func (p pkginfo) hasBuildFor(target resolution.Target) bool {
@@ -532,6 +577,8 @@ func (d Driver) packageForVersion(selected pkginfo, target resolution.Target, pl
 		PlatformTuple: pkg.PlatformTuple,
 		Path:          uri,
 		ArchiveSHA256: pkg.Hash.digest,
+		Yanked:        selected.Yanked,
+		YankReason:    selected.YankReason,
 	}, nil
 }
 
@@ -775,14 +822,7 @@ func (d Driver) MaxVersion() (VersionInfo, bool) {
 	p := slices.MaxFunc(d.PkgInfo, func(a, b pkginfo) int {
 		return a.Version.Compare(b.Version)
 	})
-	pkgs := make([]PackageInfo, 0, len(p.Packages))
-	for _, pkg := range p.Packages {
-		pkgs = append(pkgs, PackageInfo{
-			Platform: pkg.PlatformTuple,
-			URL:      pkg.URL,
-		})
-	}
-	return VersionInfo{Version: p.Version, Packages: pkgs}, true
+	return p.versionInfo(), true
 }
 
 // PackageInfo holds the platform and raw URL string for a single package entry.
@@ -796,6 +836,19 @@ type PackageInfo struct {
 type VersionInfo struct {
 	Version  *semver.Version
 	Packages []PackageInfo
+
+	// Yanked is true when the registry marks this version record as yanked
+	// to discourage new installations. It applies to every package of the
+	// version in that registry. Only a boolean of the YAML 1.2 core schema is
+	// recognized. Any other value, such as the quoted string "true", is read
+	// as false. For a VersionInfo built without reading an index, the zero
+	// value means the status is unknown.
+	Yanked bool
+	// YankReason is the registry's optional plain-text reason for the yank.
+	// It is empty when the registry gives none, and it has no effect unless
+	// Yanked is true. A number or a boolean is read as its text, and a list
+	// or a mapping is read as empty.
+	YankReason string
 }
 
 // AllVersions returns all version/package entries for the driver as exported
@@ -805,17 +858,7 @@ type VersionInfo struct {
 func (d Driver) AllVersions() []VersionInfo {
 	result := make([]VersionInfo, 0, len(d.PkgInfo))
 	for _, pi := range d.PkgInfo {
-		pkgs := make([]PackageInfo, 0, len(pi.Packages))
-		for _, p := range pi.Packages {
-			pkgs = append(pkgs, PackageInfo{
-				Platform: p.PlatformTuple,
-				URL:      p.URL,
-			})
-		}
-		result = append(result, VersionInfo{
-			Version:  pi.Version,
-			Packages: pkgs,
-		})
+		result = append(result, pi.versionInfo())
 	}
 	return result
 }

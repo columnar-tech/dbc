@@ -36,6 +36,14 @@ drivers:
             hash: sha256:3320bb08fa1654bfbd41a8fde4043785e9859efda3fb0d7bd0469788984a7da2
           - platform: macos_arm64
             url: example/1.1.0/example_macos_arm64-1.1.0.tar.gz
+      - version: v1.0.0
+        yanked: true
+        yank_reason: Fails to connect over TLS. Use v1.1.0 instead.
+        packages:
+          - platform: linux_amd64
+            url: example/1.0.0/example_linux_amd64-1.0.0.tar.gz
+          - platform: macos_arm64
+            url: example/1.0.0/example_macos_arm64-1.0.0.tar.gz
   - name: Old Example
     description: The previous ADBC driver for the Example database
     license: Apache-2.0
@@ -49,7 +57,7 @@ drivers:
             url: old-example/0.9.0/old-example_linux_amd64-0.9.0.tar.gz
 ```
 
-dbc ignores fields that it does not know, so a registry can add fields for its own tools, and older versions of dbc can read an index that uses fields added later. A value of the wrong type, such as a list for `version`, can make the whole index unreadable. [`deprecated`](#deprecated), [`deprecation_message`](#deprecation_message) and [`hash`](#hash) are exceptions, as described in their sections.
+dbc ignores fields that it does not know, so a registry can add fields for its own tools, and older versions of dbc can read an index that uses fields added later. A value of the wrong type, such as a list for `version`, can make the whole index unreadable. [`deprecated`](#deprecated), [`deprecation_message`](#deprecation_message), [`yanked`](#yanked), [`yank_reason`](#yank_reason) and [`hash`](#hash) are exceptions, as described in their sections.
 
 ## Top level
 
@@ -110,6 +118,22 @@ Required. The [SemVer](https://semver.org) version, with or without a leading `v
 ### `packages`
 
 The [platform packages](#platform-packages) of this version, one for each platform.
+
+### `yanked`
+
+{{ since_version('v0.4.0') }}
+
+Optional. Set `yanked` to `true` to discourage new installations of a broken release. The flag applies to every platform package for this version in this registry. dbc reads it like [`deprecated`](#deprecated): only `true`, `True` and `TRUE` mark the version as yanked. Any other value, such as the quoted string `"true"`, is read as `false`, like an omitted one, and the rest of the index stays readable.
+
+A yank applies only to this registry's record. The same version of the same `path` in another registry has its own status.
+
+The Go API exposes this flag on `VersionInfo.Yanked` and `PkgInfo.Yanked`. The CLI does not act on it yet and still installs yanked versions. Versions of dbc before v0.4.0 ignore it.
+
+### `yank_reason`
+
+{{ since_version('v0.4.0') }}
+
+Optional. A plain-text reason for users, such as the version to use instead. It has no effect unless `yanked` is `true`. A number or a boolean is read as written. A list or a mapping is ignored.
 
 ## Platform packages
 
