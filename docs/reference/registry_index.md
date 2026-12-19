@@ -93,7 +93,7 @@ Optional. The URL of the driver's documentation, opened by `dbc docs`.
 
 {{ since_version('v0.4.0') }}
 
-Optional. `true` marks the driver as deprecated in this registry. dbc recognizes only the booleans of the YAML 1.2 core schema: `true`, `True` and `TRUE`, or `false`, `False` and `FALSE`. Any other value is read as `false`, like an omitted one, and the rest of the index stays readable. This includes a quoted string such as `"true"`, a word such as `yes` or `on`, and a number such as `1`.
+Optional. `true` marks the driver as deprecated in this registry. dbc recognizes only the booleans of the YAML 1.2 core schema: `true`, `True` and `TRUE`, or `false`, `False` and `FALSE`. Any other value is read as `false`, like an omitted one, and the rest of the index stays readable. This includes a quoted string such as `"true"`, a word such as `yes` or `on`, and a number such as `1`. Validate the index before publishing it, for example in CI, because dbc gives no warning if you mistype the flag.
 
 Deprecation is a notice for users, for example that a driver was renamed or will no longer be published. It does not change which registry or version dbc chooses, and it applies only to this registry's entry. The same `path` in another registry is not deprecated by it.
 
@@ -125,7 +125,7 @@ The [platform packages](#platform-packages) of this version, one for each platfo
 
 {{ since_version('v0.4.0') }}
 
-Optional. Set `yanked` to `true` to discourage new installations of a broken release. The flag applies to every platform package for this version in this registry. dbc reads it like [`deprecated`](#deprecated): only `true`, `True` and `TRUE` mark the version as yanked. Any other value, such as the quoted string `"true"`, is read as `false`, like an omitted one, and the rest of the index stays readable.
+Optional. Set `yanked` to `true` to discourage new installations of a broken release. The flag applies to every platform package for this version in this registry. dbc reads it like [`deprecated`](#deprecated): only `true`, `True` and `TRUE` mark the version as yanked. Any other value, such as the quoted string `"true"`, is read as `false`, like an omitted one, and the rest of the index stays readable. Validate the index before publishing it, because a typo in `yanked` can let dbc select the version even for an unpinned install.
 
 A yank applies only to this registry's record. The same version of the same `path` in another registry has its own status.
 
