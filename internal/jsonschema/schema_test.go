@@ -643,6 +643,47 @@ func TestErrorResponse_OmitemptyAbsent(t *testing.T) {
 	}
 }
 
+func TestLockValidationErrorResponse(t *testing.T) {
+	v := jsonschema.LockValidationErrorResponse{
+		ErrorResponse: jsonschema.ErrorResponse{Code: "lock_validation_failed", Message: "msg"},
+		Mismatches:    []string{"driver a is in the driver list but not in the lock file"},
+		Trust:         []string{},
+	}
+	got := roundTrip(t, v)
+	if !reflect.DeepEqual(got, v) {
+		t.Errorf("round-trip mismatch:\n want %+v\n  got %+v", v, got)
+	}
+
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"code":       `"lock_validation_failed"`,
+		"message":    `"msg"`,
+		"mismatches": `["driver a is in the driver list but not in the lock file"]`,
+		"trust":      `[]`,
+	}
+	if len(m) != len(want) {
+		t.Errorf("keys = %v, want the fields of ErrorResponse and both lists at the top level", m)
+	}
+	for k, v := range want {
+		if string(m[k]) != v {
+			t.Errorf("%s = %s, want %s", k, m[k], v)
+		}
+	}
+
+	// A reader of ErrorResponse still reads the code and message.
+	var plain jsonschema.ErrorResponse
+	if err := json.Unmarshal(b, &plain); err != nil || plain != v.ErrorResponse {
+		t.Errorf("as ErrorResponse: %+v, %v", plain, err)
+	}
+}
+
 func TestSyncedDriver(t *testing.T) {
 	v := jsonschema.SyncedDriver{Name: "snowflake", Version: "1.0.0"}
 	got := roundTrip(t, v)
