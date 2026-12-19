@@ -92,7 +92,7 @@ func (t *Credential) Refresh(ctx context.Context) error {
 		}
 		req.Header.Set("Authorization", "Bearer "+t.ApiKey)
 
-		rsp, err := http.DefaultClient.Do(req)
+		rsp, err := httpClient(ctx).Do(req)
 		if err != nil {
 			return fmt.Errorf("apikey refresh: %w", err)
 		}
@@ -592,7 +592,7 @@ func FetchColumnarLicense(ctx context.Context, cred *Credential) error {
 	}
 
 	req.Header.Add("authorization", "Bearer "+authToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient(ctx).Do(req)
 	if err != nil {
 		return err
 	}
