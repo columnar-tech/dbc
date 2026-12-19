@@ -527,7 +527,10 @@ func (p *syncPlanner) fromLock(name string, d lockedDriver, v *semver.Version) (
 		return plannedDriver{}, fmt.Errorf("driver %s: %w", name, redactRegistryError(err, p.registries, bound.BaseURL))
 	}
 	d.Artifacts = append(slices.Clone(d.Artifacts), art)
-	return plannedDriver{Name: name, Entry: d, Package: pkg, Signer: signer}, nil
+	// The index was fetched to complete the entry anyway, so it can tell
+	// whether the locked version is yanked. The lock keeps the version.
+	return plannedDriver{Name: name, Entry: d, Package: pkg, Signer: signer,
+		notices: lockedVersionNotices(name, drv, v, p.registries)}, nil
 }
 
 // undeclaredHostError reports that the current platform is not among the
@@ -622,7 +625,8 @@ func (p *syncPlanner) relock(name string, d lockedDriver, v *semver.Version) (pd
 		return plannedDriver{}, nil, fmt.Errorf("driver %s: %w", name, redactRegistryError(err, p.registries, bound.BaseURL))
 	}
 	d.Artifacts = artifacts
-	return plannedDriver{Name: name, Entry: d, Package: current, ArchiveSize: size, Signer: signer, Unmeasured: unmeasured}, nil, nil
+	return plannedDriver{Name: name, Entry: d, Package: current, ArchiveSize: size, Signer: signer, Unmeasured: unmeasured,
+		notices: lockedVersionNotices(name, drv, v, p.registries)}, nil, nil
 }
 
 // queryCompletionError reports that a lock entry has no artifact for targets

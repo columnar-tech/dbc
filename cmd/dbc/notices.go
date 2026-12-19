@@ -20,14 +20,19 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
 	"github.com/columnar-tech/dbc/internal/registryurl"
+	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
 const (
 	noticeDriverDeprecated = "driver_deprecated"
 	noticeVersionYanked    = "version_yanked"
+	// noticeInstalledVersionYanked is about the version that dbc upgrade
+	// finds installed, not the one it would install.
+	noticeInstalledVersionYanked = "installed_version_yanked"
 
 	// maxRegistryTextRunes limits a message that a registry index provides.
 	maxRegistryTextRunes = 500
@@ -70,6 +75,23 @@ func withRegistryText(message, text string, configured func() ([]dbc.Registry, e
 		return message
 	}
 	return message + ": " + text
+}
+
+// lockedVersionNotices is selectionNotices for version v of drv, a driver
+// entry read from an index to complete a lock entry: the lock keeps v. It
+// takes the first record of v: both callers get drv from
+// findLockedVersionDriver, which has already rejected a version that the
+// registry lists more than once, whatever the yank status of the records.
+func lockedVersionNotices(name string, drv dbc.Driver, v *semver.Version, configured func() ([]dbc.Registry, error)) []jsonschema.Notice {
+	var yanked bool
+	var reason string
+	for _, record := range drv.AllVersions() {
+		if resolution.SameVersion(record.Version, v) {
+			yanked, reason = record.Yanked, record.YankReason
+			break
+		}
+	}
+	return selectionNotices(name, drv, v.String(), yanked, reason, configured)
 }
 
 // packageNotices is selectionNotices for a package resolved from an index.

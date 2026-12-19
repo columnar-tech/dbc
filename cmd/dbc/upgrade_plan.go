@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/columnar-tech/dbc/internal/jsonschema"
 	"github.com/columnar-tech/dbc/internal/registryindex"
 	"github.com/columnar-tech/dbc/internal/registryurl"
+	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
 const (
@@ -184,7 +186,50 @@ func (p *upgradePlanner) resolve(item upgradeItem, installed config.InstalledIns
 			return item.withStatus(upgradeSkipped, "unsigned_credentials", "Reinstall explicitly to select an unsigned registry that uses credentials or a query")
 		}
 	}
-	return p.selectCandidate(item, installed, scoped, want, false)
+	item = p.selectCandidate(item, installed, scoped, want, false)
+	return p.withInstalledNotices(item, installed, scoped)
+}
+
+// withInstalledNotices adds a notice when the installed version is yanked in
+// the registry it was installed from, as the already fetched indexes show it:
+// only an entry of the recorded registry, with the same path and the complete
+// installed version, counts. The candidate's own notices cover a candidate
+// that is the installed version from the same registry; the same version
+// from another registry with the same signer can have another yank status.
+// The plan does not change: dbc upgrade never moves to an older version.
+// The registry is the one that installed.Request records, since a planned
+// update replaces the request's source with the candidate's registry.
+func (p *upgradePlanner) withInstalledNotices(item upgradeItem, installed config.InstalledInstallationRequest, scoped []dbc.Registry) upgradeItem {
+	if installed.Version == nil || installed.Request == nil {
+		return item
+	}
+	origin := installed.Request.Source.URL
+	if item.row.CandidateVersion == installed.Version.String() && item.row.Source == origin {
+		return item
+	}
+	index, err := p.indexes.merged(scoped)
+	if err != nil {
+		// selectCandidate has already reported this failure for the item.
+		return item
+	}
+	for _, drv := range registryindex.Entries(index) {
+		if drv.Path != item.row.Driver || drv.Registry == nil {
+			continue
+		}
+		source, err := config.NewRegistryInstallationSource(drv.Registry.BaseURL)
+		if err != nil || source.URL != origin {
+			continue
+		}
+		for _, v := range drv.AllVersions() {
+			if !v.Yanked || !resolution.SameVersion(v.Version, installed.Version) {
+				continue
+			}
+			message := fmt.Sprintf("installed version %s of driver %s is yanked in %s", installed.Version, item.row.Driver, noticeRegistry(drv.Registry, p.registries))
+			item.row.Notices = append(item.row.Notices, registryNotice(noticeInstalledVersionYanked, message, v.YankReason, p.registries))
+			return item
+		}
+	}
+	return item
 }
 
 func (p *upgradePlanner) selectCandidate(item upgradeItem, installed config.InstalledInstallationRequest, scoped []dbc.Registry, want recordedSigner, legacy bool) upgradeItem {
