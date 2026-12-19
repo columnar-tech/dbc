@@ -100,6 +100,9 @@ func (c AddCmd) GetModel() tea.Model {
 type addDoneMsg struct {
 	result       string
 	resolvedPath string
+	// notices holds the registry's notices for each requested driver, in
+	// the order of the requests.
+	notices [][]jsonschema.Notice
 }
 
 type addModel struct {
@@ -113,6 +116,9 @@ type addModel struct {
 	list         DriversList
 	result       string
 	resolvedPath string
+	// notices holds the registry's notices for each requested driver, in
+	// the order of the requests.
+	notices [][]jsonschema.Notice
 }
 
 func (m addModel) Init() tea.Cmd {
@@ -192,6 +198,7 @@ func (m addModel) Init() tea.Cmd {
 			registries: m.getRegistries, registryIndex: m.getRegistryIndex, noRegistries: errNoRegistries,
 		}
 		var registryNotice string
+		notices := make([][]jsonschema.Notice, len(specs))
 
 		if m.list.Drivers == nil {
 			m.list.Drivers = make(map[string]driverSpec)
@@ -272,6 +279,7 @@ func (m addModel) Init() tea.Cmd {
 			if warning := registryWarning(selected, m.getRegistries); warning != "" {
 				registryNotice = warning
 			}
+			notices[i] = selectedNotices(spec.Name, selected, m.getRegistries)
 
 			current, ok := m.list.Drivers[spec.Name]
 			m.list.Drivers[spec.Name] = requested
@@ -374,8 +382,19 @@ func (m addModel) Init() tea.Cmd {
 		if registryNotice != "" {
 			fmt.Fprintln(os.Stderr, registryNotice)
 		}
+		// The JSON output keeps the notices of each request, but a driver
+		// named twice warns once.
+		var printed []string
+		for i := range specs {
+			for _, line := range noticeWarnings(notices[i]) {
+				if !slices.Contains(printed, line) {
+					printed = append(printed, line)
+					fmt.Fprintln(os.Stderr, line)
+				}
+			}
+		}
 		result += "\nuse `dbc sync` to install the drivers in the list"
-		return addDoneMsg{result: result, resolvedPath: p}
+		return addDoneMsg{result: result, resolvedPath: p, notices: notices}
 	}
 }
 
@@ -400,6 +419,7 @@ func (m addModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case addDoneMsg:
 		m.result = msg.result
 		m.resolvedPath = msg.resolvedPath
+		m.notices = msg.notices
 		return m, tea.Quit
 	case string:
 		m.result = msg
@@ -426,16 +446,20 @@ func (m addModel) FinalOutput() string {
 	}
 	if m.jsonOutput {
 		drivers := make([]jsonschema.AddResponseDriver, 0, len(m.Driver))
-		for _, d := range m.Driver {
+		for i, d := range m.Driver {
 			driverName, constraint, _ := parseDriverConstraint(d)
 			var constraintStr string
 			if constraint != nil {
 				constraintStr = constraint.String()
 			}
-			drivers = append(drivers, jsonschema.AddResponseDriver{
+			row := jsonschema.AddResponseDriver{
 				Name:              driverName,
 				VersionConstraint: constraintStr,
-			})
+			}
+			if i < len(m.notices) {
+				row.Notices = m.notices[i]
+			}
+			drivers = append(drivers, row)
 		}
 		return marshalEnvelope("add.response", jsonschema.AddResponse{
 			DriverListPath: m.resolvedPath,

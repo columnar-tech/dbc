@@ -25,11 +25,18 @@ import (
 )
 
 // yankedTestDrivers reads the test index with the given versions of
-// test-driver-1 yanked. It changes the decoded records, so it depends neither
-// on the line endings of the file nor on the order of its entries. A driver
-// or version that the index does not have is a broken test, so it panics
-// when the fixture is made.
+// test-driver-1 yanked.
 func yankedTestDrivers(versions ...string) func() ([]dbc.Driver, error) {
+	return statusTestDrivers("", versions...)
+}
+
+// statusTestDrivers reads the test index with test-driver-1 deprecated in it
+// when deprecation is not empty, using it as the message unless it is "-",
+// and with the given versions of test-driver-1 yanked. It changes the decoded
+// entry, so it depends neither on the line endings of the file nor on the
+// order of its entries. A driver or version that the index does not have is a
+// broken test, so it panics when the fixture is made.
+func statusTestDrivers(deprecation string, yanked ...string) func() ([]dbc.Driver, error) {
 	fetch := func() ([]dbc.Driver, error) {
 		drivers, err := getTestDriverRegistry()
 		if err != nil {
@@ -39,9 +46,15 @@ func yankedTestDrivers(versions ...string) func() ([]dbc.Driver, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, version := range versions {
+		for _, version := range yanked {
 			if err := yankTestVersion(drv, version); err != nil {
 				return nil, err
+			}
+		}
+		if deprecation != "" {
+			drv.Deprecated = true
+			if deprecation != "-" {
+				drv.DeprecationMessage = deprecation
 			}
 		}
 		return drivers, nil
@@ -135,6 +148,24 @@ func TestYankedTestDriversRequiresItsTargets(t *testing.T) {
 	for _, v := range drv.AllVersions() {
 		assert.Equal(t, v.Version.String() == "1.1.0", v.Yanked, v.Version.String())
 	}
+	assert.False(t, drv.Deprecated)
+
+	drivers, err = statusTestDrivers("Moved.")()
+	assert.NoError(t, err)
+	drv, err = testIndexDriver(drivers, "test-driver-1")
+	assert.NoError(t, err)
+	assert.True(t, drv.Deprecated)
+	assert.Equal(t, "Moved.", drv.DeprecationMessage)
+	for _, other := range drivers {
+		assert.Equal(t, other.Path == "test-driver-1", other.Deprecated, other.Path)
+	}
+	drivers, err = statusTestDrivers("-")()
+	assert.NoError(t, err)
+	drv, err = testIndexDriver(drivers, "test-driver-1")
+	assert.NoError(t, err)
+	assert.True(t, drv.Deprecated)
+	assert.Empty(t, drv.DeprecationMessage)
+
 	_, err = testIndexDriver(drivers, "no-such-driver")
 	assert.EqualError(t, err, "the test index has no driver no-such-driver")
 }

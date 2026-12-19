@@ -288,8 +288,11 @@ func (suite *SubcommandTestSuite) TestSyncHTTPSourceUnsigned() {
 	f.files[hostArchive] = archive
 	listPath := suite.httpList(f, "", "signing_key = false\n")
 
-	out := suite.runCmdWithRenderer(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(httpBase()), 0)
-	suite.Contains(out, "comes from a plain http URL")
+	var out string
+	stderr := captureStderr(suite, func() {
+		out = suite.runCmdWithRenderer(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(httpBase()), 0)
+	})
+	suite.Contains(stderr, "comes from a plain http URL")
 	suite.driverIsInstalledWithVersion("httpdrv", "1.0.0", true)
 	d := suite.lockedDriverEntry("httpdrv")
 	suite.Equal(lockSourceHTTP, d.Source.Type)
@@ -306,8 +309,10 @@ func (suite *SubcommandTestSuite) TestSyncHTTPSourceUnsigned() {
 	// The lock entry is replayed: the installed driver is reused and no
 	// new pin is made, so there is no warning either.
 	lock := suite.readLockBytes()
-	out = suite.runCmdWithRenderer(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(httpBase()), 0)
-	suite.NotContains(out, "plain HTTP")
+	stderr = captureStderr(suite, func() {
+		out = suite.runCmdWithRenderer(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(httpBase()), 0)
+	})
+	suite.NotContains(out+stderr, "plain HTTP")
 	suite.Equal(1, f.count(hostArchive))
 	suite.Equal(lock, suite.readLockBytes())
 }

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -174,16 +175,25 @@ func (suite *SubcommandTestSuite) TestSyncMalformedLockURLCredentialsAreStripped
 	suite.NotContains(out, "token=")
 }
 
-func (suite *SubcommandTestSuite) TestSyncV1OtherPlatformWarningUsesTextOutput() {
-	listPath := suite.writeDriverList("test-driver-1")
-	suite.writeV1Lock("1.0.0", "plan9_riscv", strings.Repeat("0", 64))
-	var output string
-	stderr := captureStderr(suite, func() {
-		output = suite.runCmdWithRenderer(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(testBaseModel()), 0)
-	})
-	suite.Contains(output, "warning: ignoring the checksum")
-	suite.Contains(output, "plan9_riscv")
-	suite.Empty(stderr)
+// Plain-text warnings go to stderr once, with a renderer or without one, as
+// with --quiet or when stdout is not a terminal.
+func (suite *SubcommandTestSuite) TestSyncV1OtherPlatformWarningUsesStderr() {
+	for _, renderer := range []bool{true, false} {
+		listPath := suite.writeDriverList("test-driver-1")
+		suite.writeV1Lock("1.0.0", "plan9_riscv", strings.Repeat("0", 64))
+		var output string
+		stderr := captureStderr(suite, func() {
+			if renderer {
+				output = suite.runCmdWithRenderer(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(testBaseModel()), 0)
+			} else {
+				output = suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(testBaseModel()))
+			}
+		})
+		suite.Equal(1, strings.Count(stderr, "warning: ignoring the checksum"), "renderer %v", renderer)
+		suite.Contains(stderr, "plan9_riscv")
+		suite.NotContains(output, "warning")
+		suite.Require().NoError(os.Remove(filepath.Join(suite.tempdir, "dbc.lock")))
+	}
 }
 
 func (suite *SubcommandTestSuite) TestSyncV1OtherPlatformWarningSurvivesDownloadFailure() {
@@ -191,9 +201,12 @@ func (suite *SubcommandTestSuite) TestSyncV1OtherPlatformWarningSurvivesDownload
 	suite.writeV1Lock("1.0.0", "plan9_riscv", strings.Repeat("0", 64))
 	base := testBaseModel()
 	base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) { return nil, fmt.Errorf("mock download failed") }
-	out := suite.runCmdWithRenderer(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(base), 1)
-	suite.Contains(out, "warning: ignoring the checksum")
-	suite.Contains(out, "plan9_riscv")
+	var out string
+	stderr := captureStderr(suite, func() {
+		out = suite.runCmdWithRenderer(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(base), 1)
+	})
+	suite.Contains(stderr, "warning: ignoring the checksum")
+	suite.Contains(stderr, "plan9_riscv")
 	suite.Contains(out, "mock download failed")
 }
 

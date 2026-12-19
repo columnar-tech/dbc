@@ -317,6 +317,8 @@ type syncItem struct {
 	// Signer is the key the lock pins for the driver; the package signature is
 	// verified with it.
 	Signer packageSigner
+	// Notices are the registry's notices about a driver resolved anew.
+	Notices []jsonschema.Notice
 }
 
 // libraryChecksumError reports an archive whose driver library differs from
@@ -569,7 +571,7 @@ func (r driverListResolution) resolve(fetch func(*plannedDriver) (syncItem, erro
 // lock, and otherwise downloads and verifies the archive. A digest measured
 // for an unpublished hash is recorded in the planned lock entry.
 func (s syncModel) fetch(pd *plannedDriver) (syncItem, error) {
-	item := syncItem{Name: pd.Name, LibrarySHA256: pd.LibrarySHA256, Signer: pd.Signer}
+	item := syncItem{Name: pd.Name, LibrarySHA256: pd.LibrarySHA256, Signer: pd.Signer, Notices: pd.notices}
 	if err := measureDeclared(s.ctx, s.baseModel, pd); err != nil {
 		return item, err
 	}
@@ -766,13 +768,15 @@ func archiveDigests(f *os.File, withLibrary bool) (archive, library string, err 
 
 type installedDrvMsg struct {
 	info        config.DriverInfo
+	notices     []jsonschema.Notice
 	postInstall []string
 	// signatureVerified is whether the package signature was verified.
 	signatureVerified bool
 }
 
 type alreadyInstalledDrvMsg struct {
-	info config.DriverInfo
+	info    config.DriverInfo
+	notices []jsonschema.Notice
 }
 
 func (s syncModel) installDriver(cfg config.Config, item syncItem) tea.Cmd {
@@ -783,7 +787,7 @@ func (s syncModel) installDriver(cfg config.Config, item syncItem) tea.Cmd {
 		}
 		if item.Installed != nil {
 			defer s.projectLock.end()
-			return alreadyInstalledDrvMsg{info: *item.Installed}
+			return alreadyInstalledDrvMsg{info: *item.Installed, notices: item.Notices}
 		}
 
 		program := prog
@@ -831,6 +835,7 @@ func (s syncModel) installDriver(cfg config.Config, item syncItem) tea.Cmd {
 
 			program.Send(installedDrvMsg{
 				info:              manifest.DriverInfo,
+				notices:           item.Notices,
 				postInstall:       manifest.PostInstall.Messages,
 				signatureVerified: signatureVerified,
 			})
@@ -856,16 +861,12 @@ func (s syncModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			next = msg.err
 		}
 		model, cmd := s.Update(next)
-		if len(msg.warnings) == 0 {
-			return model, cmd
+		// Write warnings to stderr as dbc lock does: tea.Println prints
+		// nothing without a renderer, as with --quiet or without a terminal.
+		for _, warning := range msg.warnings {
+			fmt.Fprintln(os.Stderr, warning)
 		}
-		if s.jsonOutput {
-			for _, warning := range msg.warnings {
-				fmt.Fprintln(os.Stderr, warning)
-			}
-			return model, cmd
-		}
-		return model, tea.Sequence(tea.Println(strings.Join(msg.warnings, "\n")), cmd)
+		return model, cmd
 	case tea.WindowSizeMsg:
 		s.width, s.height = msg.Width, msg.Height
 	case spinner.TickMsg:
@@ -908,6 +909,7 @@ func (s syncModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.skippedDrivers = append(s.skippedDrivers, jsonschema.SyncedDriver{
 			Name:    msg.info.ID,
 			Version: msg.info.Version.String(),
+			Notices: msg.notices,
 		})
 
 		if s.jsonStreamProgress {
@@ -947,6 +949,7 @@ func (s syncModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Name:              msg.info.ID,
 			Version:           msg.info.Version.String(),
 			SignatureVerified: &msg.signatureVerified,
+			Notices:           msg.notices,
 		})
 
 		if s.jsonStreamProgress {

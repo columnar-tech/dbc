@@ -128,7 +128,7 @@ func (m lockModel) Init() tea.Cmd {
 // checks and the version of the package are left to the installation. The
 // downloads are always removed again.
 func (m lockModel) fetch(pd *plannedDriver) (syncItem, error) {
-	item := syncItem{Name: pd.Name, Package: pd.Package, LibrarySHA256: pd.LibrarySHA256, Signer: pd.Signer}
+	item := syncItem{Name: pd.Name, Package: pd.Package, LibrarySHA256: pd.LibrarySHA256, Signer: pd.Signer, Notices: pd.notices}
 	if err := measureDeclared(m.ctx, m.baseModel, pd); err != nil {
 		return item, err
 	}
@@ -154,7 +154,7 @@ func (m lockModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.lockPath = msg.lockPath
 		m.locked = make([]jsonschema.LockedDriver, 0, len(msg.items))
 		for _, item := range msg.items {
-			m.locked = append(m.locked, jsonschema.LockedDriver{Name: item.Name, Version: item.Package.Version.String()})
+			m.locked = append(m.locked, jsonschema.LockedDriver{Name: item.Name, Version: item.Package.Version.String(), Notices: item.Notices})
 		}
 		return m, tea.Quit
 	case tea.KeyPressMsg:

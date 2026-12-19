@@ -24,6 +24,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/internal/jsonschema"
 	"github.com/columnar-tech/dbc/internal/registryindex"
 	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/columnar-tech/dbc/internal/resolution"
@@ -60,9 +61,13 @@ type plannedDriver struct {
 	http *httpPlan
 
 	registryNotice string
-	pinMiss        error
-	signerChange   *signerMismatchError
-	lockNotices    []string
+	// notices are the registry's notices about a driver resolved anew. A
+	// lock entry that is replayed has none: the replay does not consult
+	// the index for them.
+	notices      []jsonschema.Notice
+	pinMiss      error
+	signerChange *signerMismatchError
+	lockNotices  []string
 }
 
 // hasHostPackage reports whether the planned driver has an archive for the
@@ -358,6 +363,7 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 		if pd.registryNotice != "" && !slices.Contains(warnings, pd.registryNotice) {
 			warnings = append(warnings, pd.registryNotice)
 		}
+		warnings = append(warnings, noticeWarnings(pd.notices)...)
 	}
 	switch {
 	case !p.hostOptional:
@@ -944,7 +950,8 @@ func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version,
 		}
 	}
 	return plannedDriver{Name: name, Package: pkg, ArchiveSize: size, Signer: signer, Unmeasured: unmeasured,
-		registryNotice: registryWarning(selected, p.registries), pinMiss: pinMiss, Entry: lockedDriver{
+		registryNotice: registryWarning(selected, p.registries), notices: selectedNotices(name, selected, p.registries),
+		pinMiss: pinMiss, Entry: lockedDriver{
 			Name:      name,
 			Version:   pkg.Version.String(),
 			Signer:    signer.locked(),
