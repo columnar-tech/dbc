@@ -64,6 +64,7 @@ nav:
       - Commands: reference/cli.md
       - Config Level: reference/config_level.md
       - Driver List: reference/driver_list.md
+      - Registry Index: reference/registry_index.md
       - Supported Platforms: reference/supported_platforms.md
       - Environment Variables: reference/environment_variables.md
       - Analytics: reference/analytics.md
@@ -168,5 +169,6 @@ plugins:
           - reference/cli.md: CLI command reference
           - reference/config_level.md: Configuration levels
           - reference/driver_list.md: Driver list file format
+          - reference/registry_index.md: Registry index file format
           - reference/supported_platforms.md: Supported platforms
           - reference/analytics.md: Analytics and telemetry

@@ -417,6 +417,33 @@ type registryHash struct {
 	valid   bool
 }
 
+// registryBool is an optional advisory boolean of a registry index, such as
+// "deprecated". Decoding never fails. Only a boolean of the YAML 1.2 core
+// schema is recognized: true, True or TRUE is true, and any other value is
+// false, like an omitted one. This includes quoted strings such as "true",
+// words such as yes, numbers, lists and mappings.
+type registryBool bool
+
+func (b *registryBool) UnmarshalYAML(value *yaml.Node) error {
+	*b = registryBool(value.Kind == yaml.ScalarNode && value.ShortTag() == "!!bool" &&
+		slices.Contains([]string{"true", "True", "TRUE"}, value.Value))
+	return nil
+}
+
+// registryText is an optional advisory text of a registry index, such as
+// "deprecation_message". Decoding never fails: a scalar such as a number or a
+// boolean is read as its text, and a list or a mapping is read as empty.
+type registryText string
+
+func (t *registryText) UnmarshalYAML(value *yaml.Node) error {
+	var s string
+	if err := value.Decode(&s); err != nil {
+		s = ""
+	}
+	*t = registryText(s)
+	return nil
+}
+
 func (h *registryHash) UnmarshalYAML(value *yaml.Node) error {
 	h.present = true
 	h.valid = false
@@ -519,16 +546,60 @@ func filter[T any](items iter.Seq[T], predicate func(T) bool) iter.Seq[T] {
 }
 
 // Driver is a single driver in a registry and its available versions.
+//
+// A Driver is read from a registry index. Encoding it as YAML does not give
+// back the entry it was read from: fields such as the deprecation status are
+// not encoded.
 type Driver struct {
 	Registry *Registry `yaml:"-"`
 
-	Title   string    `yaml:"name"`
-	Desc    string    `yaml:"description"`
-	License string    `yaml:"license"`
-	Path    string    `yaml:"path"`
+	Title   string `yaml:"name"`
+	Desc    string `yaml:"description"`
+	License string `yaml:"license"`
+	Path    string `yaml:"path"`
+	// URLs holds the index's "urls" field, which is reserved: dbc reads it
+	// but does not use it.
 	URLs    []string  `yaml:"urls"`
 	DocsURL string    `yaml:"docs_url"`
 	PkgInfo []pkginfo `yaml:"pkginfo"`
+
+	// Deprecated is true when the registry marks this driver entry as
+	// deprecated. It applies only to this registry's entry. An entry with the
+	// same path in another registry has its own value. It is a notice for
+	// users and does not change which registry or version is selected.
+	//
+	// For drivers built without reading an index, such as from a lock file or
+	// an installed manifest, the zero value means the status is unknown.
+	//
+	// Only a boolean of the YAML 1.2 core schema is recognized. Any other
+	// value, such as the quoted string "true", is read as false, and the rest
+	// of the index stays readable.
+	Deprecated bool `yaml:"-"`
+	// DeprecationMessage is the registry's optional plain-text explanation
+	// for users, such as which driver to use instead. It is empty when the
+	// registry gives none, and it has no effect unless Deprecated is true.
+	// A number or a boolean is read as its text, and a list or a mapping is
+	// read as empty.
+	DeprecationMessage string `yaml:"-"`
+}
+
+// UnmarshalYAML decodes a driver entry of a registry index. The advisory
+// fields are decoded so that a malformed value cannot make the whole index
+// unreadable, since readers that predate them ignore them.
+func (d *Driver) UnmarshalYAML(value *yaml.Node) error {
+	type plain Driver // drops this method
+	entry := struct {
+		plain              `yaml:",inline"`
+		Deprecated         registryBool `yaml:"deprecated"`
+		DeprecationMessage registryText `yaml:"deprecation_message"`
+	}{plain(*d), registryBool(d.Deprecated), registryText(d.DeprecationMessage)}
+	if err := value.Decode(&entry); err != nil {
+		return err
+	}
+	*d = Driver(entry.plain)
+	d.Deprecated = bool(entry.Deprecated)
+	d.DeprecationMessage = string(entry.DeprecationMessage)
+	return nil
 }
 
 func (d Driver) HasNonPrerelease() bool {
