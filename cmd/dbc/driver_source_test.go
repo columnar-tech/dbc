@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/columnar-tech/dbc"
@@ -490,4 +491,266 @@ func (suite *SubcommandTestSuite) TestInfoFromARegistry() {
 	regs.failSecond = true
 	out = suite.runCmdErr(InfoCmd{Driver: "test-driver-1", Registry: "second"}.GetModelCustom(regs.base()))
 	suite.Contains(out, "second registry is down")
+}
+
+// These tests cover a driver that the built-in private registry publishes
+// first and the built-in public registry publishes later under the same
+// name (https://github.com/columnar-tech/dbc/issues/455).
+
+// publicListing is how the public registry of laterPublicBase lists
+// test-driver-1.
+type publicListing int
+
+const (
+	notPublished publicListing = iota
+	publishedSameVersion
+	publishedNewerVersion
+	// movedToPublic lists version 1.0.0, which the private registry no
+	// longer lists. Its package archive stays where it was.
+	movedToPublic
+)
+
+// laterPublicBase serves the registries of r like the built-in registries:
+// first is the public registry, which has priority, and second is the
+// private one. Both use the default signing policy, the Columnar key. The
+// private registry lists version 1.0.0 of test-driver-1, unless it moved,
+// and the public registry lists it as public says.
+func (r *twoRegistries) laterPublicBase(public publicListing) baseModel {
+	index := func(reg *dbc.Registry) ([]dbc.Driver, error) {
+		drivers, err := r.index(reg, reg == &r.second || public != publishedNewerVersion)
+		listed := public != movedToPublic
+		if reg == &r.first {
+			listed = public != notPublished
+		}
+		if err != nil || listed {
+			return drivers, err
+		}
+		return slices.DeleteFunc(drivers, func(d dbc.Driver) bool { return d.Path == "test-driver-1" }), nil
+	}
+	base := r.base()
+	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
+		first, err := index(&r.first)
+		if err != nil {
+			return nil, err
+		}
+		second, err := index(&r.second)
+		return append(first, second...), err
+	})
+	base.getRegistryIndex = testSingleIndexFetcher(func(reg dbc.Registry) ([]dbc.Driver, error) {
+		if reg.BaseURL.String() == firstRegistryURL {
+			return index(&r.first)
+		}
+		return index(&r.second)
+	})
+	return base
+}
+
+// newLaterPublicRegistries returns the registries for laterPublicBase. The
+// second is named "private", as the index of the built-in private registry
+// names it, so that dbc search tags its drivers [private].
+func newLaterPublicRegistries() *twoRegistries {
+	r := newTwoRegistries()
+	r.second.Name = "private"
+	return r
+}
+
+// searchOutputRows returns the lines of the search output that list driver, with
+// runs of spaces collapsed.
+func searchOutputRows(out, driver string) []string {
+	var rows []string
+	for line := range strings.SplitSeq(out, "\n") {
+		if strings.HasPrefix(line, driver+" ") {
+			rows = append(rows, strings.Join(strings.Fields(line), " "))
+		}
+	}
+	return rows
+}
+
+// installedFrom returns the registry that the receipt of an installed
+// driver records.
+func (suite *SubcommandTestSuite) installedFrom(driver string) string {
+	source := suite.installedRequest(driver).Request.Source
+	suite.Require().NotNil(source)
+	return source.URL
+}
+
+// When the public registry publishes a newer version, upgrade and install
+// move to it, whether or not the driver was installed from the private
+// registry.
+func (suite *SubcommandTestSuite) TestDriverLaterPublishedPubliclyWithANewerVersion() {
+	const driver = "test-driver-1"
+	public, private := firstRegistryURL, secondRegistryURL
+	r := newLaterPublicRegistries()
+	t0, t1 := r.laterPublicBase(notPublished), r.laterPublicBase(publishedNewerVersion)
+	search := func(base baseModel) []string {
+		return searchOutputRows(suite.runCmd(SearchCmd{}.GetModelCustom(base)), driver)
+	}
+	installed := " [installed: " + suite.configLevel.String() + "=>1.0.0]"
+
+	suite.Equal([]string{driver + " [private] Test Driver 1"}, search(t0))
+	suite.runCmd(InstallCmd{Driver: driver, Level: suite.configLevel}.GetModelCustom(t0))
+	suite.driverIsInstalledWithVersion(driver, "1.0.0", true)
+	suite.Equal(private, suite.installedFrom(driver))
+
+	// Search lists the driver once per registry, the public one without a
+	// label. Both rows show the installation, although it came from the
+	// private registry: installations are matched by name only.
+	suite.Equal([]string{
+		driver + " Test Driver 1" + installed,
+		driver + " [private] Test Driver 1" + installed,
+	}, search(t1))
+
+	upgrade := readUpgradeResponse(suite.T(), suite.runCmd(UpgradeCmd{
+		Drivers: []string{driver}, Level: suite.configLevel, DryRun: true, Json: true,
+	}.GetModelCustom(t1)))
+	suite.Require().Len(upgrade.Drivers, 1)
+	suite.Equal("newer_version", upgrade.Drivers[0].Reason)
+	suite.Equal("1.1.0", upgrade.Drivers[0].CandidateVersion)
+	suite.Equal(public, upgrade.Drivers[0].Source)
+
+	out := suite.runCmd(InstallCmd{Driver: driver, Level: suite.configLevel}.GetModelCustom(t1))
+	suite.Contains(out, "Replaced active driver: test-driver-1 (version: 1.0.0)")
+	suite.driverIsInstalledWithVersion(driver, "1.1.0", true)
+	suite.Equal(public, suite.installedFrom(driver))
+
+	// t1 without an installation.
+	suite.runCmd(UninstallCmd{Driver: driver, Level: suite.configLevel}.GetModel())
+	suite.runCmd(InstallCmd{Driver: driver, Level: suite.configLevel}.GetModelCustom(t1))
+	suite.driverIsInstalledWithVersion(driver, "1.1.0", true)
+	suite.Equal(public, suite.installedFrom(driver))
+}
+
+// When the public registry publishes the installed version, upgrade has
+// nothing to do, but install takes that version again from the public
+// registry, which has priority.
+func (suite *SubcommandTestSuite) TestDriverLaterPublishedPubliclyWithTheSameVersion() {
+	const driver = "test-driver-1"
+	public, private := firstRegistryURL, secondRegistryURL
+	r := newLaterPublicRegistries()
+	t0, t1 := r.laterPublicBase(notPublished), r.laterPublicBase(publishedSameVersion)
+
+	suite.runCmd(InstallCmd{Driver: driver, Level: suite.configLevel}.GetModelCustom(t0))
+	suite.driverIsInstalledWithVersion(driver, "1.0.0", true)
+	suite.Equal(private, suite.installedFrom(driver))
+
+	upgrade := readUpgradeResponse(suite.T(), suite.runCmd(UpgradeCmd{
+		Drivers: []string{driver}, Level: suite.configLevel, DryRun: true, Json: true,
+	}.GetModelCustom(t1)))
+	suite.Require().Len(upgrade.Drivers, 1)
+	suite.Equal("same_version", upgrade.Drivers[0].Reason)
+	suite.Equal(public, upgrade.Drivers[0].Source)
+
+	out := suite.runCmd(InstallCmd{Driver: driver, Level: suite.configLevel}.GetModelCustom(t1))
+	suite.Contains(out, "Replaced active driver: test-driver-1 (version: 1.0.0)")
+	suite.driverIsInstalledWithVersion(driver, "1.0.0", true)
+	suite.Equal(public, suite.installedFrom(driver))
+	suite.Contains(suite.runCmd(InstallCmd{Driver: driver, Level: suite.configLevel}.GetModelCustom(t1)), "already installed")
+
+	// t1 without an installation.
+	suite.runCmd(UninstallCmd{Driver: driver, Level: suite.configLevel}.GetModel())
+	suite.runCmd(InstallCmd{Driver: driver, Level: suite.configLevel}.GetModelCustom(t1))
+	suite.driverIsInstalledWithVersion(driver, "1.0.0", true)
+	suite.Equal(public, suite.installedFrom(driver))
+}
+
+// A lock file taken before the public registry published the driver keeps
+// it on the private registry. Only a new lock moves it to the public
+// registry, since registry priority breaks the tie between equal versions.
+func (suite *SubcommandTestSuite) TestLockedDriverLaterPublishedPublicly() {
+	const driver = "test-driver-1"
+	public, private := firstRegistryURL, secondRegistryURL
+	r := newLaterPublicRegistries()
+	t0, t1 := r.laterPublicBase(notPublished), r.laterPublicBase(publishedSameVersion)
+	listPath := suite.writeList("[drivers]\n[drivers." + driver + "]\n")
+
+	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(t0))
+	suite.driverIsInstalledWithVersion(driver, "1.0.0", true)
+	suite.Equal(private, suite.lockedDriverEntry(driver).Source.URL)
+
+	out := suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(t1))
+	suite.Contains(out, `"installed":[],"skipped":[{"name":"test-driver-1","version":"1.0.0"}]`)
+
+	suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(t1))
+	suite.Equal(private, suite.lockedDriverEntry(driver).Source.URL, "locking again keeps the locked source")
+
+	suite.Require().NoError(os.Remove(suite.lockPath()))
+	suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(t1))
+	entry := suite.lockedDriverEntry(driver)
+	suite.Equal(public, entry.Source.URL, "a new lock takes the registry with priority")
+	suite.Equal("1.0.0", entry.Version)
+}
+
+// When the driver moves from the private registry to the public one, a
+// driver installed from the private registry keeps working and can be
+// removed, and install takes the driver from the public registry.
+func (suite *SubcommandTestSuite) TestDriverMovedFromPrivateToPublic() {
+	const driver = "test-driver-1"
+	public, private := firstRegistryURL, secondRegistryURL
+	r := newLaterPublicRegistries()
+	t0, t1 := r.laterPublicBase(notPublished), r.laterPublicBase(movedToPublic)
+
+	suite.runCmd(InstallCmd{Driver: driver, Level: suite.configLevel}.GetModelCustom(t0))
+	suite.Equal(private, suite.installedFrom(driver))
+
+	suite.Equal([]string{driver + " Test Driver 1 [installed: " + suite.configLevel.String() + "=>1.0.0]"},
+		searchOutputRows(suite.runCmd(SearchCmd{}.GetModelCustom(t1)), driver))
+
+	upgrade := readUpgradeResponse(suite.T(), suite.runCmd(UpgradeCmd{
+		Drivers: []string{driver}, Level: suite.configLevel, DryRun: true, Json: true,
+	}.GetModelCustom(t1)))
+	suite.Require().Len(upgrade.Drivers, 1)
+	suite.Equal("same_version", upgrade.Drivers[0].Reason)
+	suite.Equal(public, upgrade.Drivers[0].Source)
+
+	// Uninstalling does not need the registry the driver came from.
+	suite.runCmd(UninstallCmd{Driver: driver, Level: suite.configLevel}.GetModel())
+	suite.driverIsNotInstalled(driver)
+
+	// Installed from the private registry, install takes the driver again
+	// from the public one.
+	suite.runCmd(InstallCmd{Driver: driver, Level: suite.configLevel}.GetModelCustom(t0))
+	out := suite.runCmd(InstallCmd{Driver: driver, Level: suite.configLevel}.GetModelCustom(t1))
+	suite.Contains(out, "Replaced active driver: test-driver-1 (version: 1.0.0)")
+	suite.driverIsInstalledWithVersion(driver, "1.0.0", true)
+	suite.Equal(public, suite.installedFrom(driver))
+
+	// t1 without an installation.
+	suite.runCmd(UninstallCmd{Driver: driver, Level: suite.configLevel}.GetModel())
+	suite.runCmd(InstallCmd{Driver: driver, Level: suite.configLevel}.GetModelCustom(t1))
+	suite.driverIsInstalledWithVersion(driver, "1.0.0", true)
+	suite.Equal(public, suite.installedFrom(driver))
+}
+
+// A lock file taken before the driver moved from the private registry to
+// the public one keeps pointing at the private registry: sync installs the
+// private package archive, and locking again keeps the entry. Only lock
+// --upgrade moves it to the public registry.
+func (suite *SubcommandTestSuite) TestLockedDriverMovedFromPrivateToPublic() {
+	const driver = "test-driver-1"
+	public, private := firstRegistryURL, secondRegistryURL
+	r := newLaterPublicRegistries()
+	t0, t1 := r.laterPublicBase(notPublished), r.laterPublicBase(movedToPublic)
+	listPath := suite.writeList("[drivers]\n[drivers." + driver + "]\n")
+
+	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(t0))
+	suite.Equal(private, suite.lockedDriverEntry(driver).Source.URL)
+
+	out := suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(t1))
+	suite.Contains(out, `"installed":[],"skipped":[{"name":"test-driver-1","version":"1.0.0"}]`)
+
+	// Where the driver is not installed, sync installs it from the archive
+	// that the lock entry names.
+	suite.runCmd(UninstallCmd{Driver: driver, Level: suite.configLevel}.GetModel())
+	out = suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(t1))
+	suite.Contains(out, `"installed":[{"name":"test-driver-1","version":"1.0.0"`)
+	suite.driverIsInstalledWithVersion(driver, "1.0.0", true)
+
+	suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(t1))
+	suite.Equal(private, suite.lockedDriverEntry(driver).Source.URL, "locking again keeps the locked source")
+
+	stderr := captureStderr(suite, func() {
+		suite.runCmd(LockCmd{Path: listPath, Upgrade: true}.GetModelCustom(t1))
+	})
+	suite.Contains(stderr, "driver test-driver-1: source changed from registry "+private+" to registry "+public)
+	suite.Equal(public, suite.lockedDriverEntry(driver).Source.URL)
 }
