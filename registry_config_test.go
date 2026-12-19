@@ -224,7 +224,7 @@ func TestLoadConfigRejectsUnknownKeys(t *testing.T) {
 		{"bare token-like key", "secretToken123 = 1\n", "unknown key at line 1, column 1;", []string{"secretToken123"}},
 		{"quoted key", "\"https://u:" + secret + "@r.test\" = 1\n", "unknown key at line 1, column 1;", []string{"r.test"}},
 		{"every key at once", "exclude_builtin_registry = true\n[[registries]]\nurl = \"https://r.test\"\ntitle = \"x\"\n",
-			"unknown keys at line 1, column 1; line 4, column 1; check the spelling, or a newer version of dbc may be required to support them", []string{"title"}},
+			"unknown keys at line 1, column 1 and line 4, column 1; check the spelling, or a newer version of dbc may be required to support them", []string{"title"}},
 	}
 	check := func(t *testing.T, err error, tc testCase) {
 		t.Helper()

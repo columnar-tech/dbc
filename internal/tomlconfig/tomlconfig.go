@@ -51,5 +51,14 @@ func unknownKeysError(strictErr *toml.StrictMissingError) error {
 	}
 	// Not wrapped: the go-toml error can print the lines of the file.
 	return fmt.Errorf("%s at %s; check the spelling, or a newer version of dbc may be required to support %s",
-		noun, strings.Join(positions, "; "), pronoun)
+		noun, joinPositions(positions), pronoun)
+}
+
+// joinPositions lists positions as "A", "A and B" or "A, B and C".
+func joinPositions(positions []string) string {
+	if len(positions) < 2 {
+		return strings.Join(positions, "")
+	}
+	last := len(positions) - 1
+	return strings.Join(positions[:last], ", ") + " and " + positions[last]
 }

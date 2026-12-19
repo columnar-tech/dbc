@@ -339,10 +339,11 @@ func decodeHTTPSources(data []byte, list *DriversList) error {
 		}
 		for _, key := range slices.Sorted(maps.Keys(d.Source)) {
 			if !slices.Contains(httpSourceKeys, key) {
-				// Only a key of another source type gets here, but the key is
-				// not shown, like an unknown one.
-				return fmt.Errorf("driver %s: an HTTP source has a key that it does not support; this version of dbc supports %s, and a newer version of dbc may be required",
-					name, strings.Join(httpSourceKeys, ", "))
+				// Strict decoding has already rejected unknown keys, so only a
+				// key of another source type gets here. dbc defines it, so it
+				// can be shown, unlike an unknown key.
+				return fmt.Errorf("driver %s: an HTTP source cannot set %s, only %s",
+					name, key, strings.Join(httpSourceKeys, ", "))
 			}
 		}
 		if d.Prerelease != nil {

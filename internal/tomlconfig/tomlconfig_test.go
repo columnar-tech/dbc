@@ -46,7 +46,7 @@ func TestUnmarshal(t *testing.T) {
 	// Neither the keys, bare or quoted, nor the tables that hold them, nor
 	// any value is shown.
 	err = Unmarshal([]byte("secretToken123 = 'https://u:s3cret@x.test'\n[[items]]\nurl = 'u'\n'https://u:s3cret@x.test' = 1\n[secretTable456]\nx = 1\n"), &c)
-	require.EqualError(t, err, "unknown keys at line 1, column 1; line 4, column 1; line 5, column 2; "+
+	require.EqualError(t, err, "unknown keys at line 1, column 1, line 4, column 1 and line 5, column 2; "+
 		"check the spelling, or a newer version of dbc may be required to support them")
 	for _, leak := range []string{"secretToken123", "s3cret", "secretTable456", "items"} {
 		assert.NotContains(t, err.Error(), leak)

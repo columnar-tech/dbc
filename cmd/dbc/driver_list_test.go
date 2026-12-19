@@ -145,10 +145,10 @@ func TestDecodeDriverListRejectsUnknownKeys(t *testing.T) {
 		"bare token-like key": {"secretToken123 = 1\n[drivers.a]\n", "unknown key at line 1, column 1;", []string{"secretToken123"}},
 		"quoted key":          {"'https://u:" + secret + "@r.test' = 1\n[drivers.a]\n", "unknown key at line 1, column 1;", []string{"r.test"}},
 		"every key at once": {"exclude_builtin_registry = true\n[drivers.a]\nversions = '1'\n",
-			"unknown keys at line 1, column 1; line 3, column 1; check the spelling, or a newer version of dbc may be required to support them", nil},
+			"unknown keys at line 1, column 1 and line 3, column 1; check the spelling, or a newer version of dbc may be required to support them", nil},
 		"HTTP source unknown key": {httpSource + "'https://u:" + secret + "@x.test' = 1\n", "unknown key at line 6, column 1;", []string{"x.test"}},
 		"HTTP source registry key": {httpSource + "name = 'r'\n",
-			"driver a: an HTTP source has a key that it does not support; this version of dbc supports type, url, checksum_url, signing_key", []string{"name ="}},
+			"driver a: an HTTP source cannot set name, only type, url, checksum_url, signing_key", []string{"name ="}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := decode(tc.contents)
