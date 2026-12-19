@@ -31,7 +31,7 @@ go.work.sum
 # vscode IDE files
 .vscode/
 
-# mkdocs
+# Documentation site
 site
 
 dbc.toml
@@ -42,7 +42,7 @@ dist/
 # default cdn test path (see pixi.toml)
 cdn-dev
 
-# mkdocs .cache dir
+# Zensical cache
 .cache
 
 .venv

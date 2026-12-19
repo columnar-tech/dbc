@@ -35,13 +35,8 @@ cdn-generate = "python scripts/cdn.py"
 cdn-serve = "python -m http.server -d cdn-dev"
 
 [feature.docs.pypi-dependencies]
-mkdocs-llmstxt = "*"
-mkdocs-material = { version = "*", extras = ["imaging"] }
-mkdocs-macros-plugin = "*"
-
-[feature.docs.dependencies]
-cairo = ">=1.18.4,<2"
+zensical = ">=0.1.6,<0.2"
 
 [feature.docs.tasks]
-docs-build = "mkdocs build"
-docs-serve = "mkdocs serve --livereload"
+docs-build = "zensical build"
+docs-serve = "zensical serve"
