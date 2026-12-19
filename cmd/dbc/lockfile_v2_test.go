@@ -506,6 +506,21 @@ func TestArtifactURLRejectsEscapes(t *testing.T) {
 	assert.Equal(t, "https://elsewhere.example.com/x", u.String())
 }
 
+// A registry base URL with an empty path, like the default
+// https://dbc-cdn.columnar.tech, must still give the locked artifact URL a
+// rooted path: URL.JoinPath on an empty path returns one without a leading
+// slash, which URL replacements would not match.
+func TestArtifactURLPathIsRooted(t *testing.T) {
+	for _, base := range []string{"https://dbc-cdn.columnar.tech", "https://dbc-cdn.columnar.tech/"} {
+		b := boundRegistry{BaseURL: testURL(t, base)}
+		u, err := b.artifactURL(lockedArtifact{Location: resolution.ArtifactLocation{Kind: resolution.ArtifactLocationRegistryPath, Value: "d/1.0.0/pkg.tar.gz"}})
+		require.NoError(t, err, base)
+		assert.Equal(t, "/d/1.0.0/pkg.tar.gz", u.EscapedPath(), base)
+		assert.Equal(t, "https://dbc-cdn.columnar.tech/d/1.0.0/pkg.tar.gz", u.String(), base)
+		assert.Equal(t, base, b.BaseURL.String(), "the registry URL is not changed")
+	}
+}
+
 func TestArtifactURLTransportSecurity(t *testing.T) {
 	artifactURL := func(s string) lockedArtifact {
 		return lockedArtifact{Location: resolution.ArtifactLocation{Kind: resolution.ArtifactLocationURL, Value: s}}

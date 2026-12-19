@@ -556,7 +556,10 @@ func (d Driver) packageForVersion(selected pkginfo, target resolution.Target, pl
 			d.Path, version, pkg.PlatformTuple, registryHashPrefix)
 	}
 
-	base := d.Registry.BaseURL
+	base := *d.Registry.BaseURL
+	if base.Path == "" {
+		base.Path = "/"
+	}
 	var uri *url.URL
 	if pkg.URL != "" {
 		var err error
