@@ -52,6 +52,8 @@ func (c *Client) makeRequest(ctx context.Context, u string) (*http.Response, err
 	c.setup()
 	// A redirect must not reach an origin that a rule replaces either.
 	hc := c.router.guardRedirects(c.httpClient, false)
+	// Token refreshes and license fetches send this client's User-Agent too.
+	ctx = auth.ContextWithHTTPClient(ctx, c.httpClient)
 
 	cred, err := c.getCredential(uri)
 	if err != nil && !os.IsNotExist(err) {

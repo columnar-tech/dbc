@@ -31,8 +31,9 @@ import (
 )
 
 func init() {
-	// The auth package calls http.DefaultClient directly (OAuth and API-key
-	// token refresh, license fetch), and Go's own network is disabled under
+	// The auth package falls back to http.DefaultClient (OAuth and API-key
+	// token refresh, license fetch) when its caller doesn't pass a client
+	// with auth.ContextWithHTTPClient, and Go's own network is disabled under
 	// Node js/wasm, so route it through the JS fetch transport. dbc.Client
 	// requests don't need this: each client gets its own fetch-backed
 	// http.Client in newFetchClient.
