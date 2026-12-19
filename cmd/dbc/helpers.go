@@ -110,6 +110,23 @@ func withYankHint(err error, selected dbc.Selection, hint func(version string) s
 	return fmt.Errorf("%w; %s", err, hint(yanked.String()))
 }
 
+// selectionFailure describes the error err of dbc.SelectRegistry for driver
+// name, as dbc install and dbc info report it, where index is what selected
+// came from.
+func selectionFailure(err error, selected dbc.Selection, index dbc.Index, name string, configured func() ([]dbc.Registry, error)) error {
+	switch {
+	case isSelectionError(err):
+		return fmt.Errorf("%w\n%s", redactRegistryError(err, configured), registryHint)
+	case errors.Is(err, dbc.ErrPackageMiss) && !selected.Found():
+		return wrapWithRegistryContext(fmt.Errorf("could not find driver: %w", err), redactRegistryError(registryindex.Failures(index), configured))
+	case errors.Is(err, resolution.ErrPrereleaseFiltered):
+		return fmt.Errorf("%w; use --pre to allow pre-release versions", err)
+	}
+	return withYankHint(redactRegistryError(err, configured), selected, func(version string) string {
+		return "to use it anyway, request it exactly: " + shellQuote(name+"="+version)
+	})
+}
+
 func registryWarning(selected dbc.Selection, configured func() ([]dbc.Registry, error)) string {
 	if warning := selected.Warning(); warning != "" {
 		return "warning: " + redactRegistryError(errors.New(warning), configured).Error()

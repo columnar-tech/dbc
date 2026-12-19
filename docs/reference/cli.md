@@ -70,6 +70,8 @@ $ dbc search [PATTERN]
 
 :   Optional. A pattern to restrict the list of drivers returned by. Driver names are matched by wildcard so substrings may be used.
 
+dbc lists each registry's entry for a driver separately. Text, `--json` and `--json --verbose` list the same drivers. A [deprecated](registry_index.md#deprecated) driver is marked, and `--verbose` marks [yanked](registry_index.md#yanked) versions; neither hides a driver.
+
 <h3>Options</h3>
 
 `--json` {{ since_version('v0.2.0') }}
@@ -420,7 +422,7 @@ $ dbc lock [OPTIONS]
 
 ## info
 
-Get information about a driver. Shows information about the latest version of the driver with the given name.
+Get information about a driver. Shows the version that [`dbc install`](#install) with the same arguments would install on this platform, the registry it comes from and the platforms that version is published for. When `dbc install` could not choose a version, for example because the newest version is ambiguous or a registry's index is missing, `dbc info` reports the same error. When the versions that match have no build for this platform, the error lists the platforms they are published for.
 
 <h3>Usage</h3>
 
@@ -432,13 +434,21 @@ $ dbc info <DRIVER>
 
 `DRIVER`
 
-:   Name of the driver to get information for.
+:   Name of the driver to get information for. Like for [`dbc install`](#install), it can include a version constraint, for example `dbc info "mysql=0.1.0"`. A constraint that names the complete version shows that version even when it is yanked, with a warning.
 
 <h3>Options</h3>
 
 `--json` {{ since_version('v0.2.0') }}
 
-:   Print output as JSON instead of plaintext
+:   Print output as JSON instead of plaintext. Since v0.4.0, its `version` is the version described above, not the newest one, and `packages` is an empty list rather than `null` when there are none.
+
+`--pre` {{ since_version('v0.4.0') }}
+
+:   Allow pre-release versions, as `dbc install --pre` does
+
+`--registry NAME|URL` {{ since_version('v0.4.0') }}
+
+:   Take the driver only from this registry, as `dbc install --registry` does: the `name` of a `[[registries]]` entry in the user `config.toml`, or the URL of a configured registry.
 
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
 

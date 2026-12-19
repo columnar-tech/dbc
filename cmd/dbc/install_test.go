@@ -611,7 +611,7 @@ func (suite *SubcommandTestSuite) TestInstallWithoutPreOnlyPrereleaseDriver() {
 
 	suite.Contains(out, "driver `test-driver-only-pre` not found")
 	suite.Contains(out, "but prerelease versions filtered out")
-	suite.Contains(out, "try: dbc install --pre test-driver-only-pre")
+	suite.Contains(out, "use --pre to allow pre-release versions")
 	suite.driverIsNotInstalled("test-driver-only-pre")
 }
 
@@ -627,7 +627,7 @@ func (suite *SubcommandTestSuite) TestInstallWithoutPreWhenPrereleaseAlreadyInst
 
 	suite.Contains(out, "already installed")
 	suite.Contains(out, "0.9.0-alpha.1")
-	suite.Contains(out, "dbc install --pre test-driver-only-pre")
+	suite.Contains(out, "use --pre to update it")
 }
 
 func (suite *SubcommandTestSuite) TestInstallExplicitPrereleaseWithoutPreFlag() {
