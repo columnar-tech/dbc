@@ -362,7 +362,7 @@ dbc sync --file dbc.toml
     With `--json`, a failed lockfile check has one of these error codes:
 
     - `lock_validation_failed`: the lockfile does not match the driver list, or the configuration does not accept it. The error lists these problems in `mismatches` and `trust`. Both lists are always present, and their entries are display text.
-    - `sync_failed`: the lockfile is missing, malformed, or version 1.
+    - `sync_failed`: the lockfile is missing, malformed, or not version 2.
 
     Other failures keep their usual codes.
 
