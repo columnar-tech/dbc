@@ -357,7 +357,14 @@ dbc sync --file dbc.toml
 
 `--locked` {{ since_version('v0.4.0') }}
 
-:   Install from the lockfile without updating it or fetching a registry index or checksum file. Fails before downloading any driver if the lockfile is missing or version 1, the current platform is excluded by the driver list, or a driver has no recorded artifact for the current platform. The lockfile must match the driver list's drivers and platforms, and each locked entry must satisfy the list's version constraint, pre-release setting, and any explicit source. A driver with an HTTP source must keep the same URL template and exact version, including build metadata. Run [`dbc lock`](#lock) to create or update the lockfile. With `--json`, a lockfile that does not match the driver list, or that the configuration does not accept, fails with the error code `lock_validation_failed`. The error lists these problems in `mismatches` and `trust`. Both lists are always present, and their entries are display text. Other failures, such as a missing lockfile, keep their usual code.
+:   Install from the lockfile without updating it or fetching a registry index or checksum file. Fails before downloading any driver if the lockfile is missing or version 1, the current platform is excluded by the driver list, or a driver has no recorded artifact for the current platform. The lockfile must match the driver list's drivers and platforms, and each locked entry must satisfy the list's version constraint, pre-release setting, and any explicit source. A driver with an HTTP source must keep the same URL template and exact version, including build metadata. Run [`dbc lock`](#lock) to create or update the lockfile.
+
+    With `--json`, the error codes of a failed check are:
+
+    - `lock_validation_failed`: the lockfile does not match the driver list, or the configuration does not accept it. The error lists these problems in `mismatches` and `trust`. Both lists are always present, and their entries are display text.
+    - `sync_failed`: the lockfile is missing or invalid.
+
+    Other failures keep their usual codes.
 
 `--upgrade` {{ since_version('v0.4.0') }}
 

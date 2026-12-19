@@ -501,6 +501,8 @@ type LockValidationErrorResponse struct {
 	// list, which dbc lock would resolve.
 	Mismatches []string `json:"mismatches"`
 	// Trust lists what the configuration does not accept in the lock file,
-	// such as a signer that it no longer trusts.
+	// such as a signer that it no longer trusts. An entry is the full error
+	// text for one driver and can run to several sentences, including how to
+	// fix it.
 	Trust []string `json:"trust"`
 }
