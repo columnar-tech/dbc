@@ -510,6 +510,33 @@ func TestClientInstallDownloadErrorsSayOnce(t *testing.T) {
 	}
 }
 
+// A registry URL with and without a trailing slash installs the same way and
+// names the archive the same way when its download fails.
+func TestClientInstallRegistryURLTrailingSlash(t *testing.T) {
+	indexData, err := os.ReadFile(filepath.Join("cmd", "dbc", "testdata", "test_index.yaml"))
+	require.NoError(t, err)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/index.yaml" {
+			w.Write(indexData)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	msgs := map[string]string{}
+	for _, base := range []string{srv.URL, srv.URL + "/"} {
+		c := newTestClientForServer(t, base)
+		_, err := c.Install(t.Context(), config.Config{Level: config.ConfigEnv, Location: t.TempDir()}, "test-driver-1")
+		require.Error(t, err, base)
+		msgs[base] = err.Error()
+		assert.Contains(t, err.Error(), " "+host+"/test-driver-1/1.1.0/", base)
+		assert.Contains(t, err.Error(), ".tar.gz: 404 Not Found", base)
+	}
+	assert.Equal(t, msgs[srv.URL+"/"], msgs[srv.URL])
+}
+
 // A failed archive request shows neither the registry token, which the
 // package URL inherits from the registry URL, nor the mid and uid that the
 // request adds. The cause is still there for errors.As.
