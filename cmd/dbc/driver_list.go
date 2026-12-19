@@ -431,6 +431,7 @@ func GetDriverList(fname string) ([]dbc.PkgInfo, error) {
 			}
 		}
 		if err != nil {
+			err = projectYankHint(err, selected, name)
 			return nil, fmt.Errorf("error finding version for driver %s: %w", name, redactRegistryError(err, configured))
 		}
 	}

@@ -49,3 +49,45 @@ func TestVersionEligible(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitVersion(t *testing.T) {
+	c := func(s string) string {
+		parsed, err := ParseRegistryConstraint(s)
+		if err != nil {
+			t.Fatalf("parse %q: %v", s, err)
+		}
+		// Requests carry the parsed constraint's string form.
+		return parsed.String()
+	}
+	for _, tc := range []struct {
+		constraint string
+		want       bool
+	}{
+		{"=1.2.3", true},
+		{"= 1.2.3", true},
+		{"1.2.3", true},
+		{"v1.2.3", true},
+		{"=1.2.3-rc.1", true},
+		{"", false},
+		{"=1.2", false},
+		{"1.2", false},
+		{"1.2.x", false},
+		{"^1.2.3", false},
+		{"~1.2.3", false},
+		{">=1.2.3", false},
+		{"!=1.2.3", false},
+		{">=1.2.3, <=1.2.3", false},
+		{">=1.2.3 <=1.2.3", false},
+		{"=1.2.3 || =1.2.4", false},
+	} {
+		raw := tc.constraint
+		if got := ExplicitVersion(raw); got != tc.want {
+			t.Errorf("ExplicitVersion(%q) = %v, want %v", raw, got, tc.want)
+		}
+		if raw != "" {
+			if got := ExplicitVersion(c(raw)); got != tc.want {
+				t.Errorf("ExplicitVersion(%q parsed as %q) = %v, want %v", raw, c(raw), got, tc.want)
+			}
+		}
+	}
+}

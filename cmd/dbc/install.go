@@ -573,7 +573,9 @@ func (m progressiveInstallModel) searchForDriver(index dbc.Index) (tea.Model, te
 			if errors.Is(err, resolution.ErrPrereleaseFiltered) {
 				return fmt.Errorf("%w; try: dbc install --pre %s", err, driverName)
 			}
-			return redactRegistryError(err, m.getRegistries)
+			return withYankHint(redactRegistryError(err, m.getRegistries), selected, func(version string) string {
+				return "to install it anyway, try: dbc install " + shellQuote(driverName+"="+version)
+			})
 		}
 		pkg, err := selected.Package(platform)
 		if err != nil {

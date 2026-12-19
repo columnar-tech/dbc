@@ -252,7 +252,9 @@ func (m addModel) Init() tea.Cmd {
 						err = fmt.Errorf("%w; try: dbc add --pre %s", err, spec.Name)
 					}
 				}
-				err = projectSelectionError(req, err)
+				err = withYankHint(projectSelectionError(req, err), selected, func(version string) string {
+					return "to add it anyway, try: dbc add " + shellQuote(spec.Name+"="+version)
+				})
 				if target != nil {
 					if errors.Is(err, dbc.ErrPackageMiss) && !selected.Found() {
 						return fmt.Errorf("driver `%s` not found in %s (%s)", spec.Name, target.source, target.identity)

@@ -127,7 +127,11 @@ Optional. Set `yanked` to `true` to discourage new installations of a broken rel
 
 A yank applies only to this registry's record. The same version of the same `path` in another registry has its own status.
 
-The Go API exposes this flag on `VersionInfo.Yanked` and `PkgInfo.Yanked`. The CLI does not act on it yet and still installs yanked versions. Versions of dbc before v0.4.0 ignore it.
+dbc skips a yanked version when it chooses a version, for example for `dbc install foo` or `dbc install 'foo>=1.0'`, and takes the newest version that is not yanked instead. A request that names the complete version, such as `dbc install foo=1.1.0` or `version = '=1.1.0'` in `dbc.toml`, can still select it. When every matching version is yanked, dbc reports that instead of installing one. Versions of dbc before v0.4.0 ignore it.
+
+A yank does not affect a package that `dbc.lock` already records for the platform: `dbc sync` installs it without checking the index.
+
+The Go API exposes this flag on `VersionInfo.Yanked` and `PkgInfo.Yanked`.
 
 ### `yank_reason`
 
