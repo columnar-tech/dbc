@@ -70,6 +70,7 @@ nav:
       - Analytics: reference/analytics.md
 theme:
   name: material
+  variant: classic
   custom_dir: docs/overrides
   logo: assets/dbc_logo_white_static.svg
   favicon: assets/favicon.ico
@@ -124,11 +125,15 @@ extra_css:
   - stylesheets/extra.css
 exclude_docs: |
   README.md
+  macros.py
+  __pycache__/
+  overrides/
 extra_javascript:
   - scripts/extra.js
 plugins:
   - macros:
       module_name: docs/macros
+      on_error_fail: true
   - privacy
   - search
   - social:

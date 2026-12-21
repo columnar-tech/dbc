@@ -16,15 +16,15 @@ limitations under the License.
 
 # dbc docs
 
-dbc uses [Material for MkDocs](https://squidfunk.github.io/mkdocs-material/) for docs.
+dbc uses [Zensical](https://zensical.org/) for docs.
 Building the docs requires a [Pixi](https://pixi.sh/) installation.
 
 ## Building
 
-To build the docs website, run,
+To build the site with the same checks as CI, run
 
 ```sh
-pixi run docs-build
+pixi run docs-build --strict
 ```
 
 The built docs website will be in `./site` and you can preview it by running this (or something similar):
@@ -35,7 +35,7 @@ python -m http.server -d site
 
 ## Developing
 
-mkdocs has live preview+reload. To use it while developing, run:
+To preview changes with live reload, run
 
 ```sh
 pixi run docs-serve

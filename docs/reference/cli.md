@@ -18,9 +18,8 @@ limitations under the License.
 
 Notes on how this document is structured:
 
-- mkdocs doesn't let you omit some headers from the ToC so we use inline HTML
-  instead
-- mkdocs supports definition lists but not with links
+- Use inline HTML for headings that should stay out of the table of contents.
+- Use HTML definition lists for linked command names.
 
 -->
 
@@ -44,11 +43,11 @@ $ dbc [OPTIONS] <COMMAND>
 <dt><a href="#list">dbc list</a></dt><dd><p>List installed drivers</p></dd>
 <dt><a href="#info">dbc info</a></dt><dd><p>Get information about a driver</p></dd>
 <dt><a href="#docs">dbc docs</a></dt><dd><p>Open driver documentation in a web browser</p></dd>
-<dt><a href="#init">dbc init</a></dt><dd><p>Create a <a href="../../concepts/driver_list/">driver list</a> file</p></dd>
-<dt><a href="#add">dbc add</a></dt><dd><p>Add a driver to the <a href="../../concepts/driver_list/">driver list</a></p></dd>
-<dt><a href="#remove">dbc remove</a></dt><dd><p>Remove a driver from the <a href="../../concepts/driver_list/">driver list</a></p></dd>
-<dt><a href="#sync">dbc sync</a></dt><dd><p>Install the drivers from the <a href="../../concepts/driver_list/">driver list</a></p></dd>
-<dt><a href="#lock">dbc lock</a></dt><dd><p>Create or update the lock file from the <a href="../../concepts/driver_list/">driver list</a> without installing drivers</p></dd>
+<dt><a href="#init">dbc init</a></dt><dd><p>Create a <a href="../concepts/driver_list.md">driver list</a> file</p></dd>
+<dt><a href="#add">dbc add</a></dt><dd><p>Add a driver to the <a href="../concepts/driver_list.md">driver list</a></p></dd>
+<dt><a href="#remove">dbc remove</a></dt><dd><p>Remove a driver from the <a href="../concepts/driver_list.md">driver list</a></p></dd>
+<dt><a href="#sync">dbc sync</a></dt><dd><p>Install the drivers from the <a href="../concepts/driver_list.md">driver list</a></p></dd>
+<dt><a href="#lock">dbc lock</a></dt><dd><p>Create or update the lock file from the <a href="../concepts/driver_list.md">driver list</a> without installing drivers</p></dd>
 <dt><a href="#registry">dbc registry</a></dt><dd><p>Show the configured driver registries</p></dd>
 <dt><a href="#signing-key">dbc signing-key</a></dt><dd><p>Show the configured signing keys</p></dd>
 <dt><a href="#auth">dbc auth</a></dt><dd><p>Manage driver registry credentials</p></dd>
