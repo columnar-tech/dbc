@@ -50,18 +50,14 @@ func (c *Client) makeRequest(ctx context.Context, u string) (*http.Response, err
 	}
 
 	c.setup()
-	// A redirect must not reach an origin that a rule replaces either.
-	hc := c.router.guardRedirects(c.httpClient, false)
+	hc := registryClient(c.httpClient, c.router, uri, c.mid, c.uid.String())
+	// Token refreshes and license fetches send this client's User-Agent too.
+	ctx = auth.ContextWithHTTPClient(ctx, c.httpClient)
 
 	cred, err := c.getCredential(uri)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("failed to read credentials: %w", err)
 	}
-
-	q := uri.Query()
-	q.Add("mid", c.mid)
-	q.Add("uid", c.uid.String())
-	uri.RawQuery = q.Encode()
 
 	buildReq := func(token string) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri.String(), nil)

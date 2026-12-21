@@ -417,13 +417,15 @@ func TestMakeRequestURLReplacement(t *testing.T) {
 			io.WriteString(w, "other")
 		}))
 		defer other.Close()
+		// The built-in registry URL makes the request carry the mid and uid.
 		c, err := NewClient(
-			WithBaseURL(other.URL),
+			WithHTTPClient(&http.Client{Transport: RouteHosts(t, map[string]*httptest.Server{TestPublicRegistry: other})}),
+			WithBaseURL(TestPublicRegistry),
 			WithURLReplacements(f.rules()),
 			WithCredentialResolver(credFor(t, other, nil)),
 		)
 		require.NoError(t, err)
-		rsp, err := c.makeRequest(t.Context(), other.URL+"/index.yaml")
+		rsp, err := c.makeRequest(t.Context(), TestPublicRegistry+"/index.yaml")
 		require.NoError(t, err)
 		assert.Equal(t, "other", readBody(t, rsp))
 		assert.Zero(t, f.mirrorHits.Load())
