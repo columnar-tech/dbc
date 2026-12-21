@@ -93,14 +93,12 @@ func TestDownloadPackageErrorsSayOnce(t *testing.T) {
 // shows neither a token of the package or registry URL nor the uid that the
 // request adds.
 func TestDownloadPackageRequestErrorHidesURLSecrets(t *testing.T) {
-	var uidSent string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		uidSent = r.URL.Query().Get("uid")
+	var requests requestLog
+	srv := requests.server(t, func(w http.ResponseWriter, r *http.Request) {
 		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 			conn.Close()
 		}
-	}))
-	t.Cleanup(srv.Close)
+	})
 	origClient := DefaultClient
 	DefaultClient = &http.Client{Transport: RouteHosts(t, map[string]*httptest.Server{TestPublicRegistry: srv})}
 	t.Cleanup(func() { DefaultClient = origClient })
@@ -112,6 +110,7 @@ func TestDownloadPackageRequestErrorHidesURLSecrets(t *testing.T) {
 	require.NoError(t, err)
 	_, err = PkgInfo{Driver: Driver{Title: "foo", Registry: &Registry{BaseURL: registry}}, Path: pkgURL}.DownloadPackage(nil)
 	require.Error(t, err)
+	uidSent := requests.only(t).URL.Query().Get("uid")
 	require.NotEmpty(t, uidSent)
 	for _, secret := range []string{"REGSECRETTOKEN", "PKGSECRETSIG", "uid=", uidSent} {
 		assert.NotContains(t, err.Error(), secret)
