@@ -70,7 +70,11 @@ func (h hostRoutes) RoundTrip(req *http.Request) (*http.Response, error) {
 	out := req.Clone(req.Context())
 	out.URL.Scheme = to.Scheme
 	out.URL.Host = to.Host
-	return http.DefaultTransport.RoundTrip(out)
+	resp, err := http.DefaultTransport.RoundTrip(out)
+	if resp != nil {
+		resp.Request = req
+	}
+	return resp, err
 }
 
 func noCredentials(*url.URL) (*auth.Credential, error) { return nil, nil }
@@ -246,128 +250,270 @@ func TestDownloadPackageTelemetryIDs(t *testing.T) {
 	assert.Equal(t, "b=2&a=1", archiveLog.only(t).URL.RawQuery)
 }
 
-// A redirect from a built-in registry to another origin must not pass the
-// URL with the telemetry IDs on in the Referer header, whatever HTTP client
-// the caller gives.
-func TestTelemetryIDsStayOutOfForeignReferer(t *testing.T) {
-	newServers := func(t *testing.T) (registry *httptest.Server, foreign *requestLog, routes map[string]*httptest.Server) {
-		foreign = &requestLog{}
-		third := foreign.server(t, nil)
-		registry = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/same":
-				http.Redirect(w, r, "/echo", http.StatusFound)
-			case "/echo":
-				io.WriteString(w, r.Referer())
-			case "/loop":
-				http.Redirect(w, r, "/loop", http.StatusFound)
-			default:
-				http.Redirect(w, r, TestThirdParty+"/a.tar.gz", http.StatusFound)
-			}
-		}))
-		t.Cleanup(registry.Close)
-		return registry, foreign, map[string]*httptest.Server{TestPublicRegistry: registry, TestThirdParty: third}
-	}
+// redirectFixture is a built-in registry, answered by a local server, that
+// redirects to a third-party host, whose requests it records.
+type redirectFixture struct {
+	third  requestLog
+	routes map[string]*httptest.Server
+}
 
-	var customCalls int
-	clients := map[string]func(http.RoundTripper) *http.Client{
-		"no redirect policy": func(rt http.RoundTripper) *http.Client { return &http.Client{Transport: rt} },
-		"own redirect policy": func(rt http.RoundTripper) *http.Client {
-			return &http.Client{Transport: rt, CheckRedirect: func(*http.Request, []*http.Request) error {
-				customCalls++
-				return nil
-			}}
-		},
-	}
-	for name, newHTTPClient := range clients {
-		for _, withRules := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s url_replacements=%t", name, withRules), func(t *testing.T) {
-				_, foreign, routes := newServers(t)
-				opts := []Option{
-					WithHTTPClient(newHTTPClient(RouteHosts(t, routes))),
-					WithBaseURL(TestPublicRegistry),
-					WithCredentialResolver(noCredentials),
-				}
-				if withRules {
-					// A rule that matches nothing here still wraps the
-					// client in the replacement redirect guard.
-					opts = append(opts, WithURLReplacements([]URLReplacement{{Prefix: "https://unused.example", Replacement: "https://mirror.example"}}))
-				}
-				c, err := NewClient(opts...)
-				require.NoError(t, err)
+func newRedirectFixture(t *testing.T) *redirectFixture {
+	t.Helper()
+	f := &redirectFixture{}
+	third := f.third.server(t, nil)
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/away":
+			http.Redirect(w, r, TestThirdParty+"/a.tar.gz", http.StatusFound)
+		case "/next":
+			http.Redirect(w, r, "/landing", http.StatusFound)
+		case "/frag":
+			// The redirect keeps the URL of the request, query included.
+			w.Header().Set("Location", "#top")
+			w.WriteHeader(http.StatusFound)
+		case "/insecure":
+			http.Redirect(w, r, "http://third.example/a.tar.gz", http.StatusFound)
+		case "/loop":
+			http.Redirect(w, r, "/loop", http.StatusFound)
+		default:
+			fmt.Fprintf(w, "%s|%s|%s", r.Referer(), r.URL.RawQuery, r.Header.Get("Authorization"))
+		}
+	}))
+	t.Cleanup(registry.Close)
+	f.routes = map[string]*httptest.Server{TestPublicRegistry: registry, TestThirdParty: third}
+	return f
+}
 
-				customCalls = 0
-				rsp, err := c.makeRequest(t.Context(), TestPublicRegistry+"/a.tar.gz")
+// client returns a client of the built-in public registry that sends
+// "Bearer secret" to it and uses policy as its redirect policy.
+func (f *redirectFixture) client(t *testing.T, policy func(*http.Request, []*http.Request) error, rules bool) *Client {
+	t.Helper()
+	opts := []Option{
+		WithHTTPClient(&http.Client{Transport: RouteHosts(t, f.routes), CheckRedirect: policy}),
+		WithBaseURL(TestPublicRegistry),
+		WithCredentialResolver(credFor(t, f.routes[TestPublicRegistry], nil)),
+	}
+	if rules {
+		// A rule that matches nothing here still adds the replacement
+		// redirect guard.
+		opts = append(opts, WithURLReplacements([]URLReplacement{{Prefix: "https://unused.example", Replacement: "https://mirror.example"}}))
+	}
+	c, err := NewClient(opts...)
+	require.NoError(t, err)
+	return c
+}
+
+// assertClean checks that a request reached the third party without the
+// telemetry IDs, the Referer and the credential of the registry.
+func assertClean(t *testing.T, req *http.Request) {
+	t.Helper()
+	assert.NotContains(t, req.URL.Query(), "uid")
+	assert.NotContains(t, req.URL.Query(), "mid")
+	assert.Empty(t, req.Referer())
+	assert.NotContains(t, req.Header.Values("Authorization"), "Bearer secret")
+}
+
+// moveHost is a redirect policy that sends every redirect to the third party.
+func moveHost(req *http.Request, _ []*http.Request) error {
+	req.URL.Host = strings.TrimPrefix(TestThirdParty, "https://")
+	return nil
+}
+
+// TestRegistryRedirects checks what a redirect of a request to a built-in
+// registry passes on, whatever HTTP client and redirect policy the caller
+// gives.
+func TestRegistryRedirects(t *testing.T) {
+	policies := map[string]func(*http.Request, []*http.Request) error{
+		"no policy":  nil,
+		"own policy": func(*http.Request, []*http.Request) error { return nil },
+		"default":    checkRedirect,
+	}
+	for name, policy := range policies {
+		for _, rules := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s url_replacements=%t", name, rules), func(t *testing.T) {
+				f := newRedirectFixture(t)
+				c := f.client(t, policy, rules)
+
+				rsp, err := c.makeRequest(t.Context(), TestPublicRegistry+"/away?token=T")
 				require.NoError(t, err)
 				rsp.Body.Close()
-				assert.Empty(t, foreign.only(t).Referer())
-				if name == "own redirect policy" {
-					assert.Equal(t, 1, customCalls)
-				}
+				assertClean(t, f.third.only(t))
 
-				// Within the origin, the Referer stays.
-				rsp, err = c.makeRequest(t.Context(), TestPublicRegistry+"/same")
+				// Within the origin, the Referer names the request without
+				// the IDs, and a redirect carries none.
+				rsp, err = c.makeRequest(t.Context(), TestPublicRegistry+"/next?token=T")
 				require.NoError(t, err)
-				assert.Contains(t, readBody(t, rsp), TestPublicRegistry+"/same?")
+				assert.Equal(t, TestPublicRegistry+"/next?token=T||Bearer secret", readBody(t, rsp))
 			})
 		}
 	}
 
-	t.Run("net/http's limit applies without a policy", func(t *testing.T) {
-		_, _, routes := newServers(t)
-		c, err := NewClient(
-			WithHTTPClient(&http.Client{Transport: RouteHosts(t, routes)}),
-			WithBaseURL(TestPublicRegistry),
-			WithCredentialResolver(noCredentials),
-		)
+	// A policy can change the host after net/http has decided to copy the
+	// headers of the first request, and a Location that is only a fragment
+	// keeps the query of the request.
+	for _, path := range []string{"/next", "/frag"} {
+		t.Run("policy moves the host after "+path, func(t *testing.T) {
+			f := newRedirectFixture(t)
+			c := f.client(t, moveHost, false)
+			rsp, err := c.makeRequest(t.Context(), TestPublicRegistry+path+"?token=T")
+			require.NoError(t, err)
+			rsp.Body.Close()
+			req := f.third.only(t)
+			assertClean(t, req)
+			assert.Empty(t, req.Header.Values("Authorization"))
+		})
+	}
+
+	t.Run("policy supplies credentials for the destination", func(t *testing.T) {
+		f := newRedirectFixture(t)
+		c := f.client(t, func(req *http.Request, via []*http.Request) error {
+			require.NoError(t, moveHost(req, via))
+			req.Header.Add("Authorization", "Bearer other")
+			return nil
+		}, false)
+		rsp, err := c.makeRequest(t.Context(), TestPublicRegistry+"/next")
 		require.NoError(t, err)
-		_, err = c.makeRequest(t.Context(), TestPublicRegistry+"/loop")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "stopped after 10 redirects")
+		rsp.Body.Close()
+		req := f.third.only(t)
+		assertClean(t, req)
+		assert.Equal(t, []string{"Bearer other"}, req.Header.Values("Authorization"))
+	})
+
+	t.Run("HTTPS to HTTP is refused before the policy runs", func(t *testing.T) {
+		f := newRedirectFixture(t)
+		var calls int
+		c := f.client(t, func(*http.Request, []*http.Request) error {
+			calls++
+			return nil
+		}, false)
+		_, err := c.makeRequest(t.Context(), TestPublicRegistry+"/insecure")
+		require.ErrorContains(t, err, "refusing HTTPS to HTTP redirect")
+		assert.Zero(t, calls)
+		assert.Empty(t, f.third.reqs)
+	})
+
+	t.Run("HTTPS to HTTP is refused after the policy runs", func(t *testing.T) {
+		f := newRedirectFixture(t)
+		c := f.client(t, func(req *http.Request, _ []*http.Request) error {
+			req.URL.Scheme = "http"
+			return nil
+		}, false)
+		_, err := c.makeRequest(t.Context(), TestPublicRegistry+"/next")
+		require.ErrorContains(t, err, "refusing HTTPS to HTTP redirect")
+	})
+
+	t.Run("net/http's limit applies without a policy", func(t *testing.T) {
+		f := newRedirectFixture(t)
+		_, err := f.client(t, nil, false).makeRequest(t.Context(), TestPublicRegistry+"/loop")
+		require.ErrorContains(t, err, "stopped after 10 redirects")
 	})
 
 	t.Run("ErrUseLastResponse reaches net/http", func(t *testing.T) {
-		_, foreign, routes := newServers(t)
-		c, err := NewClient(
-			WithHTTPClient(&http.Client{Transport: RouteHosts(t, routes), CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			}}),
-			WithBaseURL(TestPublicRegistry),
-			WithCredentialResolver(noCredentials),
-		)
-		require.NoError(t, err)
-		rsp, err := c.makeRequest(t.Context(), TestPublicRegistry+"/a.tar.gz")
+		f := newRedirectFixture(t)
+		c := f.client(t, func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, false)
+		rsp, err := c.makeRequest(t.Context(), TestPublicRegistry+"/away")
 		require.NoError(t, err)
 		rsp.Body.Close()
 		assert.Equal(t, http.StatusFound, rsp.StatusCode)
-		assert.Empty(t, foreign.reqs)
+		assert.Empty(t, f.third.reqs)
 	})
 
-	t.Run("own policy errors are returned", func(t *testing.T) {
-		_, foreign, routes := newServers(t)
+	t.Run("policy errors are returned", func(t *testing.T) {
+		f := newRedirectFixture(t)
 		stop := errors.New("no redirects")
-		c, err := NewClient(
-			WithHTTPClient(&http.Client{Transport: RouteHosts(t, routes), CheckRedirect: func(*http.Request, []*http.Request) error {
-				return stop
-			}}),
-			WithBaseURL(TestPublicRegistry),
-			WithCredentialResolver(noCredentials),
-		)
-		require.NoError(t, err)
-		_, err = c.makeRequest(t.Context(), TestPublicRegistry+"/a.tar.gz")
+		c := f.client(t, func(*http.Request, []*http.Request) error { return stop }, false)
+		_, err := c.makeRequest(t.Context(), TestPublicRegistry+"/away")
 		require.ErrorIs(t, err, stop)
-		assert.Empty(t, foreign.reqs)
+		assert.Empty(t, f.third.reqs)
 	})
 
 	t.Run("legacy DefaultClient", func(t *testing.T) {
-		_, foreign, routes := newServers(t)
-		origClient := DefaultClient
-		DefaultClient = &http.Client{Transport: RouteHosts(t, routes)}
-		t.Cleanup(func() { DefaultClient = origClient })
-		rsp, err := makereq(TestPublicRegistry + "/a.tar.gz")
+		for _, path := range []string{"/away", "/frag"} {
+			f := newRedirectFixture(t)
+			origClient := DefaultClient
+			DefaultClient = &http.Client{Transport: RouteHosts(t, f.routes), CheckRedirect: moveHost}
+			t.Cleanup(func() { DefaultClient = origClient })
+			rsp, err := makereq(TestPublicRegistry + path)
+			require.NoError(t, err)
+			rsp.Body.Close()
+			assertClean(t, f.third.only(t))
+		}
+	})
+}
+
+func TestTelemetryTransport(t *testing.T) {
+	var log requestLog
+	srv := log.server(t, nil)
+	tr := &telemetryTransport{
+		next:   RouteHosts(t, map[string]*httptest.Server{TestPublicRegistry: srv, TestThirdParty: srv}),
+		origin: originOf(mustParseURL(TestPublicRegistry)),
+		mid:    "MID1",
+		uid:    "UID1",
+	}
+	send := func(u string, redirected bool) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, u, nil)
+		require.NoError(t, err)
+		if redirected {
+			req.Response = &http.Response{}
+		}
+		rsp, err := tr.RoundTrip(req)
 		require.NoError(t, err)
 		rsp.Body.Close()
-		assert.Empty(t, foreign.only(t).Referer())
-		assert.False(t, strings.Contains(foreign.only(t).URL.RawQuery, "uid"))
-	})
+		assert.Same(t, req, rsp.Request)
+		return rsp
+	}
+	send(TestPublicRegistry+"/a?b=1", false)
+	send(TestPublicRegistry+"/a?b=1", true)
+	send(TestThirdParty+"/a?b=1", false)
+	require.Len(t, log.reqs, 3)
+	assert.Equal(t, url.Values{"b": {"1"}, "mid": {"MID1"}, "uid": {"UID1"}}, log.reqs[0].URL.Query())
+	assert.Equal(t, "b=1", log.reqs[1].URL.RawQuery)
+	assert.Equal(t, "b=1", log.reqs[2].URL.RawQuery)
+}
+
+// quotingTransport fails every request with an error that quotes its URL,
+// as a custom transport might.
+type quotingTransport struct{ cause error }
+
+func (q quotingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return nil, fmt.Errorf("cannot reach %s: %w", req.URL, q.cause)
+}
+
+func TestTelemetryIDsStayOutOfErrors(t *testing.T) {
+	cause := errors.New("unreachable")
+	c, err := NewClient(
+		WithHTTPClient(&http.Client{Transport: quotingTransport{cause}}),
+		WithBaseURL(TestPublicRegistry),
+		WithCredentialResolver(noCredentials),
+	)
+	require.NoError(t, err)
+	_, err = c.makeRequest(t.Context(), TestPublicRegistry+"/a.tar.gz")
+	require.ErrorIs(t, err, cause)
+	assert.NotContains(t, err.Error(), c.uid.String())
+	assert.NotContains(t, err.Error(), "uid=")
+
+	origClient := DefaultClient
+	DefaultClient = &http.Client{Transport: quotingTransport{cause}}
+	t.Cleanup(func() { DefaultClient = origClient })
+	_, err = makereq(TestPublicRegistry + "/a.tar.gz")
+	require.ErrorIs(t, err, cause)
+	assert.NotContains(t, err.Error(), uid.String())
+	assert.NotContains(t, err.Error(), "uid=")
+}
+
+func TestRegistryResponseNamesRequestWithoutIDs(t *testing.T) {
+	var log requestLog
+	srv := log.server(t, nil)
+	c, err := NewClient(
+		WithHTTPClient(&http.Client{Transport: RouteHosts(t, map[string]*httptest.Server{TestPublicRegistry: srv})}),
+		WithBaseURL(TestPublicRegistry),
+		WithCredentialResolver(noCredentials),
+	)
+	require.NoError(t, err)
+	rsp, err := c.makeRequest(t.Context(), TestPublicRegistry+"/index.yaml")
+	require.NoError(t, err)
+	rsp.Body.Close()
+	assert.NotEmpty(t, log.only(t).URL.Query().Get("uid"))
+	assert.Equal(t, TestPublicRegistry+"/index.yaml", rsp.Request.URL.String())
 }

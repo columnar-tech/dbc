@@ -16,7 +16,7 @@ Both registries are served from a CDN that Columnar operates on [Amazon Web Serv
 - Operating system name and architecture (e.g., linux/amd64)
 - A non-reversible but stable per-machine ID and a random UUID (generated once per install)
 
-dbc adds these IDs only to HTTPS requests to the two registries above. It does not add them to requests to other registries, archives hosted elsewhere, or mirrors configured with `network.url_replacements`.
+dbc adds these IDs only to HTTPS requests to the two registries above. It does not add them to requests to other registries, archives hosted elsewhere, or mirrors configured with `network.url_replacements`. The `exclude_builtin_registries` setting controls which registries dbc searches. It does not disable telemetry for requests to those origins.
 
 Tools that access the registries without dbc are asked to set a user agent that identifies them. See the [FAQ](../getting_started/faq.md#can-i-download-drivers-directly-from-the-driver-registries).
 

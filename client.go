@@ -326,9 +326,11 @@ func (c *Client) ProjectSigningPolicy(name string) (SigningPolicy, error) {
 // UserAgent returns the user agent string used by this client.
 func (c *Client) UserAgent() string { return c.userAgent }
 
-// WithHTTPClient sets the HTTP client to use for requests. For requests with
-// telemetry IDs, dbc also removes the Referer header when a redirect leaves
-// the origin of the request.
+// WithHTTPClient sets the HTTP client to use for requests. For registry
+// requests in native Go builds, dbc refuses HTTPS-to-HTTP redirects. When a
+// redirect crosses origins, dbc removes the Referer header and any
+// Authorization value carried over from the original request. A custom
+// redirect policy can supply different credentials for the destination.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(cfg *clientConfig) { cfg.httpClient = hc }
 }
