@@ -319,6 +319,31 @@ func moveHost(req *http.Request, _ []*http.Request) error {
 	return nil
 }
 
+// A third-party registry gets the same redirect protection even though
+// its requests never use the telemetry transport.
+func TestThirdPartyRegistryRedirect(t *testing.T) {
+	const base = "https://registry.example"
+	var source, destination requestLog
+	registry := source.server(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/archive", http.StatusFound)
+	})
+	routes := map[string]*httptest.Server{base: registry, TestThirdParty: destination.server(t, nil)}
+	c, err := NewClient(
+		WithBaseURL(base),
+		WithCredentialResolver(credFor(t, registry, nil)),
+		WithHTTPClient(&http.Client{Transport: RouteHosts(t, routes), CheckRedirect: moveHost}),
+	)
+	require.NoError(t, err)
+	rsp, err := c.makeRequest(t.Context(), base+"/start")
+	require.NoError(t, err)
+	rsp.Body.Close()
+
+	assert.Equal(t, "Bearer secret", source.only(t).Header.Get("Authorization"))
+	req := destination.only(t)
+	assertClean(t, req)
+	assert.Empty(t, req.Header.Values("Authorization"))
+}
+
 // TestRegistryRedirects checks what a redirect of a request to a built-in
 // registry passes on, whatever HTTP client and redirect policy the caller
 // gives.
