@@ -57,6 +57,14 @@ const PLATFORMS = [
     os: "win32",
     cpu: "x64",
   },
+  {
+    goosArch: "windows-arm64",
+    npmPkg: "@columnar-tech/dbc-win32-arm64",
+    description: "Windows arm64 binary for dbc, the CLI for installing ADBC drivers",
+    binary: "dbc.exe",
+    os: "win32",
+    cpu: "arm64",
+  },
 ];
 
 module.exports = { PLATFORMS };

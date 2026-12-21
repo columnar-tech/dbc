@@ -253,10 +253,12 @@ jobs:
               --platform "$platform" \
               --archive "dist/${platform%-*}/dbc-${platform}-${VERSION}.tar.gz"
           done
-          node packages/npm/scripts/create_packages.js \
-            --version "$VERSION" \
-            --platform windows-amd64 \
-            --archive "dist/windows/dbc-windows-amd64-${VERSION}.zip"
+          for arch in amd64 arm64; do
+            node packages/npm/scripts/create_packages.js \
+              --version "$VERSION" \
+              --platform "windows-$arch" \
+              --archive "dist/windows/dbc-windows-$arch-${VERSION}.zip"
+          done
 
           # Verify we can install
           cd packages/npm/wrapper

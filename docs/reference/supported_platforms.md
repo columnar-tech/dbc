@@ -23,6 +23,7 @@ limitations under the License.
 - Linux (x86_64)
 - Linux (aarch64)
 - Windows (x86_64)
+- Windows (ARM64). Note: no MSI installer is available.
 
 dbc is developed, tested, and packaged for these platforms. If you find any problems or would like to request your platform be included, please file an [Issue](https://github.com/columnar-tech/dbc/issues).
 
@@ -34,6 +35,6 @@ When dbc installs a driver, it automatically detects your platform and tries to 
 For example, on arm64 Windows you would get this error:
 
 ```console
-$ dbc install sqlite
+$ dbc install chdb
 Error: no package found for platform 'windows_arm64'
 ```
