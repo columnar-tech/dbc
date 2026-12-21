@@ -93,23 +93,27 @@ func TestDownloadPackageErrorsSayOnce(t *testing.T) {
 // shows neither a token of the package or registry URL nor the uid that the
 // request adds.
 func TestDownloadPackageRequestErrorHidesURLSecrets(t *testing.T) {
+	var uidSent string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uidSent = r.URL.Query().Get("uid")
 		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 			conn.Close()
 		}
 	}))
 	t.Cleanup(srv.Close)
 	origClient := DefaultClient
-	DefaultClient = &http.Client{}
+	DefaultClient = &http.Client{Transport: RouteHosts(t, map[string]*httptest.Server{TestPublicRegistry: srv})}
 	t.Cleanup(func() { DefaultClient = origClient })
 
-	registry, err := url.Parse(srv.URL + "/r?token=REGSECRETTOKEN")
+	// The built-in registry URL makes the request carry the mid and uid.
+	registry, err := url.Parse(TestPublicRegistry + "/r?token=REGSECRETTOKEN")
 	require.NoError(t, err)
-	pkgURL, err := url.Parse(srv.URL + "/r/a.tar.gz?sig=PKGSECRETSIG")
+	pkgURL, err := url.Parse(TestPublicRegistry + "/r/a.tar.gz?sig=PKGSECRETSIG")
 	require.NoError(t, err)
 	_, err = PkgInfo{Driver: Driver{Title: "foo", Registry: &Registry{BaseURL: registry}}, Path: pkgURL}.DownloadPackage(nil)
 	require.Error(t, err)
-	for _, secret := range []string{"REGSECRETTOKEN", "PKGSECRETSIG", "uid="} {
+	require.NotEmpty(t, uidSent)
+	for _, secret := range []string{"REGSECRETTOKEN", "PKGSECRETSIG", "uid=", uidSent} {
 		assert.NotContains(t, err.Error(), secret)
 	}
 	assert.Contains(t, err.Error(), "/r/a.tar.gz")

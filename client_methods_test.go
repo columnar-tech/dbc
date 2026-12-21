@@ -29,6 +29,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,6 +40,19 @@ func newTestClientForServer(t *testing.T, serverURL string) *dbc.Client {
 	c, err := dbc.NewClient(
 		dbc.WithHTTPClient(&http.Client{}),
 		dbc.WithBaseURL(serverURL),
+	)
+	require.NoError(t, err)
+	return c
+}
+
+// newBuiltinRegistryTestClient returns a client for registryURL, a URL of a
+// built-in registry, whose requests srv answers.
+func newBuiltinRegistryTestClient(t *testing.T, registryURL string, srv *httptest.Server) *dbc.Client {
+	t.Helper()
+	c, err := dbc.NewClient(
+		dbc.WithHTTPClient(&http.Client{Transport: dbc.RouteHosts(t, map[string]*httptest.Server{dbc.TestPublicRegistry: srv})}),
+		dbc.WithBaseURL(registryURL),
+		dbc.WithCredentialResolver(func(*url.URL) (*auth.Credential, error) { return nil, nil }),
 	)
 	require.NoError(t, err)
 	return c
@@ -421,7 +435,8 @@ func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	registry, err := url.Parse(srv.URL + "/r?token=REGSECRETTOKEN")
+	// The built-in registry URL makes the requests carry the mid and uid.
+	registry, err := url.Parse(dbc.TestPublicRegistry + "/r?token=REGSECRETTOKEN")
 	require.NoError(t, err)
 
 	// Only a failed request has a cause after the location; a status shows
@@ -438,7 +453,7 @@ func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			query.Store(url.Values{})
-			c := newTestClientForServer(t, registry.String())
+			c := newBuiltinRegistryTestClient(t, registry.String(), srv)
 			pkg := dbc.PkgInfo{
 				Driver: dbc.Driver{Title: "foo", Registry: &dbc.Registry{BaseURL: registry}},
 				Path:   registry.JoinPath(tc.file),
@@ -446,7 +461,7 @@ func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 			_, err := c.Download(t.Context(), pkg)
 			require.Error(t, err)
 			msg := err.Error()
-			prefix := "failed to download " + srv.Listener.Addr().String() + "/r/" + tc.file + ": "
+			prefix := "failed to download " + registry.Host + "/r/" + tc.file + ": "
 			if strings.HasPrefix(tc.name, "request") {
 				assert.True(t, strings.HasPrefix(msg, prefix), msg)
 				assert.True(t, strings.HasSuffix(msg, tc.cause), msg)
@@ -528,7 +543,8 @@ func TestClientInstallArchiveRequestErrorHidesURLSecrets(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	c := newTestClientForServer(t, srv.URL+"/r?token=REGSECRETTOKEN")
+	// The built-in registry URL makes the requests carry the mid and uid.
+	c := newBuiltinRegistryTestClient(t, dbc.TestPublicRegistry+"/r?token=REGSECRETTOKEN", srv)
 
 	_, err = c.Install(t.Context(), config.Config{Level: config.ConfigEnv, Location: t.TempDir()}, "test-driver-1")
 	require.Error(t, err)
@@ -541,7 +557,7 @@ func TestClientInstallArchiveRequestErrorHidesURLSecrets(t *testing.T) {
 			assert.NotContains(t, err.Error(), secret)
 		}
 	}
-	assert.Contains(t, err.Error(), srv.Listener.Addr().String()+"/r/")
+	assert.Contains(t, err.Error(), strings.TrimPrefix(dbc.TestPublicRegistry, "https://")+"/r/")
 	var urlErr *url.Error
 	assert.ErrorAs(t, err, &urlErr)
 }

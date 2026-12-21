@@ -58,13 +58,17 @@ func (c *Client) makeRequest(ctx context.Context, u string) (*http.Response, err
 		return nil, fmt.Errorf("failed to read credentials: %w", err)
 	}
 
-	q := uri.Query()
-	q.Add("mid", c.mid)
-	q.Add("uid", c.uid.String())
-	uri.RawQuery = q.Encode()
+	// Only the built-in registries receive the telemetry IDs. Requests to
+	// other hosts keep their query exactly as given, which matters for a
+	// presigned archive URL.
+	target := uri
+	if sendsTelemetryIDs(uri) {
+		target = addTelemetryIDs(uri, c.mid, c.uid.String())
+		hc = withoutForeignReferer(hc, uri)
+	}
 
 	buildReq := func(token string) (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri.String(), nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 		if err != nil {
 			return nil, err
 		}

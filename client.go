@@ -207,9 +207,8 @@ func NewClient(opts ...Option) (*Client, error) {
 			if err != nil {
 				return nil, err
 			}
-			defaults = []Registry{
-				{BaseURL: mustParseURL("https://dbc-cdn.columnar.tech"), Signing: signing},
-				{BaseURL: mustParseURL("https://" + auth.DefaultOauthURI()), Signing: signing},
+			for _, base := range builtinRegistryURLs() {
+				defaults = append(defaults, Registry{BaseURL: base, Signing: signing})
 			}
 		}
 		if err := checkProjectRedeclarations(projectRegs, globalRegs, globalExclude, defaults); err != nil {
@@ -327,7 +326,9 @@ func (c *Client) ProjectSigningPolicy(name string) (SigningPolicy, error) {
 // UserAgent returns the user agent string used by this client.
 func (c *Client) UserAgent() string { return c.userAgent }
 
-// WithHTTPClient sets the HTTP client to use for requests.
+// WithHTTPClient sets the HTTP client to use for requests. For requests with
+// telemetry IDs, dbc also removes the Referer header when a redirect leaves
+// the origin of the request.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(cfg *clientConfig) { cfg.httpClient = hc }
 }

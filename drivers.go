@@ -72,7 +72,9 @@ var (
 	mid     string
 	uid     uuid.UUID
 
-	// DefaultClient is the HTTP client used for all requests.
+	// DefaultClient is the HTTP client used for all requests. For requests
+	// with telemetry IDs, dbc also removes the Referer header when a redirect
+	// leaves the origin of the request.
 	//
 	// Deprecated: Use NewClient with WithHTTPClient instead.
 	// DefaultClient must be set during program initialization,
@@ -179,14 +181,16 @@ func makereq(u string) (resp *http.Response, err error) {
 		return nil, fmt.Errorf("failed to read credentials: %w", err)
 	}
 
-	q := uri.Query()
-	q.Add("mid", mid)
-	q.Add("uid", uid.String())
-	uri.RawQuery = q.Encode()
+	// Only the built-in registries receive the telemetry IDs; see
+	// Client.makeRequest.
+	target := uri
+	if sendsTelemetryIDs(uri) {
+		target = addTelemetryIDs(uri, mid, uid.String())
+		hc = withoutForeignReferer(hc, uri)
+	}
 
 	buildLegacyReq := func(token string) (*http.Request, error) {
-		urlCopy := *uri
-		r, err := http.NewRequestWithContext(context.Background(), http.MethodGet, urlCopy.String(), nil)
+		r, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target.String(), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -373,7 +377,8 @@ func saveArchive(p PkgInfo, get func(string) (*http.Response, error), limit int6
 	rsp, err := get(p.Path.String())
 	if err != nil {
 		// The error quotes the URL that was requested, with the query the
-		// request adds (mid, uid) and any redirect target, and a token in
+		// request adds for a built-in registry (mid, uid) and any redirect
+		// target, and a token in
 		// the registry or package URL can show up elsewhere in its text.
 		return nil, registryurl.RedactError(err, p.requestSecrets(err))
 	}
