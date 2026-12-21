@@ -15,7 +15,6 @@
 package dbc
 
 import (
-	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -62,24 +61,46 @@ func addTelemetryIDs(u *url.URL, mid, uid string) *url.URL {
 	return &withIDs
 }
 
-// registryClient returns the client for a registry request for u that no
-// URL replacement rule replaces, built from hc, the client that the caller
-// configured. Every redirect is checked, in this order, by the rules of
-// scopeRedirectCredentials, by noDowngrade, by router's guard and finally by
-// hc's own policy. When u is on a built-in registry origin, the first request
-// also carries the telemetry IDs; see telemetryTransport.
+// registryClient applies the same redirect and telemetry rules to Client
+// and legacy requests after URL replacement has been ruled out.
 func registryClient(hc *http.Client, router *urlRouter, u *url.URL, mid, uid string) *http.Client {
-	hc = scopeRedirectCredentials(noDowngrade(router.guardRedirects(hc, false)), u)
-	if !sendsTelemetryIDs(u) {
-		return hc
+	// noDowngrade returns a private copy with a non-nil redirect policy,
+	// including the default redirect limit when the caller supplied none.
+	client := noDowngrade(router.guardRedirects(hc, false))
+	next := client.CheckRedirect
+	initial := originOf(u)
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		// Snapshot the credentials and origin before the caller's policy
+		// can change the destination or earlier requests.
+		previous := originOf(via[len(via)-1].URL)
+		carried := append(slices.Clone(req.Header.Values("Authorization")), via[0].Header.Values("Authorization")...)
+		if err := next(req, via); err != nil {
+			// Includes http.ErrUseLastResponse, which must reach net/http
+			// unwrapped.
+			return err
+		}
+		// Keep any different credentials supplied for the destination.
+		if dest := originOf(req.URL); dest != initial || dest != previous {
+			req.Header.Del("Referer")
+			values := req.Header.Values("Authorization")
+			req.Header.Del("Authorization")
+			for _, v := range values {
+				if !slices.Contains(carried, v) {
+					req.Header.Add("Authorization", v)
+				}
+			}
+		}
+		return nil
 	}
-	next := hc.Transport
-	if next == nil {
-		next = http.DefaultTransport
+
+	if sendsTelemetryIDs(u) {
+		transport := client.Transport
+		if transport == nil {
+			transport = http.DefaultTransport
+		}
+		client.Transport = &telemetryTransport{next: transport, origin: initial, mid: mid, uid: uid}
 	}
-	withIDs := *hc
-	withIDs.Transport = &telemetryTransport{next: next, origin: originOf(u), mid: mid, uid: uid}
-	return &withIDs
+	return client
 }
 
 // telemetryTransport adds the telemetry IDs to the query of a request that is
@@ -111,43 +132,4 @@ func (t *telemetryTransport) RoundTrip(req *http.Request) (*http.Response, error
 		err = registryurl.RedactError(err, registryurl.Secrets([]*url.URL{ids}))
 	}
 	return resp, err
-}
-
-// scopeRedirectCredentials returns a shallow copy of hc for a registry
-// request for u whose redirect policy runs hc's own and then, when the
-// redirect leaves the origin of u or of the previous request, removes the
-// Referer header and the Authorization values that net/http carried over
-// from the first request. An Authorization value that the policy set for the
-// destination is kept. The origins and the carried-over values are read
-// before the policy runs, since it may change the request and those before
-// it. Without a policy, net/http's limit of 10 redirects applies.
-func scopeRedirectCredentials(hc *http.Client, u *url.URL) *http.Client {
-	initial := originOf(u)
-	next := hc.CheckRedirect
-	scoped := *hc
-	scoped.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		previous := originOf(via[len(via)-1].URL)
-		carried := append(slices.Clone(req.Header.Values("Authorization")), via[0].Header.Values("Authorization")...)
-		if next == nil {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-		} else if err := next(req, via); err != nil {
-			// Includes http.ErrUseLastResponse, which must reach net/http
-			// unwrapped.
-			return err
-		}
-		if dest := originOf(req.URL); dest != initial || dest != previous {
-			req.Header.Del("Referer")
-			values := req.Header.Values("Authorization")
-			req.Header.Del("Authorization")
-			for _, v := range values {
-				if !slices.Contains(carried, v) {
-					req.Header.Add("Authorization", v)
-				}
-			}
-		}
-		return nil
-	}
-	return &scoped
 }
