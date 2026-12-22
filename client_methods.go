@@ -261,7 +261,7 @@ func (c *Client) Download(ctx context.Context, pkg PkgInfo) (io.ReadCloser, erro
 	rsp, err := c.makeRequest(ctx, pkg.Path.String())
 	if err != nil {
 		err = fmt.Errorf("failed to download %s: %w", pkg.location(), err)
-		return nil, registryurl.RedactError(err, pkg.requestSecrets(err))
+		return nil, registryurl.RedactError(err, pkg.urlSecrets())
 	}
 	if rsp.StatusCode != http.StatusOK {
 		rsp.Body.Close()
