@@ -412,6 +412,10 @@ func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 			}
 		case "/r/redirect.tar.gz":
 			http.Redirect(w, r, "/r/broken.tar.gz?sig=REDIRECTSECRET", http.StatusFound)
+		case "/r/loop.tar.gz":
+			// A relative Location that repeats the query, IDs included.
+			// The error at the redirect limit quotes it as it is.
+			http.Redirect(w, r, "/r/loop.tar.gz?"+r.URL.RawQuery, http.StatusFound)
 		case "/r/presigned.tar.gz":
 			// A presigned CDN URL whose short values also show in the
 			// error page.
@@ -444,6 +448,7 @@ func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
 	for _, tc := range []struct{ name, file, cause string }{
 		{"request", "reset.tar.gz", "EOF"},
 		{"request after redirect", "presigned-reset.tar.gz", "/s3/reset.tar.gz\": EOF"},
+		{"request in a redirect loop", "loop.tar.gz", "stopped after 10 redirects"},
 		{"status", "broken.tar.gz", "500 Internal Server Error"},
 		{"reason", "reason.tar.gz", "500 Internal Server Error"},
 		{"redirect", "redirect.tar.gz", "500 Internal Server Error"},

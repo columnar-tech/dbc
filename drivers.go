@@ -326,11 +326,12 @@ func (p PkgInfo) urlSecrets(more ...*url.URL) []string {
 
 // requestSecrets lists what the text of err, a failed request for p, must
 // not show: the secrets of the package and registry URLs, and any mid and
-// uid in the URL that err quotes. (net/http quotes the URL without the
-// telemetry IDs, and telemetryTransport hides them in its own errors.) Other
-// query values of that URL, such as those of a redirect target, are left to
-// the URL stripping of registryurl.Redact: a short one would hide the whole
-// error.
+// uid in the URL that err quotes. The URL of the request does not have the
+// telemetry IDs, but a registry can copy them into a redirect. When that
+// redirect is refused, net/http quotes its Location, and registryurl.Redact
+// does not strip a relative one. Other query values of that URL, such as
+// those of a redirect target, are left to the URL stripping of
+// registryurl.Redact: a short one would hide the whole error.
 func (p PkgInfo) requestSecrets(err error) []string {
 	urlErr, ok := errors.AsType[*url.Error](err)
 	if !ok {
