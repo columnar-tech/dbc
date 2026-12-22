@@ -123,7 +123,8 @@ $ dbc search --verbose
    Available Versions:
     ├── 26.7.0
     ├── 26.9.0
-    ╰── 26.11.1
+    ├── 26.11.1
+    ╰── 26.12.0
 • clickhouse
    Title: ClickHouse Driver
    Description: An ADBC driver for ClickHouse developed by ClickHouse, Inc.
