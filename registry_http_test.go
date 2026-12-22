@@ -488,13 +488,17 @@ func TestTelemetryTransport(t *testing.T) {
 		assert.Same(t, req, rsp.Request)
 		return rsp
 	}
-	send(TestPublicRegistry+"/a?b=1", false)
+	// The order and the escaping of the query stay as they are.
+	const rawQuery = "b=2&a=1&s=%2fx%20y&mid=own"
+	send(TestPublicRegistry+"/a?"+rawQuery, false)
+	send(TestPublicRegistry+"/a", false)
 	send(TestPublicRegistry+"/a?b=1", true)
 	send(TestThirdParty+"/a?b=1", false)
-	require.Len(t, log.reqs, 3)
-	assert.Equal(t, url.Values{"b": {"1"}, "mid": {"MID1"}, "uid": {"UID1"}}, log.reqs[0].URL.Query())
-	assert.Equal(t, "b=1", log.reqs[1].URL.RawQuery)
+	require.Len(t, log.reqs, 4)
+	assert.Equal(t, rawQuery+"&mid=MID1&uid=UID1", log.reqs[0].URL.RawQuery)
+	assert.Equal(t, "mid=MID1&uid=UID1", log.reqs[1].URL.RawQuery)
 	assert.Equal(t, "b=1", log.reqs[2].URL.RawQuery)
+	assert.Equal(t, "b=1", log.reqs[3].URL.RawQuery)
 }
 
 // quotingTransport fails every request with an error that quotes its URL,

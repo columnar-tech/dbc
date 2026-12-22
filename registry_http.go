@@ -51,13 +51,14 @@ func sendsTelemetryIDs(u *url.URL) bool {
 	return false
 }
 
-// addTelemetryIDs returns u with the mid and uid added to its query.
+// addTelemetryIDs returns u with the mid and uid appended to its query. The
+// existing query is kept as it is, without reordering or escaping it again.
 func addTelemetryIDs(u *url.URL, mid, uid string) *url.URL {
 	withIDs := *u
-	q := withIDs.Query()
-	q.Add("mid", mid)
-	q.Add("uid", uid)
-	withIDs.RawQuery = q.Encode()
+	if withIDs.RawQuery != "" {
+		withIDs.RawQuery += "&"
+	}
+	withIDs.RawQuery += url.Values{"mid": {mid}, "uid": {uid}}.Encode()
 	return &withIDs
 }
 
