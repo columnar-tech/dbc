@@ -207,9 +207,8 @@ func NewClient(opts ...Option) (*Client, error) {
 			if err != nil {
 				return nil, err
 			}
-			defaults = []Registry{
-				{BaseURL: mustParseURL("https://dbc-cdn.columnar.tech"), Signing: signing},
-				{BaseURL: mustParseURL("https://" + auth.DefaultOauthURI()), Signing: signing},
+			for _, base := range builtinRegistryURLs() {
+				defaults = append(defaults, Registry{BaseURL: base, Signing: signing})
 			}
 		}
 		if err := checkProjectRedeclarations(projectRegs, globalRegs, globalExclude, defaults); err != nil {
@@ -327,7 +326,11 @@ func (c *Client) ProjectSigningPolicy(name string) (SigningPolicy, error) {
 // UserAgent returns the user agent string used by this client.
 func (c *Client) UserAgent() string { return c.userAgent }
 
-// WithHTTPClient sets the HTTP client to use for requests.
+// WithHTTPClient sets the HTTP client to use for requests. For registry
+// requests in native Go builds, dbc refuses HTTPS-to-HTTP redirects. When a
+// redirect crosses origins, dbc removes the Referer header and any
+// Authorization value carried over from the original request. A custom
+// redirect policy can supply different credentials for the destination.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(cfg *clientConfig) { cfg.httpClient = hc }
 }

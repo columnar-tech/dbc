@@ -134,10 +134,11 @@ folder of your user configuration directory, for example
   refuses registry operations if the user config cannot be read or decoded,
   contains an invalid registry entry, or has an invalid replacement rule.
 - The mirror must serve the same bytes as the registry. Requests to a mirror are
-  sent without credentials and without the telemetry identifiers dbc normally
-  adds. Archive hashes and signatures are checked exactly as without a mirror,
-  so a mirror cannot change a driver unnoticed while signature verification is
-  on or the archive hash is pinned in `dbc.lock`.
+  sent without credentials and without the telemetry identifiers dbc adds to
+  requests to the built-in registries. Archive hashes and signatures are checked
+  exactly as without a mirror, so a mirror cannot change a driver unnoticed
+  while signature verification is on or the archive hash is pinned in
+  `dbc.lock`.
 - dbc does not fall back to the original URL when the mirror fails, and refuses
   any redirect to a URL that a rule replaces, whether it comes from the mirror
   or from a site that no rule replaces. Native Go clients also reject

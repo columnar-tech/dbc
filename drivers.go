@@ -72,7 +72,11 @@ var (
 	mid     string
 	uid     uuid.UUID
 
-	// DefaultClient is the HTTP client used for all requests.
+	// DefaultClient is the HTTP client used for all requests. For registry
+	// requests in native Go builds, dbc refuses HTTPS-to-HTTP redirects. When
+	// a redirect crosses origins, dbc removes the Referer header and any
+	// Authorization value carried over from the original request. A custom
+	// redirect policy can supply different credentials for the destination.
 	//
 	// Deprecated: Use NewClient with WithHTTPClient instead.
 	// DefaultClient must be set during program initialization,
@@ -171,22 +175,15 @@ func makereq(u string) (resp *http.Response, err error) {
 	}
 
 	ensureSetup()
-	// A redirect must not reach an origin that a rule replaces either.
-	hc := router.guardRedirects(getHTTPClient(), false)
+	hc := registryClient(getHTTPClient(), router, uri, mid, uid.String())
 
 	cred, err := auth.GetCredentials(uri)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("failed to read credentials: %w", err)
 	}
 
-	q := uri.Query()
-	q.Add("mid", mid)
-	q.Add("uid", uid.String())
-	uri.RawQuery = q.Encode()
-
 	buildLegacyReq := func(token string) (*http.Request, error) {
-		urlCopy := *uri
-		r, err := http.NewRequestWithContext(context.Background(), http.MethodGet, urlCopy.String(), nil)
+		r, err := http.NewRequestWithContext(context.Background(), http.MethodGet, uri.String(), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -328,11 +325,13 @@ func (p PkgInfo) urlSecrets(more ...*url.URL) []string {
 }
 
 // requestSecrets lists what the text of err, a failed request for p, must
-// not show: the secrets of the package and registry URLs, and the mid and
-// uid that the request added, taken from the URL that err quotes. Other
-// query values of that URL, such as those of a redirect target, are left to
-// the URL stripping of registryurl.Redact: a short one would hide the whole
-// error.
+// not show: the secrets of the package and registry URLs, and any mid and
+// uid in the URL that err quotes. The URL of the request does not have the
+// telemetry IDs, but a registry can copy them into a redirect. When that
+// redirect is refused, net/http quotes its Location, and registryurl.Redact
+// does not strip a relative one. Other query values of that URL, such as
+// those of a redirect target, are left to the URL stripping of
+// registryurl.Redact: a short one would hide the whole error.
 func (p PkgInfo) requestSecrets(err error) []string {
 	urlErr, ok := errors.AsType[*url.Error](err)
 	if !ok {
@@ -372,9 +371,9 @@ func saveArchive(p PkgInfo, get func(string) (*http.Response, error), limit int6
 
 	rsp, err := get(p.Path.String())
 	if err != nil {
-		// The error quotes the URL that was requested, with the query the
-		// request adds (mid, uid) and any redirect target, and a token in
-		// the registry or package URL can show up elsewhere in its text.
+		// The error quotes the URL that was requested and any redirect
+		// target, and a token in the registry or package URL can show up
+		// elsewhere in its text.
 		return nil, registryurl.RedactError(err, p.requestSecrets(err))
 	}
 	defer rsp.Body.Close()
