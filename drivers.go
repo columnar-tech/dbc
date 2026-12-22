@@ -314,15 +314,39 @@ func (p PkgInfo) location() string {
 	return p.Path.Host + p.Path.EscapedPath()
 }
 
-// urlSecrets lists the values in the package and registry URLs that errors
-// must not show; see registryurl.Secrets. The telemetry IDs are not among
-// them: telemetryTransport keeps them out of its errors.
-func (p PkgInfo) urlSecrets() []string {
-	urls := []*url.URL{p.Path}
+// urlSecrets lists the values in the package and registry URLs, and in any
+// further URLs given, that errors must not show; see registryurl.Secrets.
+func (p PkgInfo) urlSecrets(more ...*url.URL) []string {
+	urls := append([]*url.URL{p.Path}, more...)
 	if p.Driver.Registry != nil {
 		urls = append(urls, p.Driver.Registry.BaseURL)
 	}
 	return registryurl.Secrets(urls)
+}
+
+// requestSecrets lists what the text of err, a failed request for p, must
+// not show: the secrets of the package and registry URLs, and any mid and
+// uid in the URL that err quotes. (net/http quotes the URL without the
+// telemetry IDs, and telemetryTransport hides them in its own errors.) Other
+// query values of that URL, such as those of a redirect target, are left to
+// the URL stripping of registryurl.Redact: a short one would hide the whole
+// error.
+func (p PkgInfo) requestSecrets(err error) []string {
+	urlErr, ok := errors.AsType[*url.Error](err)
+	if !ok {
+		return p.urlSecrets()
+	}
+	u, perr := url.Parse(urlErr.URL)
+	if perr != nil {
+		return p.urlSecrets()
+	}
+	q, ids := u.Query(), url.Values{}
+	for _, key := range []string{"mid", "uid"} {
+		if v, ok := q[key]; ok {
+			ids[key] = v
+		}
+	}
+	return p.urlSecrets(&url.URL{RawQuery: ids.Encode()})
 }
 
 // statusText describes an HTTP status by its code and standard text. It
@@ -349,7 +373,7 @@ func saveArchive(p PkgInfo, get func(string) (*http.Response, error), limit int6
 		// The error quotes the URL that was requested and any redirect
 		// target, and a token in the registry or package URL can show up
 		// elsewhere in its text.
-		return nil, registryurl.RedactError(err, p.urlSecrets())
+		return nil, registryurl.RedactError(err, p.requestSecrets(err))
 	}
 	defer rsp.Body.Close()
 
