@@ -679,7 +679,11 @@ func (b boundRegistry) artifactURL(a lockedArtifact) (*url.URL, error) {
 	if err := validateLockedPath(a.Location.Value); err != nil {
 		return nil, err
 	}
-	u := b.BaseURL.JoinPath(a.Location.Value)
+	base := *b.BaseURL
+	if base.Path == "" {
+		base.Path = "/"
+	}
+	u := base.JoinPath(a.Location.Value)
 	prefix := strings.TrimRight(rootedPath(b.BaseURL), "/") + "/"
 	if !sameOrigin(b.BaseURL, u) || !strings.HasPrefix(rootedPath(u), prefix) {
 		return nil, fmt.Errorf("locked path %q escapes the registry", a.Location.Value)
