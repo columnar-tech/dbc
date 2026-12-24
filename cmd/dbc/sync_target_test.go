@@ -45,11 +45,11 @@ func TestPlanRetainsPlatformTupleForArchiveURLs(t *testing.T) {
             hash: sha256:%s
 `, tc.tuple, strings.Repeat("a", 64))
 			planner := syncPlanner{
-				target:     tc.tuple,
-				registries: func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry}, nil },
-				index:      func() ([]dbc.Driver, error) { return decodeTestIndex(index) },
+				target:        tc.hostTuple,
+				registries:    func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry}, nil },
+				registryIndex: testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return decodeTestIndex(index) }),
 			}
-			planned, err := planner.resolve("alpha", driverSpec{}, nil)
+			planned, err := planner.resolve("alpha", driverSpec{}, nil, nil, nil, nil)
 			require.NoError(t, err)
 			require.Len(t, planned.Entry.Artifacts, 1)
 			assert.Equal(t, tc.target, planned.Entry.Artifacts[0].Target)
@@ -58,8 +58,8 @@ func TestPlanRetainsPlatformTupleForArchiveURLs(t *testing.T) {
 
 			// Matching a canonical target must use its recorded location, not
 			// guess the registry's original platform spelling from the target.
-			planner.target = tc.hostTuple
-			planner.index = func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }
+			planner.indexes = nil
+			planner.registryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 			replayed, err := planner.fromLock("alpha", planned.Entry, planned.Package.Version)
 			require.NoError(t, err)
 			assert.Equal(t, planned.Package.Path.String(), replayed.Package.Path.String())
@@ -68,7 +68,7 @@ func TestPlanRetainsPlatformTupleForArchiveURLs(t *testing.T) {
 	}
 }
 
-func TestPlanSkipsAliasesOfCurrentTargetInEitherOrder(t *testing.T) {
+func TestPlanRejectsAmbiguousCurrentTargetInEitherOrder(t *testing.T) {
 	for _, platforms := range [][2]string{{"linux_amd64", "linux_x86_64"}, {"linux_x86_64", "linux_amd64"}} {
 		t.Run(platforms[0]+" then "+platforms[1], func(t *testing.T) {
 			index := fmt.Sprintf(`drivers:
@@ -83,10 +83,9 @@ func TestPlanSkipsAliasesOfCurrentTargetInEitherOrder(t *testing.T) {
             hash: sha256:%s
 `, platforms[0], strings.Repeat("a", 64), platforms[1], strings.Repeat("a", 64))
 			planner := targetTestPlanner(platforms[1], index)
-			planned, err := planner.resolve("alpha", driverSpec{}, nil)
-			require.NoError(t, err)
-			require.Len(t, planned.Entry.Artifacts, 1)
-			assert.Equal(t, resolution.Target{OS: "linux", Arch: "amd64", LibC: "gnu"}, planned.Entry.Artifacts[0].Target)
+			planner.hostOptional = true
+			_, err := planner.resolve("alpha", driverSpec{}, nil, nil, nil, nil)
+			require.ErrorContains(t, err, "its build for that platform is ambiguous")
 		})
 	}
 }
@@ -108,7 +107,7 @@ func TestPlanExcludesAmbiguousSecondaryCanonicalTargetInEitherOrder(t *testing.T
             hash: sha256:%s
 `, strings.Repeat("a", 64), platforms[0], strings.Repeat("b", 64), platforms[1], strings.Repeat("c", 64))
 			planner := targetTestPlanner("linux_amd64", index)
-			planned, err := planner.resolve("alpha", driverSpec{}, nil)
+			planned, err := planner.resolve("alpha", driverSpec{}, nil, nil, nil, nil)
 			require.NoError(t, err)
 			require.Len(t, planned.Entry.Artifacts, 1)
 			assert.Equal(t, resolution.Target{OS: "linux", Arch: "amd64", LibC: "gnu"}, planned.Entry.Artifacts[0].Target)
@@ -151,7 +150,7 @@ func TestPlanSkipsUnrecordableOrConflictingSecondaryArtifacts(t *testing.T) {
 %s
 `, currentURL, strings.Repeat("a", 64), extra)
 			planner := targetTestPlanner("linux_amd64", index)
-			planned, err := planner.resolve("alpha", driverSpec{}, nil)
+			planned, err := planner.resolve("alpha", driverSpec{}, nil, nil, nil, nil)
 			require.NoError(t, err)
 			require.Len(t, planned.Entry.Artifacts, 1)
 			assert.Equal(t, resolution.Target{OS: "linux", Arch: "amd64", LibC: "gnu"}, planned.Entry.Artifacts[0].Target)
@@ -170,7 +169,7 @@ func TestPlanRejectsUnrecordableCurrentRelativeURL(t *testing.T) {
             url: archive.tar.gz?signature=secret
             hash: sha256:` + strings.Repeat("a", 64) + "\n"
 	planner := targetTestPlanner("linux_amd64", index)
-	_, err := planner.resolve("alpha", driverSpec{}, nil)
+	_, err := planner.resolve("alpha", driverSpec{}, nil, nil, nil, nil)
 	require.ErrorContains(t, err, "unrecordable relative URL")
 	assert.NotContains(t, err.Error(), "secret")
 }
@@ -202,7 +201,7 @@ func TestPlanHandlesSecondaryLocationMatchingCurrentArtifact(t *testing.T) {
             hash: sha256:%s
 `, currentHashField, strings.Repeat("a", 64))
 			planner := targetTestPlanner("linux_amd64", index)
-			planned, err := planner.resolve("alpha", driverSpec{}, nil)
+			planned, err := planner.resolve("alpha", driverSpec{}, nil, nil, nil, nil)
 			require.NoError(t, err)
 			require.Len(t, planned.Entry.Artifacts, tc.wantCount)
 		})
@@ -211,8 +210,8 @@ func TestPlanHandlesSecondaryLocationMatchingCurrentArtifact(t *testing.T) {
 
 func targetTestPlanner(target, index string) syncPlanner {
 	return syncPlanner{
-		target:     target,
-		registries: func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry}, nil },
-		index:      func() ([]dbc.Driver, error) { return decodeTestIndex(index) },
+		target:        target,
+		registries:    func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry}, nil },
+		registryIndex: testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return decodeTestIndex(index) }),
 	}
 }

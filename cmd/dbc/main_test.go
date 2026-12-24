@@ -39,11 +39,73 @@ func renderSubcommandHelp(t *testing.T, argv ...string) string {
 	require.ErrorIs(t, err, arg.ErrHelp)
 
 	var out bytes.Buffer
-	if d, ok := p.Subcommand().(arg.Described); ok {
-		fmt.Fprintln(&out, d.Description())
-	}
-	p.WriteHelpForSubcommand(&out, p.SubcommandNames()...)
+	writeHelp(&out, p, true)
 	return out.String()
+}
+
+// The help does not show the version on a line of its own, which read as
+// part of the description, but still offers --version, which prints it.
+func TestHelpLeavesOutTheVersionLine(t *testing.T) {
+	version := dbc.Version
+	dbc.Version = "v9.8.7"
+	t.Cleanup(func() { dbc.Version = version })
+
+	check := func(t *testing.T, out string) {
+		t.Helper()
+		require.Contains(t, out, "Usage: dbc")
+		require.NotContains(t, out, "v9.8.7")
+		require.Contains(t, out, "--version")
+		require.Contains(t, out, "display version and exit")
+	}
+	for _, argv := range [][]string{
+		{"--help"}, {"-h"},
+		{"install", "--help"}, {"install", "-h"},
+		{"info", "--help"}, {"info", "-h"},
+		{"auth", "login", "--help"},
+		{"list", "-h"}, {"registry", "list", "-h"}, {"signing-key", "list", "-h"},
+	} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			out := renderSubcommandHelp(t, argv...)
+			check(t, out)
+			switch argv[0] {
+			case "install", "list", "registry", "signing-key":
+				// The usage line, a blank line, the description and another
+				// blank line come before the arguments and options.
+				command := strings.Join(argv[:len(argv)-1], " ")
+				lines := strings.SplitN(out, "\n", 4)
+				require.True(t, strings.HasPrefix(lines[0], "Usage: dbc "+command+" "), out)
+				require.Empty(t, lines[1], out)
+				require.NotEmpty(t, lines[2], out)
+				require.False(t, strings.HasPrefix(lines[2], "Usage:"), out)
+				require.NotContains(t, out, "\n\n\n")
+				require.Equal(t, 1, strings.Count(out, "Usage: "), out)
+				if argv[0] == "install" {
+					require.Equal(t, "Install a driver.", lines[2])
+					require.Contains(t, out, "for more on version constraint syntax.\n\nPositional arguments:\n")
+				}
+			default:
+				// Without a description, the help starts with the usage.
+				require.True(t, strings.HasPrefix(out, "Usage: dbc"), out)
+			}
+		})
+	}
+	for _, argv := range [][]string{{}, {"auth"}} {
+		t.Run("without a subcommand to run: "+strings.Join(argv, " "), func(t *testing.T) {
+			var args cmds
+			p, err := newParser(&args)
+			require.NoError(t, err)
+			require.NoError(t, p.Parse(argv))
+			var out bytes.Buffer
+			writeHelp(&out, p, false)
+			check(t, out.String())
+			require.True(t, strings.HasPrefix(out.String(), "Usage: dbc"), out.String())
+		})
+	}
+
+	res := runStartup("", []string{"--version"})
+	require.Equal(t, startupVersion, res.kind)
+	res = runStartup("", []string{"install", "--version"})
+	require.Equal(t, startupVersion, res.kind)
 }
 
 func TestFormatErr(t *testing.T) {
@@ -83,6 +145,15 @@ func TestFormatErr(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFormatErrURLReplacementUnauthorized(t *testing.T) {
+	err := fmt.Errorf("failed to fetch drivers: request to mirror.example/index.yaml (URL replacement): 403 Forbidden: %w", dbc.ErrURLReplacementUnauthorized)
+	got := formatErr(err)
+	require.Contains(t, got, "403 Forbidden")
+	require.Contains(t, got, "network.url_replacements")
+	require.NotContains(t, got, "dbc auth login")
+	require.NotContains(t, got, "license")
 }
 
 func TestCmdStatus(t *testing.T) {
@@ -140,10 +211,10 @@ func TestInstallHelpMentionsVersionConstraints(t *testing.T) {
 
 func TestSubcommandSuggestions(t *testing.T) {
 	tests := []struct {
-		name            string
-		invalidCmd      string
-		wantSuggestion  string
-		hasSuggestion   bool
+		name           string
+		invalidCmd     string
+		wantSuggestion string
+		hasSuggestion  bool
 	}{
 		{
 			name:          "unknown command has no suggestion",
@@ -161,4 +232,53 @@ func TestSubcommandSuggestions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An error from parsing the arguments ends with exactly one newline, so the
+// shell prompt starts on a line of its own.
+func TestParseErrorEndsWithANewline(t *testing.T) {
+	check := func(t *testing.T, argv []string, wantErr string) {
+		t.Helper()
+		res := runStartup("", argv)
+		require.Equal(t, startupParseError, res.kind)
+		require.NotNil(t, res.parser)
+
+		var out bytes.Buffer
+		writeParseError(&out, res.parser, res.parseErr.Error(), argv, res.parser.SubcommandNames()...)
+		s := out.String()
+		require.True(t, strings.HasPrefix(s, "Usage: dbc"), s)
+		require.True(t, strings.HasSuffix(s, "\nerror: "+wantErr+"\n"), s)
+	}
+
+	check(t, []string{"install"}, "DRIVER is required")
+	check(t, []string{"install", "--no-such-option", "foo"}, "unknown argument --no-such-option")
+	check(t, []string{"instal", "foo"}, "invalid subcommand: instal")
+
+	t.Run("with a suggestion", func(t *testing.T) {
+		subcommandSuggestions["instal"] = "install"
+		t.Cleanup(func() { delete(subcommandSuggestions, "instal") })
+		check(t, []string{"instal", "foo"}, "invalid subcommand: instal. Did you mean: dbc install?")
+	})
+}
+
+// With an empty version, go-arg writes no version line and offers no
+// --version option, and the help keeps its order.
+func TestHelpWithoutAVersion(t *testing.T) {
+	version := dbc.Version
+	dbc.Version = ""
+	t.Cleanup(func() { dbc.Version = version })
+
+	for _, argv := range [][]string{{"--help"}, {"info", "-h"}} {
+		out := renderSubcommandHelp(t, argv...)
+		require.True(t, strings.HasPrefix(out, "Usage: dbc "), out)
+		require.NotContains(t, out, "display version and exit")
+	}
+	lines := strings.SplitN(renderSubcommandHelp(t, "install", "-h"), "\n", 4)
+	require.True(t, strings.HasPrefix(lines[0], "Usage: dbc install "), lines[0])
+	require.Empty(t, lines[1])
+	require.Equal(t, "Install a driver.", lines[2])
+
+	res := runStartup("", []string{"--version"})
+	require.Equal(t, startupParseError, res.kind)
+	require.EqualError(t, res.parseErr, "unknown argument --version")
 }

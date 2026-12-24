@@ -18,15 +18,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
+	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
+	"github.com/columnar-tech/dbc/internal/download"
+	"github.com/columnar-tech/dbc/internal/resolution"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // runCmdWithRenderer captures tea.Println output, which the shared headless
@@ -43,6 +51,7 @@ func (suite *SubcommandTestSuite) runCmdWithRenderer(m tea.Model, status int) st
 	defer func() { prog = nil }()
 	result, err := prog.Run()
 	prog.Wait()
+	printExitWarning(result)
 	suite.Require().NoError(err)
 	suite.Equal(status, result.(HasStatus).Status())
 	if result.(HasStatus).Status() != 0 {
@@ -77,10 +86,10 @@ func (suite *SubcommandTestSuite) TestSyncRegistryQueryV1DoesNotRedactLocalDiagn
 	listPath := suite.writeDriverList("test-driver-1")
 	hash := strings.Repeat("0", 64)
 	base, registry := shortSecretRegistryBase(hashedBaseModel(hash))
-	base.getDriverRegistry = func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		drivers, err := hashedRegistry(hash)()
 		return bindTestDrivers(drivers, registry), err
-	}
+	})
 
 	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
 	suite.assertJSONErrorEnvelope(out, "checksum_failed", "archive SHA-256 mismatch", hash)
@@ -96,9 +105,9 @@ func (suite *SubcommandTestSuite) TestSyncRegistryQueryV1DoesNotRedactLocalDiagn
 func (suite *SubcommandTestSuite) TestSyncRegistryAccessErrorStillHidesShortSecret1() {
 	listPath := suite.writeDriverList("test-driver-1")
 	base, registry := shortSecretRegistryBase(testBaseModel())
-	base.getDriverRegistry = func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		return nil, fmt.Errorf("registry request failed for %s?%s", registry.BaseURL.Host, registry.BaseURL.RawQuery)
-	}
+	})
 	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
 	suite.assertJSONErrorEnvelope(out, "sync_failed", "details are hidden")
 	suite.NotContains(out, "v=1")
@@ -107,7 +116,7 @@ func (suite *SubcommandTestSuite) TestSyncRegistryAccessErrorStillHidesShortSecr
 func (suite *SubcommandTestSuite) TestSyncGetPackageURLParseErrorHidesShortSecret1() {
 	listPath := suite.writeDriverList("test-driver-1")
 	base, registry := shortSecretRegistryBase(testBaseModel())
-	base.getDriverRegistry = func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		drivers, err := decodeTestIndex(`drivers:
   - name: Test Driver 1
     path: test-driver-1
@@ -118,7 +127,7 @@ func (suite *SubcommandTestSuite) TestSyncGetPackageURLParseErrorHidesShortSecre
             url: http://%31.invalid/archive
 `)
 		return bindTestDrivers(drivers, registry), err
-	}
+	})
 	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
 	suite.assertJSONErrorEnvelope(out, "sync_failed", "details are hidden")
 	suite.NotContains(out, "%31")
@@ -127,7 +136,7 @@ func (suite *SubcommandTestSuite) TestSyncGetPackageURLParseErrorHidesShortSecre
 func (suite *SubcommandTestSuite) TestSyncGetPackageURLParseErrorWithNoRegistryIsGraceful() {
 	listPath := suite.writeDriverList("test-driver-1")
 	base, _ := shortSecretRegistryBase(testBaseModel())
-	base.getDriverRegistry = func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		drivers, err := decodeTestIndex(`drivers:
   - name: Test Driver 1
     path: test-driver-1
@@ -144,9 +153,9 @@ func (suite *SubcommandTestSuite) TestSyncGetPackageURLParseErrorWithNoRegistryI
 			drivers[i].Registry = nil
 		}
 		return drivers, nil
-	}
+	})
 	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
-	suite.assertJSONErrorEnvelope(out, "sync_failed", "details are hidden")
+	suite.assertJSONErrorEnvelope(out, "sync_failed", "cannot resolve package URL", "driver has no registry")
 	suite.NotContains(out, "%31")
 }
 
@@ -166,16 +175,25 @@ func (suite *SubcommandTestSuite) TestSyncMalformedLockURLCredentialsAreStripped
 	suite.NotContains(out, "token=")
 }
 
-func (suite *SubcommandTestSuite) TestSyncV1OtherPlatformWarningUsesTextOutput() {
-	listPath := suite.writeDriverList("test-driver-1")
-	suite.writeV1Lock("1.0.0", "plan9_riscv", strings.Repeat("0", 64))
-	var output string
-	stderr := captureStderr(suite, func() {
-		output = suite.runCmdWithRenderer(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(testBaseModel()), 0)
-	})
-	suite.Contains(output, "warning: ignoring the checksum")
-	suite.Contains(output, "plan9_riscv")
-	suite.Empty(stderr)
+// Plain-text warnings go to stderr once, with a renderer or without one, as
+// with --quiet or when stdout is not a terminal.
+func (suite *SubcommandTestSuite) TestSyncV1OtherPlatformWarningUsesStderr() {
+	for _, renderer := range []bool{true, false} {
+		listPath := suite.writeDriverList("test-driver-1")
+		suite.writeV1Lock("1.0.0", "plan9_riscv", strings.Repeat("0", 64))
+		var output string
+		stderr := captureStderr(suite, func() {
+			if renderer {
+				output = suite.runCmdWithRenderer(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(testBaseModel()), 0)
+			} else {
+				output = suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(testBaseModel()))
+			}
+		})
+		suite.Equal(1, strings.Count(stderr, "warning: ignoring the checksum"), "renderer %v", renderer)
+		suite.Contains(stderr, "plan9_riscv")
+		suite.NotContains(output, "warning")
+		suite.Require().NoError(os.Remove(filepath.Join(suite.tempdir, "dbc.lock")))
+	}
 }
 
 func (suite *SubcommandTestSuite) TestSyncV1OtherPlatformWarningSurvivesDownloadFailure() {
@@ -183,9 +201,12 @@ func (suite *SubcommandTestSuite) TestSyncV1OtherPlatformWarningSurvivesDownload
 	suite.writeV1Lock("1.0.0", "plan9_riscv", strings.Repeat("0", 64))
 	base := testBaseModel()
 	base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) { return nil, fmt.Errorf("mock download failed") }
-	out := suite.runCmdWithRenderer(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(base), 1)
-	suite.Contains(out, "warning: ignoring the checksum")
-	suite.Contains(out, "plan9_riscv")
+	var out string
+	stderr := captureStderr(suite, func() {
+		out = suite.runCmdWithRenderer(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(base), 1)
+	})
+	suite.Contains(stderr, "warning: ignoring the checksum")
+	suite.Contains(stderr, "plan9_riscv")
 	suite.Contains(out, "mock download failed")
 }
 
@@ -200,10 +221,35 @@ func (suite *SubcommandTestSuite) TestSyncJSONStreamV1WarningUsesStderr() {
 	suite.Contains(stderr, "plan9_riscv")
 	suite.NotContains(output, "warning")
 	suite.Contains(output, `"kind":"sync.status"`)
-	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(output), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		suite.True(json.Valid([]byte(line)), line)
+	}
+}
+
+func TestDownloadArchiveReportsRegistryErrorsOnce(t *testing.T) {
+	tooLarge := fmt.Errorf("failed to download driver: %w", download.CheckLength(2, 1))
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"request", errors.New("failed to download driver: connection refused")},
+		{"status", errors.New("failed to download driver: registry.example/a.tar.gz: 404 Not Found")},
+		{"too large", tooLarge},
+		{"copy", errors.New("failed to download driver: failed to copy package archive: unexpected EOF")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := testBaseModel()
+			base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) { return nil, tc.err }
+			u, err := url.Parse("https://registry.example/a.tar.gz")
+			require.NoError(t, err)
+			pd := &plannedDriver{Name: "test-driver-1", Package: dbc.PkgInfo{Path: u}}
+			_, err = downloadArchive(context.Background(), base, pd, resolution.Target{})
+			require.Error(t, err)
+			assert.Equal(t, tc.err.Error(), err.Error(), "sync adds no second prefix")
+			assert.Equal(t, errors.Is(tc.err, download.ErrArchiveTooLarge), errors.Is(err, download.ErrArchiveTooLarge))
+		})
 	}
 }

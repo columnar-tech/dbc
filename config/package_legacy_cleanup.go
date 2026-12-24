@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 
 	"github.com/columnar-tech/dbc/internal/hostpath"
 )
@@ -46,51 +47,25 @@ func cleanupLegacyPackageRegistration(root string, info DriverInfo, references [
 }
 
 func cleanupLegacyPackageRegistrationAtRoot(parent *os.Root, root string, info DriverInfo, references []string, referencesCertain bool, operations packageCleanupOperations) error {
-	if info.Source != "dbc" || validatePackageFilename(info.ID) != nil || !referencesCertain {
+	if !referencesCertain {
 		return nil
 	}
-	shared := info.Driver.Shared.Get(PlatformTuple())
-	if shared == "" || hasParentTraversal(shared) {
-		return nil
-	}
-	rootAbs, err := hostpath.Abs(root)
+	legacy, err := inspectLegacyPackage(parent, root, info, operations)
 	if err != nil {
 		return nil
 	}
-	sharedAbs := resolvePackagePath(rootAbs, shared)
-	generationPath := hostpath.Dir(sharedAbs)
-	if !sameResolvedFilesystemPath(hostpath.Dir(generationPath), hostpath.Clean(rootAbs)) {
-		return nil
-	}
-	generationName := hostpath.Base(generationPath)
-	sharedName := hostpath.Base(sharedAbs)
-	if generationName == "." || generationName == ".." || sharedName == "." || sharedName == ".." || sharedName == packageInstallReceiptFilename {
-		return nil
-	}
-	if hasReservedTransactionAncestor(generationPath) {
-		return nil
-	}
+	generation := legacy.directory
+	defer generation.Close()
+	sharedAbs := legacy.libraryPath
 	for _, reference := range references {
 		if sameFilesystemPathOrUncertain(sharedAbs, reference) {
 			return nil
 		}
 	}
-
-	generation, ok := openVerifiedGeneration(parent, generationName, rootAbs, operations)
-	if !ok {
-		return nil
-	}
-	defer generation.Close()
-
-	if _, err := generation.Lstat(packageInstallReceiptFilename); !errors.Is(err, fs.ErrNotExist) {
-		// Any receipt, including a corrupt one, reserves this directory for the
-		// transaction cleanup path. A missing receipt is required for fallback.
-		return nil
-	}
-	payloadInfo, err := generation.Lstat(sharedName)
-	if err != nil || !payloadInfo.Mode().IsRegular() {
-		return nil
-	}
+	sharedName := hostpath.Base(sharedAbs)
+	generationPath := hostpath.Dir(sharedAbs)
+	generationName := hostpath.Base(generationPath)
+	payloadInfo := legacy.libraryInfo
 	if operations.beforeRemove != nil {
 		if err := operations.beforeRemove(sharedAbs); err != nil {
 			return fmt.Errorf("remove legacy package payload %s: %w", sharedAbs, err)
@@ -135,4 +110,73 @@ func cleanupLegacyPackageRegistrationAtRoot(parent *os.Root, root string, info D
 		return fmt.Errorf("remove empty legacy package directory %s: %w", generationPath, err)
 	}
 	return nil
+}
+
+var errNotLegacyPackage = errors.New("the registration does not identify a receiptless legacy package")
+
+type legacyPackage struct {
+	directory   *os.Root
+	libraryPath string
+	libraryInfo os.FileInfo
+}
+
+// inspectLegacyPackage opens the directory and inspects the registered library
+// without modifying either. The caller owns the returned directory handle.
+func inspectLegacyPackage(parent *os.Root, root string, info DriverInfo, operations packageCleanupOperations) (legacyPackage, error) {
+	shared := info.Driver.Shared.Get(PlatformTuple())
+	if info.Source != "dbc" || validatePackageFilename(info.ID) != nil || shared == "" || hasParentTraversal(shared) {
+		return legacyPackage{}, errNotLegacyPackage
+	}
+	root, err := hostpath.Abs(root)
+	if err != nil {
+		return legacyPackage{}, fmt.Errorf("resolve legacy package root: %w", err)
+	}
+	sharedAbs := resolvePackagePath(root, shared)
+	dir := hostpath.Dir(sharedAbs)
+	name := hostpath.Base(sharedAbs)
+	if hasReservedTransactionAncestor(dir) ||
+		name == "." || name == ".." || strings.EqualFold(name, packageInstallReceiptFilename) {
+		return legacyPackage{}, errNotLegacyPackage
+	}
+	directChild, certain := sameResolvedFilesystemPathWithCertainty(hostpath.Dir(dir), root)
+	switch {
+	case !certain:
+		return legacyPackage{}, errors.New("cannot verify the parent of the legacy package directory")
+	case !directChild:
+		return legacyPackage{}, errNotLegacyPackage
+	}
+	generation, err := inspectGenerationDirectory(parent, hostpath.Base(dir), root, operations)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errUnverifiedGenerationDirectory) {
+		return legacyPackage{}, errNotLegacyPackage
+	}
+	if err != nil {
+		return legacyPackage{}, fmt.Errorf("inspect legacy package directory: %w", err)
+	}
+
+	library, err := inspectLegacyLibrary(generation, name)
+	if err != nil {
+		_ = generation.Close()
+		return legacyPackage{}, err
+	}
+	return legacyPackage{directory: generation, libraryPath: sharedAbs, libraryInfo: library}, nil
+}
+
+func inspectLegacyLibrary(directory *os.Root, name string) (os.FileInfo, error) {
+	_, err := directory.Lstat(packageInstallReceiptFilename)
+	switch {
+	case err == nil:
+		return nil, errNotLegacyPackage
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("inspect legacy receipt path: %w", err)
+	}
+	library, err := directory.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, errNotLegacyPackage
+	case err != nil:
+		return nil, fmt.Errorf("inspect legacy library: %w", err)
+	case !library.Mode().IsRegular():
+		return nil, errNotLegacyPackage
+	}
+	return library, nil
 }

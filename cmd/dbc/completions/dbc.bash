@@ -4,7 +4,7 @@ _dbc() {
     local cur prev words cword
     _init_completion || return
 
-    local subcommands="install uninstall list init add sync search info docs remove completion auth"
+    local subcommands="install upgrade uninstall list init add sync lock search info docs remove registry signing-key completion auth"
     local global_opts="--help -h --version --quiet -q"
 
     # Skip leading global options to find the subcommand.
@@ -39,6 +39,9 @@ _dbc() {
         install)
             _dbc_install_completions
             ;;
+        upgrade)
+            _dbc_upgrade_completions
+            ;;
         uninstall)
             _dbc_uninstall_completions
             ;;
@@ -54,6 +57,9 @@ _dbc() {
         sync)
             _dbc_sync_completions
             ;;
+        lock)
+            _dbc_lock_completions
+            ;;
         search)
             _dbc_search_completions
             ;;
@@ -65,6 +71,12 @@ _dbc() {
             ;;
         remove)
             _dbc_remove_completions
+            ;;
+        registry)
+            _dbc_registry_completions
+            ;;
+        signing-key)
+            _dbc_signing_key_completions
             ;;
         completion)
             _dbc_completion_completions
@@ -88,14 +100,37 @@ _dbc_install_completions() {
             COMPREPLY=($(compgen -W "user system" -- "$cur"))
             return 0
             ;;
+        --signing-key)
+            return 0
+            ;;
     esac
 
     if [[ "$cur" == -* ]]; then
-        COMPREPLY=($(compgen -W "--json --json-stream-progress --no-verify --level -l --pre" -- "$cur"))
+        COMPREPLY=($(compgen -W "--json --json-stream-progress --skip-package-signature-check --signing-key --no-signing-key --level -l --pre" -- "$cur"))
         return 0
     fi
 
     # Driver name completion (no specific completion available)
+    COMPREPLY=()
+}
+
+_dbc_upgrade_completions() {
+    local cur prev
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    case "$prev" in
+        --level|-l)
+            COMPREPLY=($(compgen -W "user system" -- "$cur"))
+            return 0
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "-h --help --all --level -l --yes -y --dry-run --json" -- "$cur"))
+        return 0
+    fi
+
     COMPREPLY=()
 }
 
@@ -204,7 +239,31 @@ _dbc_sync_completions() {
     esac
 
     if [[ "$cur" == -* ]]; then
-        COMPREPLY=($(compgen -W "-h --level -l --path -p --no-verify --json --json-stream-progress" -- "$cur"))
+        COMPREPLY=($(compgen -W "-h --level -l --path -p --skip-package-signature-check --locked --json --json-stream-progress" -- "$cur"))
+        return 0
+    fi
+
+    COMPREPLY=()
+}
+
+_dbc_lock_completions() {
+    local cur prev
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    case "$prev" in
+        --path|-p)
+            # Complete .toml files
+            COMPREPLY=($(compgen -f -X '!*.toml' -- "$cur"))
+            if [[ -d "$cur" ]]; then
+                COMPREPLY+=($(compgen -d -- "$cur"))
+            fi
+            return 0
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "-h --path -p --json" -- "$cur"))
         return 0
     fi
 
@@ -300,6 +359,62 @@ _dbc_completion_completions() {
     fi
 
     COMPREPLY=()
+}
+
+_dbc_registry_completions() {
+    local cur
+    cur="${COMP_WORDS[COMP_CWORD]}"
+
+    # If we're at position 2 (right after "registry"), suggest subcommands
+    if [[ $COMP_CWORD -eq 2 ]]; then
+        if [[ "$cur" == -* ]]; then
+            COMPREPLY=($(compgen -W "-h --help" -- "$cur"))
+        else
+            COMPREPLY=($(compgen -W "list" -- "$cur"))
+        fi
+        return 0
+    fi
+
+    case "${COMP_WORDS[2]}" in
+        list)
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=($(compgen -W "-h --help --json --no-project" -- "$cur"))
+                return 0
+            fi
+            COMPREPLY=()
+            ;;
+        *)
+            COMPREPLY=()
+            ;;
+    esac
+}
+
+_dbc_signing_key_completions() {
+    local cur
+    cur="${COMP_WORDS[COMP_CWORD]}"
+
+    # If we're at position 2 (right after "signing-key"), suggest subcommands
+    if [[ $COMP_CWORD -eq 2 ]]; then
+        if [[ "$cur" == -* ]]; then
+            COMPREPLY=($(compgen -W "-h --help" -- "$cur"))
+        else
+            COMPREPLY=($(compgen -W "list" -- "$cur"))
+        fi
+        return 0
+    fi
+
+    case "${COMP_WORDS[2]}" in
+        list)
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=($(compgen -W "-h --help --json --no-project" -- "$cur"))
+                return 0
+            fi
+            COMPREPLY=()
+            ;;
+        *)
+            COMPREPLY=()
+            ;;
+    esac
 }
 
 _dbc_auth_completions() {

@@ -234,11 +234,11 @@ func (suite *SubcommandTestSuite) TestUninstall_JSON() {
 	}
 
 	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.
-		GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	suite.runCmd(m)
 
 	m = UninstallCmd{Driver: "test-driver-1", Level: suite.configLevel, Json: true}.
-		GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 
 	var env jsonschema.Envelope

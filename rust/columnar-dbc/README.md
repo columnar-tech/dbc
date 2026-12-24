@@ -30,11 +30,13 @@ assert_eq!(list_installed(&dir)?.len(), 1);
 # Ok::<(), columnar_dbc::Error>(())
 ```
 
-`install` verifies each driver's signature with Columnar's public signing key
-and cleans up a driver that fails verification. For drivers from a trusted
-private registry,
-`install_with(name, &location, &InstallOptions::default().allow_unsigned(true))`
-skips that, like the CLI's `--no-verify`. `InstallLocation::User` and
+`install` verifies each driver's signature with the signing key of the
+selected package's registry (Columnar's key unless it names another), or not
+at all for a registry declared unsigned. Verification runs before the driver
+is installed, so a driver that fails it leaves any existing install in place.
+For drivers from a trusted private registry,
+`install_with(name, &location, &InstallOptions::default().skip_package_signature_check(true))`
+skips that, like the CLI's `--skip-package-signature-check`. `InstallLocation::User` and
 `InstallLocation::System` match `dbc install -l user|system`; the system level
 usually needs elevated privileges. dbc reads `ADBC_DRIVER_PATH`,
 `VIRTUAL_ENV`, and `CONDA_PREFIX` at each call, so changes made with
@@ -213,27 +215,25 @@ let client = Client::with_config(&config)?;
 
 Registry precedence is explicit:
 
-- `base_url(url)` selects one registry when the URL is nonempty; an empty
-  string is treated as omitted. `registries(vec![...])` selects that exact
-  list, in order, including an empty list to disable all registries. Setting
-  both a nonempty base URL and an explicit list is an error.
-  Invalid registry URLs are errors.
-- Either explicit option bypasses global and project configuration
-  entirely: files are not read, even if missing or malformed.
+- `registries(vec![...])` uses the given list in order and skips global and
+  project configuration. Pass one entry to use a single registry or an empty
+  list to disable all registries. Invalid registry URLs are errors.
 - Otherwise, `registry_config(RegistryConfig::Default)` loads the global
   file. `RegistryConfig::None` skips only that file; it does not disable
   an explicitly selected project file or dbc's built-in registries.
-- `project_file(path)` reads `registries` and `replace_defaults` from that
+- `project_file(path)` reads `registries` and `exclude_builtin_registries` from that
   project's `dbc.toml`. Project files are never discovered automatically.
   A missing, unreadable, or invalid selected file is an error.
 - Project registries come first, then global registries, then built-in
-  registries, with duplicate URLs removed. A project's `replace_defaults`
-  value overrides the global value; omitting it inherits the global value.
-  `true` removes the built-in registries, not the global entries. A
-  file-based configuration that leaves no registries is an error.
+  registries, with duplicate URLs removed. Setting
+  `exclude_builtin_registries = true` in either the global or the project
+  file removes the built-in registries, not the global or project entries;
+  a project's `false` does not bring back built-in registries that the
+  global file excludes.
 
-An empty registry list means no registries, like Go and TypeScript; search
-returns no drivers. Omit `.registries(...)` to use the default configuration.
+An empty registry list, whether explicit or from configuration files, makes
+search return no drivers. Omit `.registries(...)` to use the default
+configuration.
 To load a project's configuration without the global file:
 
 ```rust,no_run
@@ -257,7 +257,7 @@ perform browser-based or interactive authentication. Optional
 To inject a credential into one client instead of storing it:
 
 ```rust,no_run
-use columnar_dbc::{Client, ClientConfig, Credential};
+use columnar_dbc::{Client, ClientConfig, Credential, Registry};
 
 let credential = Credential {
     registry_url: "https://registry.example.com".into(),
@@ -266,7 +266,7 @@ let credential = Credential {
     ..Default::default()
 };
 let config = ClientConfig::default()
-    .base_url("https://registry.example.com")
+    .registries(vec![Registry::new("https://registry.example.com")])
     .credential(credential);
 let client = Client::with_config(&config)?;
 # Ok::<(), Box<dyn std::error::Error>>(())

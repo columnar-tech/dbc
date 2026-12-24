@@ -76,6 +76,7 @@ First, run [`dbc search`](../reference/cli.md#search) to find the exact name of 
 <!-- dbc-output: search -->
 ```console
 $ dbc search
+athena               An ADBC driver for Amazon Athena
 bigquery             An ADBC driver for Google BigQuery developed by the ADBC Driver Foundry
 chdb                 An embedded ADBC driver powered by ClickHouse
 clickhouse           An ADBC driver for ClickHouse developed by ClickHouse, Inc.
@@ -85,11 +86,14 @@ duckdb               An ADBC driver for DuckDB developed by the DuckDB Foundatio
 exasol               An ADBC driver for Exasol developed by Exasol Labs
 firebolt             An ADBC driver for Firebolt
 flightsql            An ADBC driver for Apache Arrow Flight SQL developed under the Apache Software Foundation
+kinetica             An ADBC driver for Kinetica developed by Kinetica DB, Inc.
 mariadb              An ADBC Driver for MariaDB developed by the ADBC Driver Foundry
 mssql                An ADBC driver for Microsoft SQL Server developed by Columnar
 mysql                An ADBC Driver for MySQL developed by the ADBC Driver Foundry
+oracle               An ADBC driver for Oracle Database developed by the ADBC Driver Foundry
 postgresql           An ADBC driver for PostgreSQL developed under the Apache Software Foundation
 quack                An ADBC driver for remote DuckDB via Quack
+quixote              An ADBC driver for Quixote developed by Kenn Software, Inc.
 redshift             An ADBC driver for Amazon Redshift developed by Columnar
 snowflake            An ADBC driver for Snowflake developed under the Apache Software Foundation
 spark                An ADBC driver for Apache Spark developed by the ADBC Driver Foundry

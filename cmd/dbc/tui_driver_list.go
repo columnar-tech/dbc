@@ -49,7 +49,7 @@ type model struct {
 }
 
 func getDrivers() tea.Msg {
-	drivers, err := getDriverRegistry()
+	drivers, err := registryDrivers(getDriverRegistry())
 	if err != nil {
 		fmt.Println("Error getting drivers:", err)
 		os.Exit(1)

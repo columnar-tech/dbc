@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -30,6 +31,19 @@ type Target struct {
 	Arch    string `toml:"arch" json:"arch"`
 	LibC    string `toml:"libc,omitempty" json:"libc,omitempty"`
 	Variant string `toml:"variant,omitempty" json:"variant,omitempty"`
+}
+
+// PlatformTuple spells a canonical target as a platform tuple, omitting the
+// default Linux libc.
+func (t Target) PlatformTuple() string {
+	parts := []string{t.OS, t.Arch}
+	if t.LibC != "" && !(t.OS == "linux" && t.LibC == "gnu") {
+		parts = append(parts, t.LibC)
+	}
+	if t.Variant != "" {
+		parts = append(parts, t.Variant)
+	}
+	return strings.Join(parts, "_")
 }
 
 // TargetFromPlatformTuple adapts a legacy platform tuple to the structured
@@ -68,6 +82,12 @@ func TargetFromPlatformTuple(tuple string) (Target, error) {
 		return Target{}, fmt.Errorf("invalid platform tuple %q: %w", tuple, err)
 	}
 	return t, nil
+}
+
+// MatchesPlatformTuple reports whether tuple denotes this canonical target.
+func (t Target) MatchesPlatformTuple(tuple string) bool {
+	target, err := TargetFromPlatformTuple(tuple)
+	return err == nil && target == t
 }
 
 // CanonicalTarget applies established aliases at adapter boundaries. Unknown
@@ -124,6 +144,12 @@ const (
 	ArtifactLocationRegistryPath ArtifactLocationKind = "registry-path"
 )
 
+// ArtifactLocationKinds returns every known ArtifactLocationKind. Which of
+// them a field accepts is up to its validation.
+func ArtifactLocationKinds() []ArtifactLocationKind {
+	return []ArtifactLocationKind{ArtifactLocationURL, ArtifactLocationPath, ArtifactLocationRegistryPath}
+}
+
 // ArtifactLocation identifies where bytes are located.
 type ArtifactLocation struct {
 	Kind  ArtifactLocationKind `toml:"kind"`
@@ -164,6 +190,11 @@ const (
 	EvidenceKindReleaseIndex    EvidenceKind = "release-index"
 )
 
+// EvidenceKinds returns every known EvidenceKind.
+func EvidenceKinds() []EvidenceKind {
+	return []EvidenceKind{EvidenceKindReleaseMetadata, EvidenceKindReleaseIndex}
+}
+
 // Evidence records release metadata used to resolve an artifact.
 type Evidence struct {
 	Kind     EvidenceKind     `toml:"kind"`
@@ -195,10 +226,10 @@ func ValidateEvidence(evidence []Evidence) error {
 	seen := make(map[evidenceKey]bool)
 	hashes := make(map[ArtifactLocation]string)
 	for _, e := range evidence {
-		if e.Kind != EvidenceKindReleaseMetadata && e.Kind != EvidenceKindReleaseIndex {
+		if !slices.Contains(EvidenceKinds(), e.Kind) {
 			return fmt.Errorf("unknown evidence kind %q", e.Kind)
 		}
-		if e.Location.Kind != ArtifactLocationURL && e.Location.Kind != ArtifactLocationPath && e.Location.Kind != ArtifactLocationRegistryPath {
+		if !slices.Contains(ArtifactLocationKinds(), e.Location.Kind) {
 			return fmt.Errorf("unknown evidence location kind %q", e.Location.Kind)
 		}
 		if e.Location.Value == "" {

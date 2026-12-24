@@ -24,6 +24,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc/internal/hostpath"
 )
 
@@ -35,13 +36,20 @@ import (
 // the candidate package files.
 type PackageVerifier func(stagingDir string, manifest Manifest) error
 
-// InstallPackageOptions controls optional package verification.
+// InstallPackageOptions controls package verification and replacement.
 type InstallPackageOptions struct {
 	// ExpectedArchiveSHA256 is the optional lowercase hex SHA-256 (64
 	// characters) the caller requires the downloaded archive to have. A
 	// different measured digest fails the install with an
 	// *ArchiveHashMismatchError before anything is published.
 	ExpectedArchiveSHA256 string
+	// ExpectedVersion is the optional version the caller selected for the
+	// package, such as the version from the registry index or the lock file.
+	// When set, a package whose manifest declares a different version fails
+	// the install with a *PackageVersionMismatchError before anything is
+	// published. Versions compare as dbc compares them when reusing an
+	// installed driver: a "v" prefix is ignored, but build metadata must match.
+	ExpectedVersion *semver.Version
 	// Verifier runs under the driver lock before generation publication.
 	Verifier PackageVerifier
 	// SignatureVerifier runs on the staged package right after Verifier and
@@ -50,6 +58,18 @@ type InstallPackageOptions struct {
 	// this caller-supplied callback succeeded; config does not guarantee the
 	// verification method, key, source trust, or provenance.
 	SignatureVerifier PackageVerifier
+	// InstallationRequest, when set, is recorded in the install receipt of
+	// the new generation for later updates. It must describe the package
+	// being installed; an invalid request fails the install before anything
+	// is published.
+	InstallationRequest *InstallationRequest
+	// ExpectedGeneration, when set, requires the current primary
+	// registration and package generation or legacy layout to match the snapshot
+	// returned by ReadInstallationRequest. InstallPackage checks under both
+	// installation locks before publication and returns an error matching
+	// ErrInstalledGenerationChanged if it cannot confirm the match. A nil
+	// expectation permits installation without this check.
+	ExpectedGeneration *InstalledGeneration
 }
 
 // ArchiveHashMismatchError reports that the SHA-256 of the downloaded archive
@@ -65,12 +85,35 @@ func (e *ArchiveHashMismatchError) Error() string {
 	return fmt.Sprintf("archive SHA-256 mismatch: expected %s, got %s", e.Expected, e.Actual)
 }
 
+// PackageVersionMismatchError reports that the manifest of a package declares
+// a version other than the one the caller selected.
+type PackageVersionMismatchError struct {
+	// Driver is the runtime ID being installed.
+	Driver string
+	// Expected is the selected version and Actual the version the package
+	// manifest declares.
+	Expected *semver.Version
+	Actual   *semver.Version
+}
+
+func (e *PackageVersionMismatchError) Error() string {
+	return fmt.Sprintf("driver %s: the package declares version %s, but version %s was selected",
+		e.Driver, versionString(e.Actual), versionString(e.Expected))
+}
+
+func versionString(v *semver.Version) string {
+	if v == nil {
+		return "(none)"
+	}
+	return v.String()
+}
+
 func validArchiveSHA256(s string) bool {
 	if len(s) != sha256.Size*2 {
 		return false
 	}
 	for _, c := range s {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}
 	}
@@ -125,6 +168,12 @@ func installPackageWithContextAndOperations(ctx context.Context, cfg Config, run
 	}
 	if err := validatePackageFilename(runtimeID); err != nil {
 		return Manifest{}, fmt.Errorf("invalid runtime ID: %w", err)
+	}
+	var request rawInstallationRequest
+	if options.InstallationRequest != nil {
+		if request, err = encodeInstallationRequest(*options.InstallationRequest); err != nil {
+			return Manifest{}, err
+		}
 	}
 
 	location, err := EnsureLocation(cfg)
@@ -194,9 +243,12 @@ func installPackageWithContextAndOperations(ctx context.Context, cfg Config, run
 	if options.ExpectedArchiveSHA256 != "" && options.ExpectedArchiveSHA256 != archiveSHA256 {
 		return Manifest{}, &ArchiveHashMismatchError{Expected: options.ExpectedArchiveSHA256, Actual: archiveSHA256}
 	}
+	if options.ExpectedVersion != nil && !sameVersion(manifest.Version, options.ExpectedVersion) {
+		return Manifest{}, &PackageVersionMismatchError{Driver: runtimeID, Expected: options.ExpectedVersion, Actual: manifest.Version}
+	}
 
-	manifest.DriverInfo.ID = runtimeID
-	manifest.DriverInfo.Source = "dbc"
+	manifest.ID = runtimeID
+	manifest.Source = "dbc"
 	generationPrefix, err := packageGenerationPrefix(runtimeID)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("prepare package generation name: %w", err)
@@ -250,12 +302,18 @@ func installPackageWithContextAndOperations(ctx context.Context, cfg Config, run
 		return Manifest{}, err
 	}
 	defer func() { err = errors.Join(err, namespaceLock.release()) }()
+	if options.ExpectedGeneration != nil {
+		if err := checkExpectedGeneration(cfg, location, registrationLocation, runtimeID, options.ExpectedGeneration); err != nil {
+			return Manifest{}, err
+		}
+	}
 	legacyCandidate, hasLegacyCandidate := legacyPackageReplacementCandidate(cfg, location, registrationLocation, runtimeID)
 	receipt, err := makePackageInstallReceipt(cfg, stageDir, hostpath.Base(generationDir), runtimeID, PlatformTuple(), manifest.DriverInfo, driverFilename)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("prepare package install receipt: %w", err)
 	}
 	receipt.ArchiveSHA256 = archiveSHA256
+	receipt.InstallationRequest = request
 	receipt.SignatureVerified = signatureVerified
 	if signatureVerified {
 		receipt.SignatureFilename = manifest.Files.Signature

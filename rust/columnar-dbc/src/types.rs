@@ -16,18 +16,14 @@ use std::path::PathBuf;
 /// Client configuration. By default, loads the user's global `config.toml`
 /// and uses credentials stored by [`login`](crate::login) or `dbc auth login`.
 ///
-/// Build with [`ClientConfig::default()`] and the option methods. A nonempty
-/// [`base_url`](Self::base_url) or explicit [`registries`](Self::registries)
-/// list (including an empty list) replaces all file-based registry configuration;
-/// setting both is an error. Without either, project registries take priority
-/// over global registries, then dbc's built-in registries. Configuration load
+/// Build with [`ClientConfig::default()`] and the option methods. An explicit
+/// [`registries`](Self::registries) list, including an empty list, replaces
+/// file-based registry configuration. Otherwise, project registries take
+/// priority over global registries, then dbc's built-in registries. Configuration
 /// errors are returned by [`Client::with_config`](crate::Client::with_config).
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct ClientConfig {
-    /// A single explicit registry URL; an empty string is treated as omitted.
-    /// A nonempty value is mutually exclusive with `registries`.
-    pub base_url: Option<String>,
     /// Explicit registries, used verbatim. `Some(vec![])` disables all
     /// registries; `None` uses configuration files and built-in registries.
     pub registries: Option<Vec<Registry>>,
@@ -43,16 +39,9 @@ pub struct ClientConfig {
 }
 
 impl ClientConfig {
-    /// Use a single nonempty registry URL, ignoring global and project
-    /// configuration. An empty string is treated as omitted.
-    pub fn base_url(mut self, url: impl Into<String>) -> Self {
-        self.base_url = Some(url.into());
-        self
-    }
-
     /// Use an explicit registry list instead of global and project
     /// configuration. An empty list disables all registries.
-    /// Must not be combined with a nonempty `base_url`.
+    /// Pass a one-entry list to use a single registry.
     pub fn registries(mut self, registries: Vec<Registry>) -> Self {
         self.registries = Some(registries);
         self
@@ -64,9 +53,8 @@ impl ClientConfig {
         self
     }
 
-    /// Load `registries` and `replace_defaults` from a project `dbc.toml`.
-    /// A missing or invalid file is an error unless explicit registries
-    /// (or a nonempty `base_url`) override it.
+    /// Load `registries` and `exclude_builtin_registries` from a project `dbc.toml`.
+    /// A missing or invalid file is an error unless explicit registries override it.
     pub fn project_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.project_file = Some(path.into());
         self
@@ -91,17 +79,36 @@ impl ClientConfig {
 pub struct Registry {
     pub url: String,
     pub name: Option<String>,
+    /// How the registry's driver packages are verified. `None` uses the
+    /// built-in Columnar key.
+    pub signing_key: Option<SigningKey>,
 }
 
 impl Registry {
     pub fn new(url: impl Into<String>) -> Self {
-        Self { url: url.into(), name: None }
+        Self { url: url.into(), name: None, signing_key: None }
     }
 
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
+
+    pub fn signing_key(mut self, signing_key: SigningKey) -> Self {
+        self.signing_key = Some(signing_key);
+        self
+    }
+}
+
+/// How the driver packages of an explicit [`Registry`] are verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SigningKey {
+    /// Verify with this ASCII-armored OpenPGP public key.
+    OpenPgp(String),
+    /// The registry's packages are not signed and are not verified. The
+    /// archive hash that the registry publishes is still checked.
+    Unsigned,
 }
 
 /// Whether to load the user's global registry configuration.
@@ -160,14 +167,15 @@ pub enum InstallLocation {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct InstallOptions {
-    pub(crate) allow_unsigned: bool,
+    pub(crate) skip_package_signature_check: bool,
 }
 
 impl InstallOptions {
-    /// Skip signature verification, like the CLI's `--no-verify`. Only for
-    /// drivers from a trusted private registry.
-    pub fn allow_unsigned(mut self, allow: bool) -> Self {
-        self.allow_unsigned = allow;
+    /// Skip signature verification, like the CLI's
+    /// `--skip-package-signature-check`. Only for drivers from a trusted
+    /// private registry.
+    pub fn skip_package_signature_check(mut self, skip: bool) -> Self {
+        self.skip_package_signature_check = skip;
         self
     }
 }
@@ -208,6 +216,9 @@ pub struct ResolveResult {
     pub versions: Vec<String>,
     /// Newest stable package for `platform`, if any.
     pub latest: Option<Latest>,
+    /// Set when the index of a registry that shares the driver's signer could
+    /// not be fetched, so the result covers only the other registries.
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone)]

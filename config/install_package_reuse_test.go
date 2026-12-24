@@ -410,3 +410,163 @@ func assertSameResolvedRegistration(t *testing.T, want, got DriverInfo) {
 	want.FilePath, want.Driver.Shared = got.FilePath, got.Driver.Shared
 	assert.True(t, sameDriverRegistration(want, got))
 }
+
+func TestInstallPackageExpectedGeneration(t *testing.T) {
+	requireReuseSupported(t)
+	cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
+	request := testRegistryRequest()
+	installReusePackage(t, cfg, InstallPackageOptions{InstallationRequest: &request})
+	observed := readTestInstallationRequest(t, cfg)
+	require.NotNil(t, observed.Generation)
+	oldReceipt := currentReceiptPath(t, cfg)
+
+	archive := writeCustomPackageArchive(t, "name = 'Driver'\nversion = '2.0.0'\n[Files]\ndriver = 'driver.so'\n", packageFile("driver.so", "updated"))
+	_, err := InstallPackage(t.Context(), cfg, "driver", archive, InstallPackageOptions{
+		InstallationRequest: &request,
+		ExpectedGeneration:  observed.Generation,
+	})
+	require.NoError(t, err)
+	updated := readTestInstallationRequest(t, cfg)
+	require.NotNil(t, updated.Version)
+	assert.Equal(t, "2.0.0", updated.Version.String())
+	assert.NotEqual(t, oldReceipt, currentReceiptPath(t, cfg))
+}
+
+func TestInstallPackageRejectsChangedExpectedGeneration(t *testing.T) {
+	requireReuseSupported(t)
+	for _, change := range []struct {
+		name  string
+		apply func(*testing.T, Config, InstallationRequest)
+	}{
+		{"uninstall", func(t *testing.T, cfg Config, _ InstallationRequest) {
+			registered, err := GetDriver(cfg, "driver")
+			require.NoError(t, err)
+			require.NoError(t, UninstallDriver(cfg, registered))
+		}},
+		{"different version", func(t *testing.T, cfg Config, request InstallationRequest) {
+			archive := writeCustomPackageArchive(t, "name = 'Driver'\nversion = '2.0.0'\n[Files]\ndriver = 'driver.so'\n", packageFile("driver.so", "updated"))
+			installReuseArchive(t, cfg, archive, InstallPackageOptions{InstallationRequest: &request})
+		}},
+		{"same version different request", func(t *testing.T, cfg Config, request InstallationRequest) {
+			request.AllowPrerelease = !request.AllowPrerelease
+			installReusePackage(t, cfg, InstallPackageOptions{InstallationRequest: &request})
+		}},
+		{"same version same request", func(t *testing.T, cfg Config, request InstallationRequest) {
+			installReusePackage(t, cfg, InstallPackageOptions{InstallationRequest: &request})
+		}},
+		{"changed receipt request", func(t *testing.T, cfg Config, _ InstallationRequest) {
+			rewriteReceiptRequest(t, cfg, `{"managed_by":"sync"}`)
+			assert.Equal(t, InstallationRequestRecorded, readTestInstallationRequest(t, cfg).Status)
+		}},
+		{"changed receipt bytes", func(t *testing.T, cfg Config, _ InstallationRequest) {
+			path := currentReceiptPath(t, cfg)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, append(data, '\n'), 0o600))
+		}},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
+			request := testRegistryRequest()
+			installReusePackage(t, cfg, InstallPackageOptions{InstallationRequest: &request})
+			observed := readTestInstallationRequest(t, cfg)
+			require.NotNil(t, observed.Generation)
+
+			change.apply(t, cfg, request)
+			before := reuseTreeSnapshot(t, cfg.Location)
+			ops := testPackageInstallOperations()
+			ops.writeReceipt = func(string, packageInstallReceipt) error {
+				t.Fatal("a stale plan must fail before writing the candidate receipt")
+				return nil
+			}
+			_, err := installPackageWithContextAndOperations(t.Context(), cfg, "driver", testPackageArchive(t, "replacement"), InstallPackageOptions{
+				InstallationRequest: &request,
+				ExpectedGeneration:  observed.Generation,
+			}, ops)
+			require.ErrorIs(t, err, ErrInstalledGenerationChanged)
+			assert.Equal(t, before, reuseTreeSnapshot(t, cfg.Location))
+
+			// Replacing the current state without an expectation still works.
+			_, err = InstallPackage(t.Context(), cfg, "driver", testPackageArchive(t, "replacement"), InstallPackageOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, InstallationRequestMissing, readTestInstallationRequest(t, cfg).Status)
+		})
+	}
+}
+
+func TestInstallPackageExpectedLegacyGeneration(t *testing.T) {
+	requireReuseSupported(t)
+	for _, change := range []string{"unchanged", "registration", "directory", "library", "receipt", "transaction evidence"} {
+		t.Run(change, func(t *testing.T) {
+			cfg := Config{Level: ConfigEnv, Location: t.TempDir()}
+			dir := filepath.Join(cfg.Location, "driver-1.0.0")
+			library := filepath.Join(dir, "driver.so")
+			require.NoError(t, os.Mkdir(dir, 0o700))
+			require.NoError(t, os.WriteFile(library, []byte("legacy"), 0o600))
+			registration := DriverInfo{ID: "driver", Name: "Driver", Source: "dbc", Version: semver.MustParse("1.0.0")}
+			registration.Driver.Shared.Set(PlatformTuple(), library)
+			require.NoError(t, CreateManifest(cfg, registration))
+
+			stage := filepath.Join(cfg.Location, ".dbc-package-stage-leftover")
+			require.NoError(t, os.Mkdir(stage, 0o700))
+			otherPrefix, err := packageGenerationPrefix("driver-other")
+			require.NoError(t, err)
+			otherGeneration, err := os.MkdirTemp(cfg.Location, otherPrefix)
+			require.NoError(t, err)
+
+			preview, err := PreviewInstallationRequest(t.Context(), cfg, registration.ID)
+			require.NoError(t, err)
+			require.ErrorIs(t, preview.Err, ErrLegacyInstallation)
+			require.Nil(t, preview.Generation)
+			observed := readTestInstallationRequest(t, cfg)
+			require.ErrorIs(t, observed.Err, ErrLegacyInstallation)
+			require.NotNil(t, observed.Generation)
+
+			switch change {
+			case "registration":
+				registration.Name = "Changed"
+				require.NoError(t, CreateManifest(cfg, registration))
+			case "directory":
+				require.NoError(t, os.Rename(dir, dir+".previous"))
+				require.NoError(t, os.Mkdir(dir, 0o700))
+				require.NoError(t, os.Rename(filepath.Join(dir+".previous", "driver.so"), library))
+			case "library":
+				require.NoError(t, os.Rename(library, library+".previous"))
+				require.NoError(t, os.WriteFile(library, []byte("legacy"), 0o600))
+			case "transaction evidence":
+				prefix, err := packageGenerationPrefix(registration.ID)
+				require.NoError(t, err)
+				generation, err := os.MkdirTemp(cfg.Location, prefix)
+				require.NoError(t, err)
+
+				preview, err := PreviewInstallationRequest(t.Context(), cfg, registration.ID)
+				require.NoError(t, err)
+				require.Equal(t, InstallationRequestUnusableReceipt, preview.Status)
+				require.NotErrorIs(t, preview.Err, ErrLegacyInstallation)
+				assert.ErrorContains(t, preview.Err, filepath.Base(generation))
+				assert.NotContains(t, preview.Err.Error(), "\n")
+			case "receipt":
+				require.NoError(t, os.WriteFile(filepath.Join(dir, packageInstallReceiptFilename), []byte("{}"), 0o600))
+			}
+
+			before := reuseTreeSnapshot(t, cfg.Location)
+			request := testRegistryRequest()
+			archive := writeCustomPackageArchive(t, "name = 'Driver'\nversion = '2.0.0'\n[Files]\ndriver = 'driver.so'\n", packageFile("driver.so", "updated"))
+			_, err = InstallPackage(t.Context(), cfg, registration.ID, archive, InstallPackageOptions{
+				ExpectedGeneration: observed.Generation, InstallationRequest: &request,
+			})
+			if change != "unchanged" {
+				require.ErrorIs(t, err, ErrInstalledGenerationChanged)
+				assert.Equal(t, before, reuseTreeSnapshot(t, cfg.Location))
+				return
+			}
+			require.NoError(t, err)
+			assert.NoFileExists(t, library)
+			assert.DirExists(t, stage)
+			assert.DirExists(t, otherGeneration)
+			updated := readTestInstallationRequest(t, cfg)
+			require.Equal(t, InstallationRequestRecorded, updated.Status)
+			assert.Equal(t, "2.0.0", updated.Version.String())
+		})
+	}
+}

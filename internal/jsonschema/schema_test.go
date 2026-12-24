@@ -16,6 +16,7 @@ package jsonschema_test
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/columnar-tech/dbc/internal/jsonschema"
@@ -110,7 +111,7 @@ func TestInstallStatus(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := roundTrip(t, tc.in)
-			if got != tc.in {
+			if !reflect.DeepEqual(got, tc.in) {
 				t.Errorf("round-trip mismatch:\n want %+v\n  got %+v", tc.in, got)
 			}
 		})
@@ -120,7 +121,7 @@ func TestInstallStatus(t *testing.T) {
 func TestInstallStatus_OmitemptyAbsent(t *testing.T) {
 	v := jsonschema.InstallStatus{Status: "installed", Driver: "d", Version: "1", Location: "/x"}
 	b, _ := json.Marshal(v)
-	var m map[string]interface{}
+	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	for _, key := range []string{"message", "conflict", "checksum"} {
 		if _, ok := m[key]; ok {
@@ -172,7 +173,7 @@ func TestInstallProgressEvent(t *testing.T) {
 func TestInstallProgressEvent_OmitemptyAbsent(t *testing.T) {
 	v := jsonschema.InstallProgressEvent{Event: "install.complete", Driver: "d"}
 	b, _ := json.Marshal(v)
-	var m map[string]interface{}
+	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	for _, key := range []string{"bytes", "total", "checksum"} {
 		if _, ok := m[key]; ok {
@@ -218,7 +219,7 @@ func TestSearchDriverBasic(t *testing.T) {
 func TestSearchDriverBasic_OmitemptyAbsent(t *testing.T) {
 	v := jsonschema.SearchDriverBasic{Driver: "d", Description: "desc"}
 	b, _ := json.Marshal(v)
-	var m map[string]interface{}
+	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	for _, key := range []string{"installed", "registry"} {
 		if _, ok := m[key]; ok {
@@ -275,7 +276,7 @@ func TestSearchResponse_OmitemptyAbsent(t *testing.T) {
 	drivers, _ := json.Marshal([]jsonschema.SearchDriverBasic{})
 	v := jsonschema.SearchResponse{Drivers: json.RawMessage(drivers)}
 	b, _ := json.Marshal(v)
-	var m map[string]interface{}
+	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	if _, ok := m["warning"]; ok {
 		t.Errorf("omitempty field 'warning' should be absent")
@@ -309,7 +310,7 @@ func TestDriverInfo(t *testing.T) {
 func TestDriverInfo_JSONFieldNames(t *testing.T) {
 	v := jsonschema.DriverInfo{Driver: "d", Version: "1", Title: "t", License: "MIT", Description: "desc", Packages: []string{}}
 	b, _ := json.Marshal(v)
-	var m map[string]interface{}
+	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	for _, key := range []string{"driver", "version", "title", "license", "description", "docs_url", "packages"} {
 		if _, ok := m[key]; !ok {
@@ -358,7 +359,7 @@ func TestAddResponse(t *testing.T) {
 func TestAddResponse_OmitemptyAbsent(t *testing.T) {
 	v := jsonschema.AddResponseDriver{Name: "d"}
 	b, _ := json.Marshal(v)
-	var m map[string]interface{}
+	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	if _, ok := m["version_constraint"]; ok {
 		t.Errorf("omitempty field 'version_constraint' should be absent")
@@ -407,7 +408,7 @@ func TestSyncProgressEvent(t *testing.T) {
 func TestSyncProgressEvent_OmitemptyAbsent(t *testing.T) {
 	v := jsonschema.SyncProgressEvent{Phase: "resolving", Driver: "d"}
 	b, _ := json.Marshal(v)
-	var m map[string]interface{}
+	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	for _, key := range []string{"bytes", "total", "version"} {
 		if _, ok := m[key]; ok {
@@ -427,10 +428,10 @@ func TestSyncStatus(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if len(got.Installed) != 1 || got.Installed[0] != v.Installed[0] {
+	if len(got.Installed) != 1 || !reflect.DeepEqual(got.Installed[0], v.Installed[0]) {
 		t.Errorf("Installed mismatch")
 	}
-	if len(got.Skipped) != 1 || got.Skipped[0] != v.Skipped[0] {
+	if len(got.Skipped) != 1 || !reflect.DeepEqual(got.Skipped[0], v.Skipped[0]) {
 		t.Errorf("Skipped mismatch")
 	}
 	if len(got.Errors) != 1 || got.Errors[0] != v.Errors[0] {
@@ -445,7 +446,7 @@ func TestSyncStatus_EmptySlices(t *testing.T) {
 		Errors:    []jsonschema.SyncError{},
 	}
 	b, _ := json.Marshal(v)
-	var m map[string]interface{}
+	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	for _, key := range []string{"installed", "skipped", "errors"} {
 		if _, ok := m[key]; !ok {
@@ -477,7 +478,7 @@ func TestAuthDeviceCodeEvent_JSONFieldNames(t *testing.T) {
 		Interval:                5,
 	}
 	b, _ := json.Marshal(v)
-	var m map[string]interface{}
+	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	for _, key := range []string{"verification_uri", "verification_uri_complete", "user_code", "expires_in", "interval"} {
 		if _, ok := m[key]; !ok {
@@ -507,7 +508,7 @@ func TestAuthLoginResponse(t *testing.T) {
 func TestAuthLoginResponse_OmitemptyAbsent(t *testing.T) {
 	v := jsonschema.AuthLoginResponse{Status: "success", Registry: "https://r.example.com"}
 	b, _ := json.Marshal(v)
-	var m map[string]interface{}
+	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	if _, ok := m["message"]; ok {
 		t.Errorf("omitempty field 'message' should be absent")
@@ -533,7 +534,7 @@ func TestAuthLicenseInstallResponse(t *testing.T) {
 func TestAuthLicenseInstallResponse_JSONFieldNames(t *testing.T) {
 	v := jsonschema.AuthLicenseInstallResponse{Status: "s", LicensePath: "/p"}
 	b, _ := json.Marshal(v)
-	var m map[string]interface{}
+	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	for _, key := range []string{"status", "license_path"} {
 		if _, ok := m[key]; !ok {
@@ -587,7 +588,7 @@ func TestAuthRegistryStatus(t *testing.T) {
 func TestAuthRegistryStatus_OmitemptyAbsent(t *testing.T) {
 	v := jsonschema.AuthRegistryStatus{URL: "https://r.example.com", Authenticated: false, LicenseValid: false}
 	b, _ := json.Marshal(v)
-	var m map[string]interface{}
+	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	if _, ok := m["auth_type"]; ok {
 		t.Errorf("omitempty field 'auth_type' should be absent")
@@ -635,17 +636,58 @@ func TestErrorResponse(t *testing.T) {
 func TestErrorResponse_OmitemptyAbsent(t *testing.T) {
 	v := jsonschema.ErrorResponse{Code: "err", Message: "msg"}
 	b, _ := json.Marshal(v)
-	var m map[string]interface{}
+	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	if _, ok := m["owner_pid"]; ok {
 		t.Errorf("omitempty field 'owner_pid' should be absent")
 	}
 }
 
+func TestLockValidationErrorResponse(t *testing.T) {
+	v := jsonschema.LockValidationErrorResponse{
+		ErrorResponse: jsonschema.ErrorResponse{Code: "lock_validation_failed", Message: "msg"},
+		Mismatches:    []string{"driver a is in the driver list but not in the lock file"},
+		Trust:         []string{},
+	}
+	got := roundTrip(t, v)
+	if !reflect.DeepEqual(got, v) {
+		t.Errorf("round-trip mismatch:\n want %+v\n  got %+v", v, got)
+	}
+
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"code":       `"lock_validation_failed"`,
+		"message":    `"msg"`,
+		"mismatches": `["driver a is in the driver list but not in the lock file"]`,
+		"trust":      `[]`,
+	}
+	if len(m) != len(want) {
+		t.Errorf("keys = %v, want the fields of ErrorResponse and both lists at the top level", m)
+	}
+	for k, v := range want {
+		if string(m[k]) != v {
+			t.Errorf("%s = %s, want %s", k, m[k], v)
+		}
+	}
+
+	// A reader of ErrorResponse still reads the code and message.
+	var plain jsonschema.ErrorResponse
+	if err := json.Unmarshal(b, &plain); err != nil || plain != v.ErrorResponse {
+		t.Errorf("as ErrorResponse: %+v, %v", plain, err)
+	}
+}
+
 func TestSyncedDriver(t *testing.T) {
 	v := jsonschema.SyncedDriver{Name: "snowflake", Version: "1.0.0"}
 	got := roundTrip(t, v)
-	if got != v {
+	if !reflect.DeepEqual(got, v) {
 		t.Errorf("round-trip mismatch:\n want %+v\n  got %+v", v, got)
 	}
 }
@@ -655,5 +697,23 @@ func TestSyncError(t *testing.T) {
 	got := roundTrip(t, v)
 	if got != v {
 		t.Errorf("round-trip mismatch:\n want %+v\n  got %+v", v, got)
+	}
+}
+
+func TestLockStatus(t *testing.T) {
+	v := jsonschema.LockStatus{
+		LockFilePath: "/project/dbc.lock",
+		Drivers:      []jsonschema.LockedDriver{{Name: "snowflake", Version: "1.0.0"}},
+	}
+	b, _ := json.Marshal(v)
+	if string(b) != `{"lock_file_path":"/project/dbc.lock","drivers":[{"name":"snowflake","version":"1.0.0"}]}` {
+		t.Errorf("unexpected JSON: %s", b)
+	}
+	var got jsonschema.LockStatus
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got.LockFilePath != v.LockFilePath || len(got.Drivers) != 1 || !reflect.DeepEqual(got.Drivers[0], v.Drivers[0]) {
+		t.Errorf("round trip mismatch: %+v", got)
 	}
 }

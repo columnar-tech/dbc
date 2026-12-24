@@ -18,7 +18,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -32,6 +34,7 @@ import (
 	"github.com/columnar-tech/dbc/cmd/dbc/completions"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal"
+	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/mattn/go-isatty"
 )
 
@@ -64,6 +67,21 @@ type HasPreamble interface {
 	Preamble() string
 }
 
+// HasExitWarning is implemented by models that may have to warn about the
+// state they leave behind. It is called once after the program stops, also
+// when the program was interrupted, and the warning goes to stderr.
+type HasExitWarning interface {
+	ExitWarning() string
+}
+
+func printExitWarning(m tea.Model) {
+	if w, ok := m.(HasExitWarning); ok {
+		if warning := w.ExitWarning(); warning != "" {
+			fmt.Fprintln(os.Stderr, warning)
+		}
+	}
+}
+
 type HasStatus interface {
 	Status() int
 	Err() error
@@ -79,18 +97,29 @@ type NeedsRenderer interface {
 var (
 	userAgentSuffix string
 
-	dbcClient     *dbc.Client
-	dbcClientErr  error
-	dbcClientOnce = &sync.Once{}
+	dbcClient          *dbc.Client
+	dbcClientErr       error
+	dbcClientOnce      = &sync.Once{}
+	baseURLWarningOnce sync.Once
+	// dbcClientFromBaseURL is true when DBC_BASE_URL chose the registries
+	// of dbcClient. It's recorded with the client rather than read from the
+	// environment again, so a list of the registries labels them by the
+	// configuration they were actually built from.
+	dbcClientFromBaseURL bool
 
 	// globalRegistryConfig is loaded once at startup and reused by every client
 	// built in this process, including clients rebuilt after reading a project's
 	// dbc.toml registry section.
 	globalRegistryConfig *dbc.GlobalConfig
+
+	// startupRegistryConfigErr records a global config load failure. Registry
+	// operations return it instead of silently using default registries, which
+	// could send requests to an upstream the user meant to avoid.
+	startupRegistryConfigErr error
 )
 
-func newDefaultClient() (*dbc.Client, error) {
-	return newDBCClient(nil, nil)
+func newDefaultClient() (builtClient, error) {
+	return buildDBCClient(nil)
 }
 
 // authHTTPClient returns an *http.Client suitable for auth flows (device-code
@@ -99,14 +128,14 @@ func newDefaultClient() (*dbc.Client, error) {
 // — a valid state for a user who is about to run `dbc auth login` to fix it —
 // cannot break login. It carries the DBC_USER_AGENT_SUFFIX suffix, if any.
 func authHTTPClient() *http.Client {
-	opts := []dbc.Option{dbc.WithBaseURL("https://placeholder.invalid")}
+	opts := []dbc.Option{dbc.WithRegistries(nil)}
 	if userAgentSuffix != "" {
 		opts = append(opts, dbc.WithUserAgentSuffix(userAgentSuffix))
 	}
 	c, err := dbc.NewClient(opts...)
 	if err != nil {
-		// Impossible in practice: WithBaseURL short-circuits all registry
-		// validation. Fall back to http.DefaultClient so auth still works.
+		// Impossible in practice: WithRegistries skips registry
+		// configuration. Fall back to http.DefaultClient so auth still works.
 		return http.DefaultClient
 	}
 	return c.HTTPClient()
@@ -124,27 +153,65 @@ func setUserAgentSuffix(suffix string) {
 	}
 }
 
-// newDBCClient builds a client with the given project registry overrides.
-// Callers pass nil/nil for process-wide operations (search, info, install);
-// project commands (add, sync, remove) pass the values parsed from dbc.toml.
-func newDBCClient(projectRegs []dbc.RegistryEntry, projectReplaceDefaults *bool) (*dbc.Client, error) {
-	var opts []dbc.Option
+// newDBCClient builds a client with the given project registry configuration.
+// Callers pass nil for process-wide operations (search, info, install);
+// project commands (add, sync, remove) pass the one parsed from dbc.toml.
+func newDBCClient(project *dbc.ProjectConfig) (*dbc.Client, error) {
+	b, err := buildDBCClient(project)
+	return b.client, err
+}
+
+// builtClient is a client together with whether DBC_BASE_URL chose its
+// registries.
+type builtClient struct {
+	client      *dbc.Client
+	fromBaseURL bool
+}
+
+// buildDBCClient builds a client as newDBCClient does, and records whether
+// DBC_BASE_URL chose its registries.
+func buildDBCClient(project *dbc.ProjectConfig) (builtClient, error) {
+	// Check DBC_BASE_URL first, so that its error isn't hidden behind a
+	// global config error.
+	var baseURL *url.URL
 	if val := os.Getenv("DBC_BASE_URL"); val != "" {
-		opts = append(opts, dbc.WithBaseURL(val))
-	} else {
-		if globalRegistryConfig != nil {
-			opts = append(opts, dbc.WithGlobalConfig(globalRegistryConfig))
+		u, err := registryurl.Parse(val)
+		if err != nil {
+			// Warn now because client setup failed. The parse error may
+			// expose credentials, so it's left out.
+			warnBaseURLOverride()
+			return builtClient{}, errors.New("invalid DBC_BASE_URL: expected an absolute HTTP or HTTPS URL with a host")
 		}
-		if projectRegs != nil || projectReplaceDefaults != nil {
-			opts = append(opts, dbc.WithProjectRegistries(projectRegs, projectReplaceDefaults))
-		}
+		baseURL = u
+	}
+	if startupRegistryConfigErr != nil {
+		return builtClient{}, startupRegistryConfigErr
+	}
+	var opts []dbc.Option
+	// The global config also carries the URL replacements, which apply even
+	// when DBC_BASE_URL chooses the registry.
+	if globalRegistryConfig != nil {
+		opts = append(opts, dbc.WithGlobalConfig(globalRegistryConfig))
+	}
+	// DBC_BASE_URL replaces the registries, including the project's, but
+	// the project's signing key definitions still apply to its other
+	// sources.
+	if project != nil {
+		opts = append(opts, dbc.WithProjectConfig(project))
+	}
+	if baseURL != nil {
+		opts = append(opts, dbc.WithRegistries([]dbc.Registry{{BaseURL: baseURL}}))
 	}
 
 	if userAgentSuffix != "" {
 		opts = append(opts, dbc.WithUserAgentSuffix(userAgentSuffix))
 	}
 
-	return dbc.NewClient(opts...)
+	c, err := dbc.NewClient(opts...)
+	if err != nil {
+		return builtClient{}, err
+	}
+	return builtClient{client: c, fromBaseURL: baseURL != nil}, nil
 }
 
 // setDBCClient swaps the process-wide client, so subsequent calls through
@@ -157,8 +224,9 @@ func newDBCClient(projectRegs []dbc.RegistryEntry, projectReplaceDefaults *bool)
 // runStartup clears ALL cached state at the start of every run, so a
 // "stale dbcClientErr after setDBCClient" scenario across runs cannot
 // happen. In-process reuse is a test-only concern and is handled there.
-func setDBCClient(c *dbc.Client) {
-	dbcClient = c
+func setDBCClient(b builtClient) {
+	dbcClient = b.client
+	dbcClientFromBaseURL = b.fromBaseURL
 }
 
 // resetClientState returns the process-wide client and global config to
@@ -167,9 +235,13 @@ func setDBCClient(c *dbc.Client) {
 // cannot leak configuration from one call to the next.
 func resetClientState() {
 	dbcClient = nil
+	dbcClientFromBaseURL = false
 	dbcClientErr = nil
 	dbcClientOnce = &sync.Once{}
+	baseURLWarningOnce = sync.Once{}
 	globalRegistryConfig = nil
+	startupRegistryConfigErr = nil
+	_ = dbc.SetDefaultURLReplacements(nil)
 }
 
 func initDBCClient() error {
@@ -177,40 +249,79 @@ func initDBCClient() error {
 		// Re-check dbcClient — a project command may have already built one
 		// via applyProjectRegistries before the lazy path was first hit.
 		if dbcClient == nil {
-			dbcClient, dbcClientErr = newDefaultClient()
+			var b builtClient
+			b, dbcClientErr = newDefaultClient()
+			setDBCClient(b)
 		}
 	})
 	return dbcClientErr
 }
 
-// use this so we can override this in tests
-var getDriverRegistry = func() ([]dbc.Driver, error) {
+// warnBaseURLOverride reports the deprecation when a command uses the registry
+// list, or when an invalid value stops the client from being built.
+func warnBaseURLOverride() {
+	if os.Getenv("DBC_BASE_URL") != "" {
+		baseURLWarningOnce.Do(func() {
+			fmt.Fprintln(os.Stderr, "warning: DBC_BASE_URL is deprecated. Set [[registries]] and exclude_builtin_registries = true in config.toml, or use network.url_replacements for mirrors.")
+		})
+	}
+}
+
+// use these so we can override them in tests
+var (
+	getDriverRegistry      = defaultGetDriverRegistry
+	listRegistries         = configuredRegistries
+	getSingleRegistryIndex = fetchRegistryIndex
+)
+
+// defaultGetDriverRegistry searches every registry of the process-wide
+// client.
+func defaultGetDriverRegistry() (dbc.Index, error) {
 	if err := initDBCClient(); err != nil {
 		return nil, fmt.Errorf("failed to initialize client: %w", err)
 	}
-	return dbcClient.Search(context.Background(), "")
+	if len(dbcClient.Registries()) == 0 {
+		return nil, errNoRegistries
+	}
+	warnBaseURLOverride()
+	return dbcClient.FetchIndex(context.Background())
 }
+
+// errNoRegistries is returned where a command needs the drivers of the
+// registries but the configuration excludes every one of them.
+var errNoRegistries = errors.New("no driver registries are configured; add a [[registries]] entry, or remove exclude_builtin_registries = true from the configuration that sets it")
 
 // configuredRegistries lists the registries the client resolves drivers from.
 func configuredRegistries() ([]dbc.Registry, error) {
 	if err := initDBCClient(); err != nil {
 		return nil, fmt.Errorf("failed to initialize client: %w", err)
 	}
+	warnBaseURLOverride()
 	return dbcClient.Registries(), nil
 }
 
-// fetchRegistryIndex fetches the index of one registry only. Unlike a search
-// over all registries, any failure is an error.
-func fetchRegistryIndex(r dbc.Registry) ([]dbc.Driver, error) {
-	opts := []dbc.Option{dbc.WithRegistries([]dbc.Registry{{Name: r.Name, BaseURL: r.BaseURL}})}
-	if userAgentSuffix != "" {
-		opts = append(opts, dbc.WithUserAgentSuffix(userAgentSuffix))
-	}
-	c, err := dbc.NewClient(opts...)
-	if err != nil {
+func configuredBuiltinRegistries() ([]dbc.Registry, error) {
+	if _, err := configuredRegistries(); err != nil {
 		return nil, err
 	}
-	return c.Search(context.Background(), "")
+	var builtins []dbc.Registry
+	for _, entry := range dbcClient.ConfiguredRegistries() {
+		if entry.Origin == dbc.RegistryOriginBuiltin {
+			builtins = append(builtins, entry.Registry)
+		}
+	}
+	return builtins, nil
+}
+
+// fetchRegistryIndex fetches the index of one registry of the process-wide
+// client only. Unlike a search over all registries, any failure is an error.
+// r must be one of the client's registries, as configuredRegistries lists
+// them; the client's configuration of it is used, as by a search.
+func fetchRegistryIndex(r dbc.Registry) (dbc.Index, error) {
+	if err := initDBCClient(); err != nil {
+		return nil, fmt.Errorf("failed to initialize client: %w", err)
+	}
+	return dbcClient.FetchRegistryIndex(context.Background(), r.BaseURL)
 }
 
 func findDriver(name string, drivers []dbc.Driver) (dbc.Driver, error) {
@@ -230,6 +341,11 @@ type progressMsg struct {
 }
 
 func downloadPkg(p dbc.PkgInfo) (*os.File, error) {
+	// A locked sync can get here without building a registry client.
+	if startupRegistryConfigErr != nil {
+		// Like the errors of DownloadPackage, say that the download failed.
+		return nil, fmt.Errorf("failed to download driver: %w", startupRegistryConfigErr)
+	}
 	return p.DownloadPackage(func(written, total int64) {
 		prog.Send(progressMsg{total: total, written: written})
 	})
@@ -245,12 +361,25 @@ func getConfig(c config.ConfigLevel) config.Config {
 }
 
 type baseModel struct {
-	getDriverRegistry func() ([]dbc.Driver, error)
-	downloadPkg       func(p dbc.PkgInfo) (*os.File, error)
+	getDriverRegistry func() (dbc.Index, error)
+	// downloadPkg downloads a registry archive into a temporary directory of
+	// its own and returns the file. The caller removes the whole directory.
+	downloadPkg func(p dbc.PkgInfo) (*os.File, error)
 	// getRegistries lists the configured registries without fetching an index.
-	getRegistries func() ([]dbc.Registry, error)
+	getRegistries        func() ([]dbc.Registry, error)
+	getBuiltinRegistries func() ([]dbc.Registry, error)
 	// getRegistryIndex fetches the index of a single registry.
-	getRegistryIndex func(dbc.Registry) ([]dbc.Driver, error)
+	getRegistryIndex func(dbc.Registry) (dbc.Index, error)
+	// downloadHTTP downloads an archive without registry credentials into a
+	// temporary directory of its own and returns the file. The caller removes
+	// the whole directory.
+	downloadHTTP func(context.Context, dbc.PkgInfo) (*os.File, error)
+	// fetchHTTP reads a small file, such as a checksum file, without registry
+	// credentials.
+	fetchHTTP func(context.Context, *url.URL) ([]byte, error)
+	// projectSigningPolicy looks up a [signing_keys] definition of the
+	// project's dbc.toml.
+	projectSigningPolicy func(string) (dbc.SigningPolicy, error)
 
 	status int
 	err    error
@@ -287,6 +416,7 @@ func (m baseModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 type cmds struct {
 	Search     *SearchCmd       `arg:"subcommand" help:"Search for a driver"`
 	Install    *InstallCmd      `arg:"subcommand" help:"Install a driver"`
+	Upgrade    *UpgradeCmd      `arg:"subcommand" help:"Upgrade installed drivers"`
 	Uninstall  *UninstallCmd    `arg:"subcommand" help:"Uninstall a driver"`
 	List       *ListCmd         `arg:"subcommand" help:"List installed drivers"`
 	Info       *InfoCmd         `arg:"subcommand" help:"Get information about a driver"`
@@ -295,6 +425,9 @@ type cmds struct {
 	Add        *AddCmd          `arg:"subcommand" help:"Add a driver to the driver list"`
 	Remove     *RemoveCmd       `arg:"subcommand" help:"Remove a driver from the driver list"`
 	Sync       *SyncCmd         `arg:"subcommand" help:"Sync installed drivers with drivers in the driver list"`
+	Lock       *LockCmd         `arg:"subcommand" help:"Create or update the lock file from the driver list without installing drivers"`
+	Registry   *RegistryCmd     `arg:"subcommand" help:"Show the configured driver registries"`
+	SigningKey *SigningKeyCmd   `arg:"subcommand:signing-key" help:"Show the configured signing keys"`
 	Auth       *AuthCmd         `arg:"subcommand" help:"Manage driver registry credentials"`
 	Completion *completions.Cmd `arg:"subcommand,hidden"`
 	Quiet      bool             `arg:"-q,--quiet" help:"Suppress all output"`
@@ -302,6 +435,26 @@ type cmds struct {
 
 func (cmds) Version() string {
 	return dbc.Version
+}
+
+// writeHelp writes the help for the subcommand that p parsed. With
+// withDescription set, the description of the subcommand follows the usage
+// line, set apart by blank lines. go-arg starts the help with the version on
+// a line of its own, which dbc leaves out; --version still prints it.
+func writeHelp(w io.Writer, p *arg.Parser, withDescription bool) {
+	var help strings.Builder
+	p.WriteHelpForSubcommand(&help, p.SubcommandNames()...)
+	out := strings.TrimPrefix(help.String(), dbc.Version+"\n")
+	if d, ok := p.Subcommand().(arg.Described); ok && withDescription {
+		// The usage ends at the first blank line, so this still works if
+		// go-arg wraps a long usage line.
+		usage, rest, ok := strings.Cut(out, "\n\n")
+		out = strings.TrimRight(usage, "\n") + "\n\n" + strings.TrimRight(d.Description(), "\n") + "\n"
+		if ok {
+			out += "\n" + rest
+		}
+	}
+	fmt.Fprint(w, out)
 }
 
 var prog *tea.Program
@@ -312,6 +465,9 @@ func formatErr(err error) string {
 		return errStyle.Render("Could not download license, trial has expired")
 	case errors.Is(err, auth.ErrNoTrialLicense):
 		return errStyle.Render("Could not download license, trial not started")
+	case errors.Is(err, dbc.ErrURLReplacementUnauthorized):
+		return errStyle.Render("Error: "+err.Error()) + "\n" +
+			msgStyle.Render("The URL replacement target is configured in network.url_replacements of your user config. Check that it allows anonymous access.")
 	case errors.Is(err, dbc.ErrUnauthorized):
 		return errStyle.Render(err.Error()) + "\n" +
 			msgStyle.Render("Did you run `dbc auth login`?")
@@ -326,42 +482,50 @@ func formatErr(err error) string {
 var subcommandSuggestions = map[string]string{}
 
 func failSubcommandAndSuggest(p *arg.Parser, msg string, subcommand ...string) {
-	// Extract the invalid command from os.Args by scanning for the first non-flag
+	writeParseError(os.Stderr, p, msg, os.Args[1:], subcommand...)
+	os.Exit(2)
+}
+
+// writeParseError writes the usage and an error from parsing argv to w. The
+// error ends with a newline, with or without a suggestion.
+func writeParseError(w io.Writer, p *arg.Parser, msg string, argv []string, subcommand ...string) {
+	// Extract the invalid command from argv by scanning for the first non-flag
 	// arg
 	var invalidCmd string
-	if len(os.Args) > 1 {
-		for _, arg := range os.Args[1:] {
-			if !strings.HasPrefix(arg, "-") {
-				invalidCmd = arg
-				break
-			}
+	for _, arg := range argv {
+		if !strings.HasPrefix(arg, "-") {
+			invalidCmd = arg
+			break
 		}
 	}
 
-	p.WriteUsageForSubcommand(os.Stderr, subcommand...)
-	fmt.Fprintf(os.Stderr, "error: %s", msg)
+	p.WriteUsageForSubcommand(w, subcommand...)
+	fmt.Fprintf(w, "error: %s", msg)
 
 	// Optionally add suggestion
 	if invalidCmd != "" {
 		if suggestion, ok := subcommandSuggestions[invalidCmd]; ok {
-			fmt.Fprintf(os.Stderr, ". Did you mean: dbc %s?\n", suggestion)
+			fmt.Fprintf(w, ". Did you mean: dbc %s?", suggestion)
 		}
 	}
-
-	os.Exit(2)
+	fmt.Fprintln(w)
 }
 
 // loadStartupRegistryConfig reads the user's global config.toml and stashes
 // it into globalRegistryConfig. Extracted from main() so tests can exercise
-// the same startup path. Returns an error message string for display (never
-// fatal — a missing or malformed config is reported as a warning and the
-// default registry set is preserved).
+// the same startup path. A load failure is reported as a warning and retained
+// so registry operations cannot fall back to the default upstream.
 func loadStartupRegistryConfig(configDir string) string {
 	cfg, err := dbc.LoadGlobalConfig(configDir)
 	if err != nil {
+		startupRegistryConfigErr = err
 		return fmt.Sprintf("warning: failed to load registry config: %v", err)
 	}
 	globalRegistryConfig = cfg
+	if cfg != nil {
+		// Cannot fail: LoadGlobalConfig validated the rules.
+		_ = dbc.SetDefaultURLReplacements(cfg.Network.URLReplacements)
+	}
 	return ""
 }
 
@@ -412,7 +576,7 @@ type startupResult struct {
 // No dbcClient is constructed along the way — project commands' models
 // build it lazily via applyProjectRegistries once they decode dbc.toml.
 // Reintroducing an eager initDBCClient() anywhere between steps 1 and 3
-// would break the "global replace_defaults=true + project supplies
+// would break the "global exclude_builtin_registries=true + project supplies
 // registries" scenario, which is why tests drive this helper end-to-end.
 func runStartup(configDir string, argv []string) startupResult {
 	// Reset all cached client state at the start of every startup so the
@@ -451,10 +615,12 @@ func runStartup(configDir string, argv []string) startupResult {
 	}
 
 	switch sub := p.Subcommand().(type) {
-	case *AuthCmd, *LicenseCmd, *completions.Cmd:
+	case *AuthCmd, *LicenseCmd, *RegistryCmd, *SigningKeyCmd, *completions.Cmd:
 		return startupResult{kind: startupHelpOnlyCmd, parser: p, args: args}
 	case completions.ShellImpl:
 		return startupResult{kind: startupCompletionShell, parser: p, args: args, shellScript: sub.GetScript()}
+	case *UpgradeCmd:
+		return startupResult{kind: startupModel, parser: p, args: args, model: sub.getModel(args.Quiet)}
 	case modelCmd:
 		return startupResult{kind: startupModel, parser: p, args: args, model: sub.GetModel()}
 	default:
@@ -482,19 +648,16 @@ func main() {
 		}
 		failSubcommandAndSuggest(p, res.parseErr.Error(), p.SubcommandNames()...)
 	case startupHelp:
-		if d, ok := p.Subcommand().(arg.Described); ok {
-			fmt.Println(d.Description())
-		}
-		p.WriteHelpForSubcommand(os.Stdout, p.SubcommandNames()...)
+		writeHelp(os.Stdout, p, true)
 		os.Exit(0)
 	case startupVersion:
 		fmt.Println(dbc.Version)
 		os.Exit(0)
 	case startupNoSubcommand:
-		p.WriteHelp(os.Stdout)
+		writeHelp(os.Stdout, p, false)
 		os.Exit(1)
 	case startupHelpOnlyCmd:
-		p.WriteHelpForSubcommand(os.Stdout, p.SubcommandNames()...)
+		writeHelp(os.Stdout, p, false)
 		os.Exit(2)
 	case startupCompletionShell:
 		fmt.Print(res.shellScript)
@@ -541,7 +704,9 @@ func main() {
 	}
 
 	var runErr error
-	if m, runErr = prog.Run(); runErr != nil {
+	m, runErr = prog.Run()
+	printExitWarning(m)
+	if runErr != nil {
 		fmt.Fprintln(os.Stderr, "Error running program:", runErr)
 		os.Exit(1)
 	}
@@ -581,4 +746,30 @@ func main() {
 
 func newParser(args *cmds) (*arg.Parser, error) {
 	return arg.NewParser(arg.Config{Program: "dbc", EnvPrefix: "DBC_"}, args)
+}
+
+// projectSigningPolicy looks up a [signing_keys] definition of the project
+// whose registries the process-wide client was built with.
+func projectSigningPolicy(name string) (dbc.SigningPolicy, error) {
+	client, err := currentClient()
+	if err != nil {
+		return dbc.SigningPolicy{}, err
+	}
+	return client.ProjectSigningPolicy(name)
+}
+
+// currentClient returns the process-wide client, building the default one
+// when there is none yet.
+func currentClient() (*dbc.Client, error) {
+	if err := initDBCClient(); err != nil {
+		return nil, fmt.Errorf("failed to initialize client: %w", err)
+	}
+	if dbcClient == nil {
+		b, err := newDefaultClient()
+		if err != nil {
+			return nil, fmt.Errorf("failed to initialize client: %w", err)
+		}
+		setDBCClient(b)
+	}
+	return dbcClient, nil
 }

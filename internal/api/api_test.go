@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/ProtonMail/gopenpgp/v3/crypto"
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/config"
@@ -79,6 +80,8 @@ func fixtureServer(t *testing.T) string {
 	require.NoError(t, err)
 	tarball, err := os.ReadFile(filepath.Join(testdata, "test-driver-1.tar.gz"))
 	require.NoError(t, err)
+	tarball11, err := os.ReadFile(filepath.Join(testdata, "test-driver-1.1.tar.gz"))
+	require.NoError(t, err)
 	unsigned, err := os.ReadFile(filepath.Join(testdata, "test-driver-no-sig.tar.gz"))
 	require.NoError(t, err)
 
@@ -88,6 +91,9 @@ func fixtureServer(t *testing.T) string {
 			w.Write(index)
 		case strings.Contains(r.URL.Path, "test-driver-no-sig"):
 			w.Write(unsigned)
+		case strings.Contains(r.URL.Path, "/1.1.0/"):
+			// Serve an archive that declares the version the index lists.
+			w.Write(tarball11)
 		case strings.HasSuffix(r.URL.Path, ".tar.gz"):
 			w.Write(tarball)
 		default:
@@ -101,19 +107,9 @@ func fixtureServer(t *testing.T) string {
 func newClient(t *testing.T) *dbc.Client {
 	t.Helper()
 	isolateUserState(t)
-	c, err := api.NewClient(api.ClientConfig{BaseURL: fixtureServer(t)}, &http.Client{})
+	c, err := api.NewClient(api.ClientConfig{Registries: []api.Registry{{URL: fixtureServer(t)}}}, &http.Client{})
 	require.NoError(t, err)
 	return c
-}
-
-// A malformed baseURL must be an error, not a panic that takes down the
-// JS or C host; it follows the same rules as explicit registries.
-func TestNewClientRejectsInvalidBaseURL(t *testing.T) {
-	isolateUserState(t)
-	for _, base := range []string{"http://\x00", "registry.test", "ftp://registry.test"} {
-		_, err := api.NewClient(api.ClientConfig{BaseURL: base}, nil)
-		require.ErrorContains(t, err, "invalid baseURL", base)
-	}
 }
 
 // A hostless injected registryURL never matches a request host, so it must
@@ -174,6 +170,66 @@ func TestResolve(t *testing.T) {
 	})
 }
 
+func TestResolveSelectedRegistry(t *testing.T) {
+	isolateUserState(t)
+	tarball, err := os.ReadFile(filepath.Join("..", "..", "cmd", "dbc", "testdata", "test-driver-1.tar.gz"))
+	require.NoError(t, err)
+	serve := func(packages string) api.Registry {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/index.yaml":
+				fmt.Fprint(w, "drivers:\n - name: Shared\n   path: shared\n   pkginfo:\n"+packages)
+			case "/driver.tar.gz":
+				w.Write(tarball)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(server.Close)
+		return api.Registry{URL: server.URL}
+	}
+	host := config.PlatformTuple()
+	primary := serve(fmt.Sprintf("    - version: 3.0.0-beta.1\n      packages: [{platform: %s}]\n", host))
+	for _, badHash := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalid hash=%t", badHash), func(t *testing.T) {
+			hash := ""
+			if badHash {
+				hash = ", hash: 'sha256:invalid'"
+			}
+			selected := serve(fmt.Sprintf("    - version: 2.0.0\n      packages: []\n    - version: 1.0.0\n      packages: [{platform: %s, url: driver.tar.gz%s}]\n", host, hash))
+			c, err := api.NewClient(api.ClientConfig{Registries: []api.Registry{primary, selected}}, &http.Client{})
+			require.NoError(t, err)
+			result, err := api.Resolve(t.Context(), c, "shared", host)
+			if badHash {
+				// Only a missing eligible version still reports the versions.
+				require.ErrorContains(t, err, "invalid archive hash")
+				_, err = api.Install(t.Context(), c, "shared", api.Target{Location: t.TempDir()}, api.InstallOptions{})
+				require.ErrorContains(t, err, "invalid archive hash")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "shared", result.Path)
+			assert.Equal(t, []string{"1.0.0", "3.0.0-beta.1"}, result.Versions)
+			installed, err := api.Install(t.Context(), c, "shared", api.Target{Location: t.TempDir()}, api.InstallOptions{})
+			require.NoError(t, err)
+			require.NotNil(t, result.Latest)
+			assert.Equal(t, selected.URL+"/driver.tar.gz", result.Latest.URL)
+			assert.Equal(t, result.Latest.Version, installed.Version)
+		})
+	}
+
+	t.Run("missing version", func(t *testing.T) {
+		selected := serve(fmt.Sprintf("    - packages: [{platform: %s}]\n    - version: 1.0.0\n      packages: [{platform: %s}]\n", host, host))
+		fallback := serve(fmt.Sprintf("    - version: 2.0.0\n      packages: [{platform: %s}]\n", host))
+		c, err := api.NewClient(api.ClientConfig{Registries: []api.Registry{selected, fallback}}, &http.Client{})
+		require.NoError(t, err)
+		// Invalid metadata in the selected registry is an error, not a
+		// fallback, and no longer a result without a latest version.
+		_, err = api.Resolve(t.Context(), c, "shared", host)
+		require.ErrorContains(t, err, "missing version")
+	})
+}
+
 func TestInstallListUninstall(t *testing.T) {
 	c := newClient(t)
 	target := api.Target{Location: t.TempDir()}
@@ -194,10 +250,10 @@ func TestInstallListUninstall(t *testing.T) {
 	assert.Empty(t, listed)
 }
 
-// The bindings expose AllowUnsigned as their --no-verify. Without it an
+// The bindings expose SkipPackageSignatureCheck to skip package signature verification. Without it an
 // unsigned driver must be refused and leave nothing behind; with it, the
 // same driver installs.
-func TestInstallAllowUnsigned(t *testing.T) {
+func TestInstallSkipPackageSignatureCheck(t *testing.T) {
 	c := newClient(t)
 	target := api.Target{Location: t.TempDir()}
 
@@ -207,7 +263,7 @@ func TestInstallAllowUnsigned(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, listed)
 
-	m, err := api.Install(t.Context(), c, "test-driver-no-sig", target, api.InstallOptions{AllowUnsigned: true})
+	m, err := api.Install(t.Context(), c, "test-driver-no-sig", target, api.InstallOptions{SkipPackageSignatureCheck: true})
 	require.NoError(t, err)
 	assert.Equal(t, "test-driver-no-sig", m.ID)
 	assert.FileExists(t, m.DriverPath)
@@ -325,19 +381,19 @@ func TestSearchPartialFailureEmptyIndex(t *testing.T) {
 	assert.NotEmpty(t, res.Warning)
 }
 
-// latest is the package Install would fetch: the newest stable version
-// overall. When that version has no package for the platform, Install fails,
-// so latest is absent even though an older version lists the platform.
-func TestResolveLatestMatchesInstall(t *testing.T) {
+func TestResolveUsesRequestedPlatform(t *testing.T) {
 	isolateUserState(t)
 	const index = `drivers:
   - name: Test Driver
     path: test-driver
     pkginfo:
+      - version: v0.9.0
+        packages: [{platform: linux_amd64}]
+      - version: v0.9.0
+        packages: [{platform: linux_amd64}]
       - version: v1.0.0
         packages:
-          - platform: linux_amd64
-            url: test-driver/1.0.0/linux.tar.gz
+          - platform: linux_x86_64
       - version: v2.0.0
         packages:
           - platform: windows_amd64
@@ -351,13 +407,29 @@ func TestResolveLatestMatchesInstall(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	c, err := api.NewClient(api.ClientConfig{BaseURL: srv.URL}, nil)
+	c, err := api.NewClient(api.ClientConfig{Registries: []api.Registry{{URL: srv.URL}}}, nil)
 	require.NoError(t, err)
 
-	res, err := api.Resolve(t.Context(), c, "test-driver", "linux_amd64")
+	res, err := api.Resolve(t.Context(), c, "test-driver", "linux_amd64_gnu")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"1.0.0"}, res.Versions)
-	assert.Nil(t, res.Latest)
+	assert.Equal(t, "linux_amd64_gnu", res.Platform)
+	assert.Equal(t, []string{"0.9.0", "1.0.0"}, res.Versions)
+	require.NotNil(t, res.Latest)
+	assert.Equal(t, "1.0.0", res.Latest.Version)
+	assert.Equal(t, srv.URL+"/test-driver/1.0.0/test-driver_linux_x86_64-1.0.0.tar.gz", res.Latest.URL)
+
+	res, err = api.Resolve(t.Context(), c, "test-driver", "windows_amd64")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"2.0.0"}, res.Versions)
+	require.NotNil(t, res.Latest)
+	assert.Equal(t, "2.0.0", res.Latest.Version)
+	assert.Equal(t, srv.URL+"/test-driver/2.0.0/windows.tar.gz", res.Latest.URL)
+}
+
+func TestResolveRejectsInvalidPlatformBeforeSearch(t *testing.T) {
+	// Input validation must succeed without accessing a client.
+	_, err := api.Resolve(t.Context(), nil, "test-driver", "linux-amd64")
+	require.ErrorContains(t, err, "invalid platform tuple")
 }
 
 func TestClientConfigWireFormat(t *testing.T) {
@@ -389,10 +461,6 @@ func TestNewClientExplicitRegistries(t *testing.T) {
 	c, err := api.NewClient(api.ClientConfig{Registries: registries}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, registries, clientRegistries(c))
-
-	_, err = api.NewClient(api.ClientConfig{BaseURL: "https://base.test", Registries: registries}, nil)
-	require.ErrorContains(t, err, "baseURL")
-	assert.ErrorContains(t, err, "registries")
 }
 
 // Explicit registries follow the same URL rules as config-file registries, so
@@ -419,7 +487,7 @@ func TestNewClientRejectsInvalidExplicitRegistryURLs(t *testing.T) {
 func TestNewClientRegistryConfigPrecedence(t *testing.T) {
 	const globalTOML = "[[registries]]\nurl = \"https://global.test\"\nname = \"Global\"\n"
 	const projectTOML = "[[registries]]\nurl = \"https://project.test\"\nname = \"Project\"\n"
-	const replaceDefaults = "replace_defaults = true\n"
+	const excludeBuiltin = "exclude_builtin_registries = true\n"
 	defaults := []api.Registry{
 		{URL: "https://dbc-cdn.columnar.tech"},
 		{URL: "https://" + auth.DefaultOauthURI()},
@@ -439,6 +507,16 @@ func TestNewClientRegistryConfigPrecedence(t *testing.T) {
 			want: defaults,
 		},
 		{
+			name:       "unknown key in global",
+			globalTOML: "exclude_builtin_registry = true\n",
+			wantErr:    "unknown key at line 1, column 1;",
+		},
+		{
+			name:        "unknown key in project",
+			projectTOML: "[[registries]]\nurl = \"https://project.test\"\nsigning_keey = false\n",
+			wantErr:     "unknown key at line 3, column 1;",
+		},
+		{
 			name:       "zero value loads global",
 			globalTOML: globalTOML,
 			want:       append([]api.Registry{global}, defaults...),
@@ -446,7 +524,7 @@ func TestNewClientRegistryConfigPrecedence(t *testing.T) {
 		{
 			name:           "explicit default loads global",
 			registryConfig: "default",
-			globalTOML:     replaceDefaults + globalTOML,
+			globalTOML:     excludeBuiltin + globalTOML,
 			want:           []api.Registry{global},
 		},
 		{
@@ -456,26 +534,26 @@ func TestNewClientRegistryConfigPrecedence(t *testing.T) {
 			want:        append([]api.Registry{project, global}, defaults...),
 		},
 		{
-			name:        "project inherits global replacement",
-			globalTOML:  replaceDefaults + globalTOML,
+			name:        "project inherits global exclusion",
+			globalTOML:  excludeBuiltin + globalTOML,
 			projectTOML: projectTOML,
 			want:        []api.Registry{project, global},
 		},
 		{
-			name:        "project false restores defaults",
-			globalTOML:  replaceDefaults + globalTOML,
-			projectTOML: "replace_defaults = false\n" + projectTOML,
-			want:        append([]api.Registry{project, global}, defaults...),
+			name:        "project false cannot restore defaults",
+			globalTOML:  excludeBuiltin + globalTOML,
+			projectTOML: "exclude_builtin_registries = false\n" + projectTOML,
+			want:        []api.Registry{project, global},
 		},
 		{
 			name:        "project true removes defaults",
 			globalTOML:  globalTOML,
-			projectTOML: replaceDefaults + projectTOML,
+			projectTOML: excludeBuiltin + projectTOML,
 			want:        []api.Registry{project, global},
 		},
 		{
 			name:        "project name wins duplicate",
-			globalTOML:  replaceDefaults + "[[registries]]\nurl = \"https://project.test/\"\nname = \"Global\"\n",
+			globalTOML:  excludeBuiltin + "[[registries]]\nurl = \"https://project.test/\"\nname = \"Global\"\n",
 			projectTOML: projectTOML,
 			want:        []api.Registry{project},
 		},
@@ -489,19 +567,19 @@ func TestNewClientRegistryConfigPrecedence(t *testing.T) {
 			name:           "none still loads project",
 			registryConfig: "none",
 			globalTOML:     "[[broken",
-			projectTOML:    replaceDefaults + projectTOML,
+			projectTOML:    excludeBuiltin + projectTOML,
 			want:           []api.Registry{project},
 		},
 		{
-			name:        "project fills empty global replacement",
-			globalTOML:  replaceDefaults,
+			name:        "project fills empty global exclusion",
+			globalTOML:  excludeBuiltin,
 			projectTOML: projectTOML,
 			want:        []api.Registry{project},
 		},
 		{
-			name:       "empty replacement errors",
-			globalTOML: replaceDefaults,
-			wantErr:    "empty registry list",
+			name:       "empty exclusion leaves no registries",
+			globalTOML: excludeBuiltin,
+			want:       []api.Registry{},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -527,29 +605,24 @@ func TestNewClientRegistryConfigPrecedence(t *testing.T) {
 }
 
 func TestNewClientExplicitRegistriesIgnoreFiles(t *testing.T) {
-	for _, explicit := range []string{"baseURL", "registries"} {
-		for _, projectExists := range []bool{false, true} {
-			for _, mode := range []string{"default", "invalid-but-ignored"} {
-				t.Run(fmt.Sprintf("%s/project-exists=%t/%s", explicit, projectExists, mode), func(t *testing.T) {
-					dir, _ := isolateUserState(t)
-					writeConfigFile(t, filepath.Join(dir, "config.toml"), "[[broken")
-					cfg := api.ClientConfig{
-						RegistryConfig: mode,
-						ProjectFile:    filepath.Join(t.TempDir(), "dbc.toml"),
-					}
-					if projectExists {
-						writeConfigFile(t, cfg.ProjectFile, "[[also-broken")
-					}
-					if explicit == "baseURL" {
-						cfg.BaseURL = "https://explicit.test"
-					} else {
-						cfg.Registries = []api.Registry{{URL: "https://explicit.test"}}
-					}
-					c, err := api.NewClient(cfg, nil)
-					require.NoError(t, err)
-					assert.Equal(t, []api.Registry{{URL: "https://explicit.test"}}, clientRegistries(c))
-				})
-			}
+	for _, projectExists := range []bool{false, true} {
+		for _, mode := range []string{"default", "invalid-but-ignored"} {
+			t.Run(fmt.Sprintf("project-exists=%t/%s", projectExists, mode), func(t *testing.T) {
+				dir, _ := isolateUserState(t)
+				writeConfigFile(t, filepath.Join(dir, "config.toml"), "[[broken")
+				registries := []api.Registry{{URL: "https://explicit.test"}}
+				cfg := api.ClientConfig{
+					Registries:     registries,
+					RegistryConfig: mode,
+					ProjectFile:    filepath.Join(t.TempDir(), "dbc.toml"),
+				}
+				if projectExists {
+					writeConfigFile(t, cfg.ProjectFile, "[[also-broken")
+				}
+				c, err := api.NewClient(cfg, nil)
+				require.NoError(t, err)
+				assert.Equal(t, registries, clientRegistries(c))
+			})
 		}
 	}
 }
@@ -562,7 +635,7 @@ func TestNewClientRejectsInvalidOptions(t *testing.T) {
 	}{
 		{"registry config", api.ClientConfig{RegistryConfig: "other"}, "registryConfig"},
 		{"credential store", api.ClientConfig{CredentialStore: "other"}, "credentialStore"},
-		{"credential store with explicit registry", api.ClientConfig{BaseURL: "https://registry.test", CredentialStore: "other"}, "credentialStore"},
+		{"credential store with explicit registry", api.ClientConfig{Registries: []api.Registry{{URL: "https://registry.test"}}, CredentialStore: "other"}, "credentialStore"},
 		{"registry URL", api.ClientConfig{Registries: []api.Registry{{URL: "http://\x00"}}}, "registries[0].url"},
 		{"credential auth URI", api.ClientConfig{Credential: &api.Credential{RegistryURL: "https://registry.test", AuthURI: "http://\x00"}}, "credential authURI"},
 	} {
@@ -618,7 +691,6 @@ func TestNewClientMissingConfigDirectory(t *testing.T) {
 	require.ErrorContains(t, err, "config directory")
 	for _, cfg := range []api.ClientConfig{
 		{RegistryConfig: "none"},
-		{BaseURL: "https://registry.test"},
 		{Registries: []api.Registry{{URL: "https://registry.test"}}},
 	} {
 		_, err := api.NewClient(cfg, nil)
@@ -676,14 +748,14 @@ func TestNewClientCredentialStoreNoneNeverReadsStore(t *testing.T) {
 	_, path := isolateUserState(t)
 	writeConfigFile(t, path, "[[broken")
 	server, headers := tokenRegistry(t)
-	c, err := api.NewClient(api.ClientConfig{BaseURL: server, CredentialStore: "none"}, nil)
+	c, err := api.NewClient(api.ClientConfig{Registries: []api.Registry{{URL: server}}, CredentialStore: "none"}, nil)
 	require.NoError(t, err)
 	_, err = api.Search(t.Context(), c, "")
 	require.NoError(t, err)
 	assert.Empty(t, <-headers)
 
 	c, err = api.NewClient(api.ClientConfig{
-		BaseURL:    server,
+		Registries: []api.Registry{{URL: server}},
 		Credential: &api.Credential{RegistryURL: server, AuthURI: server, Token: "injected"},
 	}, nil)
 	require.NoError(t, err)
@@ -692,7 +764,7 @@ func TestNewClientCredentialStoreNoneNeverReadsStore(t *testing.T) {
 	assert.Equal(t, "Bearer injected", <-headers)
 
 	c, err = api.NewClient(api.ClientConfig{
-		BaseURL:    server,
+		Registries: []api.Registry{{URL: server}},
 		Credential: &api.Credential{RegistryURL: "https://other.test", AuthURI: server, Token: "injected"},
 	}, nil)
 	require.NoError(t, err)
@@ -726,7 +798,7 @@ func TestNewClientKeepsRefreshedInjectedCredential(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	c, err := api.NewClient(api.ClientConfig{
-		BaseURL:         server.URL,
+		Registries:      []api.Registry{{URL: server.URL}},
 		CredentialStore: "none",
 		Credential: &api.Credential{
 			RegistryURL: server.URL, AuthURI: server.URL, Token: "stale",
@@ -771,7 +843,7 @@ func TestStoredCredentialRefreshAfterUnauthorizedIsPersisted(t *testing.T) {
 	}))
 	auth.ResetCredentialsForTesting()
 
-	c, err := api.NewClient(api.ClientConfig{BaseURL: server.URL}, nil)
+	c, err := api.NewClient(api.ClientConfig{Registries: []api.Registry{{URL: server.URL}}}, nil)
 	require.NoError(t, err)
 	_, err = api.Search(t.Context(), c, "")
 	require.NoError(t, err)
@@ -995,8 +1067,123 @@ func TestNewClientEmptyExplicitRegistriesIgnoreConfig(t *testing.T) {
 	c, err := api.NewClient(cfg, nil)
 	require.NoError(t, err)
 	assert.Empty(t, c.Registries())
-	cfg.BaseURL = "https://registry.test"
-	_, err = api.NewClient(cfg, nil)
-	require.ErrorContains(t, err, "baseURL")
-	assert.ErrorContains(t, err, "registries")
+}
+
+func testArmoredKey(t *testing.T) (string, string) {
+	t.Helper()
+	key, err := crypto.PGP().KeyGeneration().AddUserId("acme", "acme@example.invalid").New().GenerateKey()
+	require.NoError(t, err)
+	pub, err := key.ToPublic()
+	require.NoError(t, err)
+	armored, err := pub.Armor()
+	require.NoError(t, err)
+	return armored, key.GetFingerprint()
+}
+
+func TestNewClientExplicitRegistrySigningKey(t *testing.T) {
+	isolateUserState(t)
+	armored, fingerprint := testArmoredKey(t)
+	quoted, err := json.Marshal(armored)
+	require.NoError(t, err)
+
+	var cfg api.ClientConfig
+	require.NoError(t, json.Unmarshal([]byte(`{"registries": [
+		{"url": "https://columnar.test"},
+		{"url": "https://acme.test", "signingKey": {"type": "openpgp", "publicKey": `+string(quoted)+`}},
+		{"url": "https://unsigned.test", "signingKey": false}
+	]}`), &cfg))
+	c, err := api.NewClient(cfg, nil)
+	require.NoError(t, err)
+	regs := c.Registries()
+
+	key, err := regs[0].Signing.ResolveKey()
+	require.NoError(t, err)
+	columnar, err := dbc.ColumnarSigningKey()
+	require.NoError(t, err)
+	assert.Same(t, columnar, key)
+	key, err = regs[1].Signing.ResolveKey()
+	require.NoError(t, err)
+	assert.Equal(t, fingerprint, key.Fingerprint())
+	assert.True(t, regs[2].Signing.IsUnsigned())
+
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{`true`, "not true"},
+		{`null`, "not null"},
+		{`1`, "not a number"},
+		{`[]`, "not an array"},
+		{string(quoted), "not a string"},
+		{`{}`, "signing key type is required"},
+		{`{"publicKey":"do not echo","publicKeyFile":"do not echo"}`, "signing key type is required"},
+		{`{"type":null}`, "signing key type must be a string"},
+		{`{"type":1,"fingerprint":"do not echo"}`, "signing key type must be a string"},
+		{`{"type":""}`, `unsupported signing key type (supported: "openpgp")`},
+		{`{"type":"minisign","publicKey":"do not echo"}`, `unsupported signing key type (supported: "openpgp")`},
+		{`{"type":"minisign","fingerprint":"do not echo"}`, `unsupported signing key type (supported: "openpgp")`},
+		{`{"type":"openpgp"}`, "publicKey must be a nonempty string"},
+		{`{"type":"openpgp","publicKey":""}`, "publicKey must be a nonempty string"},
+		{`{"type":"openpgp","publicKey":null}`, "publicKey must be a nonempty string"},
+		{`{"type":"openpgp","publicKey":false}`, "publicKey must be a nonempty string"},
+		{`{"type":"openpgp","publicKey":"do not echo","publicKeyFile":"do not echo"}`, `unknown signing key field "publicKeyFile"`},
+		{`{"type":"openpgp","publicKey":"do not echo"}`, "signing key must be an armored PGP PUBLIC KEY BLOCK"},
+	} {
+		_, err := api.NewClient(api.ClientConfig{Registries: []api.Registry{
+			{URL: "https://acme.test", SigningKey: json.RawMessage(tc.value)},
+		}}, nil)
+		require.ErrorContains(t, err, "invalid registries[0].signingKey:", tc.value)
+		assert.ErrorContains(t, err, tc.want, tc.value)
+		assert.NotContains(t, err.Error(), "do not echo")
+	}
+}
+
+func TestResolvePartialRegistryIndexes(t *testing.T) {
+	isolateUserState(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pre/index.yaml":
+			fmt.Fprint(w, "drivers: [{path: foo, pkginfo: [{version: 2.0.0-beta.1, packages: [{platform: darwin_aarch64}]}]}]")
+		case "/stable/index.yaml":
+			fmt.Fprint(w, "drivers: [{path: foo, pkginfo: [{version: 1.0.0, packages: [{platform: macos_arm64}]}]}]")
+		case "/empty/index.yaml":
+			fmt.Fprint(w, "drivers: []")
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := func(paths ...string) *dbc.Client {
+		var registries []api.Registry
+		for _, path := range paths {
+			registries = append(registries, api.Registry{URL: server.URL + path})
+		}
+		client, err := api.NewClient(api.ClientConfig{RegistryConfig: "none", Registries: registries}, server.Client())
+		require.NoError(t, err)
+		return client
+	}
+
+	c := client("/pre", "/stable", "/empty", "/failed")
+	result, err := api.Resolve(t.Context(), c, "foo", "macos_arm64")
+	require.NoError(t, err)
+	require.NotNil(t, result.Latest)
+	assert.Equal(t, "1.0.0", result.Latest.Version)
+	assert.Equal(t, []string{"1.0.0", "2.0.0-beta.1"}, result.Versions)
+	assert.Contains(t, result.Warning, "/failed")
+
+	c = client("/pre", "/empty", "/failed")
+	result, err = api.Resolve(t.Context(), c, "foo", "macos_arm64")
+	require.NoError(t, err)
+	assert.Nil(t, result.Latest)
+	assert.Equal(t, []string{"2.0.0-beta.1"}, result.Versions)
+	assert.Contains(t, result.Warning, "/failed")
+
+	c = client("/empty", "/failed")
+	_, err = api.Resolve(t.Context(), c, "foo", "macos_arm64")
+	require.ErrorContains(t, err, "not found in reachable registries")
+
+	c = client("/failed", "/also-failed")
+	_, err = api.Resolve(t.Context(), c, "foo", "macos_arm64")
+	require.ErrorContains(t, err, "503")
+	assert.ErrorContains(t, err, "/also-failed")
 }

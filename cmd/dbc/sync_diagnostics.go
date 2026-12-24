@@ -15,8 +15,8 @@
 package main
 
 import (
+	"errors"
 	"net/url"
-	"strings"
 
 	"github.com/columnar-tech/dbc"
 )
@@ -33,8 +33,8 @@ func redactPackageSelectError(err error, configured func() ([]dbc.Registry, erro
 	if err == nil {
 		return nil
 	}
-	msg := err.Error()
-	if strings.Contains(msg, "invalid package URL") || strings.Contains(msg, "cannot resolve package URL") {
+	var invalidURL *dbc.InvalidPackageURLError
+	if errors.As(err, &invalidURL) {
 		return redactRegistryError(err, configured, source)
 	}
 	return stripRegistryURLs(err)

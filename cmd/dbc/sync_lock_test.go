@@ -30,6 +30,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/config"
@@ -50,18 +51,18 @@ type syncCounters struct {
 // counted wraps base so that every registry and download access is counted.
 func (c *syncCounters) counted(base baseModel) baseModel {
 	index, boundIndex, download := base.getDriverRegistry, base.getRegistryIndex, base.downloadPkg
-	base.getDriverRegistry = func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		c.mu.Lock()
 		c.index++
 		c.mu.Unlock()
-		return index()
-	}
-	base.getRegistryIndex = func(r dbc.Registry) ([]dbc.Driver, error) {
+		return registryDrivers(index())
+	})
+	base.getRegistryIndex = testSingleIndexFetcher(func(r dbc.Registry) ([]dbc.Driver, error) {
 		c.mu.Lock()
 		c.boundIndex++
 		c.mu.Unlock()
-		return boundIndex(r)
-	}
+		return registryDrivers(boundIndex(r))
+	})
 	base.downloadPkg = func(pkg dbc.PkgInfo) (*os.File, error) {
 		c.mu.Lock()
 		c.downloads++
@@ -80,8 +81,8 @@ func (c *syncCounters) counted(base baseModel) baseModel {
 
 // unreachableRegistries makes every registry index access fail.
 func unreachableRegistries(base baseModel) baseModel {
-	base.getDriverRegistry = func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }
-	base.getRegistryIndex = func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }
+	base = useDrivers(base, func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
+	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 	return base
 }
 
@@ -102,7 +103,7 @@ func decodeTestIndex(index string) ([]dbc.Driver, error) {
 // the given hash and for another target with a fixed one.
 func multiTargetBase(hash string) baseModel {
 	base := testBaseModel()
-	base.getDriverRegistry = func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		return decodeTestIndex(fmt.Sprintf(`drivers:
   - name: Test Driver 1
     path: test-driver-1
@@ -116,7 +117,7 @@ func multiTargetBase(hash string) baseModel {
             url: test-driver-1/1.0.0/test-driver-1-other.tar.gz
             hash: sha256:%s
 `, config.PlatformTuple(), hash, otherTarget, strings.Repeat("a", 64)))
-	}
+	})
 	return base
 }
 
@@ -254,6 +255,7 @@ func (suite *SubcommandTestSuite) TestSyncCompletesLockedDriverFromBoundRegistry
 	suite.Require().NoError(writeLockFileV2(suite.lockPath(), lockFileV2{Version: lockFileVersionV2, Drivers: []lockedDriver{{
 		Name:    "test-driver-1",
 		Version: "1.0.0",
+		Signer:  testSigner,
 		Source:  lockedSource{Type: lockSourceRegistry, URL: "https://registry.columnar.tech"},
 		Artifacts: []lockedArtifact{{
 			Target:   testSyncTarget(suite.T(), otherTarget),
@@ -266,8 +268,8 @@ func (suite *SubcommandTestSuite) TestSyncCompletesLockedDriverFromBoundRegistry
 	var counters syncCounters
 	base := multiTargetBase(hash)
 	publish := base.getDriverRegistry
-	base.getRegistryIndex = func(dbc.Registry) ([]dbc.Driver, error) { return publish() }
-	base.getDriverRegistry = func() ([]dbc.Driver, error) { return nil, fmt.Errorf("merged index must not be fetched") }
+	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return registryDrivers(publish()) })
+	base.getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) { return nil, fmt.Errorf("merged index must not be fetched") })
 	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(counters.counted(base)))
 
 	suite.Equal(1, counters.boundIndex)
@@ -386,7 +388,7 @@ func (suite *SubcommandTestSuite) TestSyncV1LockOfOtherPlatformWarns() {
 func (suite *SubcommandTestSuite) TestSyncUnverifiedInstallIsReinstalledWithVerification() {
 	listPath := suite.writeDriverList("test-driver-1")
 	hash := testArchiveSHA256(suite, "test-driver-1.tar.gz")
-	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, NoVerify: true}.GetModelCustom(hashedBaseModel(hash)))
+	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: true}.GetModelCustom(hashedBaseModel(hash)))
 	suite.assertReceipt("test-driver-1", "test-driver-1.tar.gz", false)
 
 	var counters syncCounters
@@ -395,7 +397,7 @@ func (suite *SubcommandTestSuite) TestSyncUnverifiedInstallIsReinstalledWithVeri
 	suite.assertReceipt("test-driver-1", "test-driver-1.tar.gz", true)
 }
 
-func (suite *SubcommandTestSuite) TestSyncNoVerifyStillEnforcesLockedArchiveHash() {
+func (suite *SubcommandTestSuite) TestSyncSkipSignatureCheckStillEnforcesLockedArchiveHash() {
 	listPath := suite.writeDriverList("test-driver-1")
 	hash := testArchiveSHA256(suite, "test-driver-1.tar.gz")
 	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(hashedBaseModel(hash)))
@@ -405,7 +407,7 @@ func (suite *SubcommandTestSuite) TestSyncNoVerifyStillEnforcesLockedArchiveHash
 	// different one cannot change what is accepted.
 	wrong := testBaseModel()
 	wrong.downloadPkg = func(dbc.PkgInfo) (*os.File, error) { return openTestdataCopy("test-driver-1.1.tar.gz") }
-	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, NoVerify: true}.GetModelCustom(wrong))
+	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: true}.GetModelCustom(wrong))
 	suite.Contains(out, "archive SHA-256 mismatch")
 	suite.driverIsNotInstalled("test-driver-1")
 }
@@ -430,14 +432,14 @@ func (suite *SubcommandTestSuite) TestSyncInstallFailureKeepsWrittenLock() {
 	listPath := suite.writeDriverList("test-driver-no-sig")
 	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(testBaseModel()))
 	suite.Contains(out, "failed to verify signature")
-	suite.assertLockedArchive("test-driver-no-sig", "1.0.0", "test-driver-no-sig.tar.gz")
+	suite.assertLockedArchive("test-driver-no-sig", "1.1.0", "test-driver-no-sig.tar.gz")
 	suite.driverIsNotInstalled("test-driver-no-sig")
 }
 
 func (suite *SubcommandTestSuite) TestSyncPlanningFailureLeavesEveryDriverUntouched() {
 	listPath := suite.writeDriverList("test-driver-1", "test-driver-2")
 	base := testBaseModel()
-	base.getDriverRegistry = func() ([]dbc.Driver, error) {
+	base = useDrivers(base, func() ([]dbc.Driver, error) {
 		return decodeTestIndex(fmt.Sprintf(`drivers:
   - name: Test Driver 1
     path: test-driver-1
@@ -457,7 +459,7 @@ func (suite *SubcommandTestSuite) TestSyncPlanningFailureLeavesEveryDriverUntouc
           - platform: %[2]s
             url: test-driver-2/2.0.0/other.tar.gz
 `, config.PlatformTuple(), otherTarget))
-	}
+	})
 	var counters syncCounters
 	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(counters.counted(base)))
 	suite.Contains(out, "invalid archive hash")
@@ -588,6 +590,7 @@ func (suite *SubcommandTestSuite) TestSyncReplayDoesNotSendCredentialsToOtherHos
 	suite.Require().NoError(writeLockFileV2(suite.lockPath(), lockFileV2{Version: lockFileVersionV2, Drivers: []lockedDriver{{
 		Name:    "test-driver-1",
 		Version: "1.0.0",
+		Signer:  testSigner,
 		Source:  lockedSource{Type: lockSourceRegistry, URL: registry.URL},
 		Artifacts: []lockedArtifact{{
 			Target:   testSyncTarget(suite.T(), config.PlatformTuple()),
@@ -600,9 +603,9 @@ func (suite *SubcommandTestSuite) TestSyncReplayDoesNotSendCredentialsToOtherHos
 	registryURL := must(url.Parse(registry.URL))
 	base := baseModel{
 		downloadPkg:       downloadPkg,
-		getDriverRegistry: func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") },
+		getDriverRegistry: testIndexFetcher(func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }),
 		getRegistries:     func() ([]dbc.Registry, error) { return []dbc.Registry{{BaseURL: registryURL}}, nil },
-		getRegistryIndex:  func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") },
+		getRegistryIndex:  testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }),
 	}
 	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
 
@@ -628,7 +631,7 @@ func (suite *SubcommandTestSuite) TestSyncKeepsRegistrySecretsOutOfLockOutputAnd
 
 	model := baseModel{
 		downloadPkg: downloadPkg,
-		getDriverRegistry: func() ([]dbc.Driver, error) {
+		getDriverRegistry: testIndexFetcher(func() ([]dbc.Driver, error) {
 			drivers, err := decodeTestIndex(fmt.Sprintf(`drivers:
   - name: Test Driver 1
     path: test-driver-1
@@ -643,10 +646,11 @@ func (suite *SubcommandTestSuite) TestSyncKeepsRegistrySecretsOutOfLockOutputAnd
 				drivers[i].Registry = registry
 			}
 			return drivers, err
-		},
-		getRegistries:    func() ([]dbc.Registry, error) { return []dbc.Registry{*registry}, nil },
-		getRegistryIndex: func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") },
+		}),
+		getRegistries: func() ([]dbc.Registry, error) { return []dbc.Registry{*registry}, nil },
 	}
+	index := model.getDriverRegistry
+	model.getRegistryIndex = func(dbc.Registry) (dbc.Index, error) { return index() }
 
 	var counters syncCounters
 	model = counters.counted(model)
@@ -666,7 +670,7 @@ func (suite *SubcommandTestSuite) TestSyncKeepsRegistrySecretsOutOfLockOutputAnd
 	// the rebound registry URL, then once more against a failing registry.
 	suite.T().Setenv("ADBC_DRIVER_PATH", filepath.Join(suite.tempdir, "second"))
 	replay := model
-	replay.getDriverRegistry = func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }
+	replay = useDrivers(replay, func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 	second := suite.runCmd(SyncCmd{Path: listPath, Level: config.ConfigEnv, Json: true}.GetModelCustom(replay))
 	suite.NotContains(second, "SUPERSECRET")
 
@@ -676,6 +680,7 @@ func (suite *SubcommandTestSuite) TestSyncKeepsRegistrySecretsOutOfLockOutputAnd
 	server.mu.Unlock()
 	failed := suite.runCmdErr(SyncCmd{Path: listPath, Level: config.ConfigEnv, Json: true}.GetModelCustom(replay))
 	suite.assertJSONErrorEnvelope(failed, "sync_failed", "failed to download driver")
+	suite.Equal(1, strings.Count(failed, "failed to download driver"), failed)
 	suite.NotContains(failed, "SUPERSECRET")
 
 	requests := server.recorded()
@@ -732,8 +737,10 @@ func (suite *SubcommandTestSuite) TestSyncFirstResolutionErrorsHideRegistrySecre
 			suite.Require().NoError(err)
 			base := testBaseModel()
 			// The real client produces the error text, including the registry URL.
-			base.getDriverRegistry = func() ([]dbc.Driver, error) { return client.Search(context.Background(), "") }
 			base.getRegistries = func() ([]dbc.Registry, error) { return registries, nil }
+			base.getRegistryIndex = func(r dbc.Registry) (dbc.Index, error) {
+				return client.FetchRegistryIndex(context.Background(), r.BaseURL)
+			}
 
 			out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
 			suite.assertJSONErrorEnvelope(out, "sync_failed", "500")
@@ -754,6 +761,7 @@ func (suite *SubcommandTestSuite) TestSyncCompletionErrorsHideRegistrySecrets() 
 	suite.Require().NoError(writeLockFileV2(suite.lockPath(), lockFileV2{Version: lockFileVersionV2, Drivers: []lockedDriver{{
 		Name:    "test-driver-1",
 		Version: "1.0.0",
+		Signer:  testSigner,
 		Source:  lockedSource{Type: lockSourceRegistry, URL: identity},
 		Artifacts: []lockedArtifact{{
 			Target:   testSyncTarget(suite.T(), otherTarget),
@@ -764,9 +772,14 @@ func (suite *SubcommandTestSuite) TestSyncCompletionErrorsHideRegistrySecrets() 
 	}}}))
 
 	base := testBaseModel()
-	base.getRegistries = func() ([]dbc.Registry, error) { return []dbc.Registry{{BaseURL: registryURL}}, nil }
+	registries := []dbc.Registry{{BaseURL: registryURL}}
+	client, err := dbc.NewClient(dbc.WithRegistries(registries))
+	suite.Require().NoError(err)
+	base.getRegistries = func() ([]dbc.Registry, error) { return registries, nil }
 	// The real single-registry fetch produces the error text.
-	base.getRegistryIndex = fetchRegistryIndex
+	base.getRegistryIndex = func(r dbc.Registry) (dbc.Index, error) {
+		return client.FetchRegistryIndex(context.Background(), r.BaseURL)
+	}
 	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
 	suite.assertJSONErrorEnvelope(out, "sync_failed", "could not fetch the index", "500")
 	suite.assertNoSecrets(out)
@@ -896,7 +909,7 @@ func (suite *SubcommandTestSuite) TestSyncQuitDuringPrepareExitsPromptlyAndWorke
 	prog = nil
 
 	// The project lock was released: another sync can run at once.
-	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, NoVerify: true}.GetModelCustom(testBaseModel()))
+	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: true}.GetModelCustom(testBaseModel()))
 }
 
 func (suite *SubcommandTestSuite) TestSyncQuitDuringInstallKeepsArchiveInUse() {
@@ -922,4 +935,154 @@ func (suite *SubcommandTestSuite) TestSyncQuitDuringInstallKeepsArchiveInUse() {
 	suite.FileExists(files[0].Name(), "the archive in use by the install worker is not touched")
 	suite.NoFileExists(files[1].Name())
 	suite.NoFileExists(files[2].Name())
+}
+
+// pinOtherSigner rewrites the lock file so that driver pins a key that dbc does
+// not trust, and returns the new file contents.
+func (suite *SubcommandTestSuite) pinOtherSigner(driver string) []byte {
+	lock := suite.readV2Lock()
+	for i := range lock.Drivers {
+		if lock.Drivers[i].Name == driver {
+			lock.Drivers[i].Signer.Fingerprint = otherFingerprint
+		}
+	}
+	suite.Require().NoError(writeLockFileV2(suite.lockPath(), lock))
+	return suite.readLockBytes()
+}
+
+func (suite *SubcommandTestSuite) TestSyncRecordsSignerAndReplaysIt() {
+	listPath := suite.writeDriverList("test-driver-1")
+	hash := testArchiveSHA256(suite, "test-driver-1.tar.gz")
+	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(hashedBaseModel(hash)))
+	suite.Equal(testSigner, suite.lockedDriverEntry("test-driver-1").Signer)
+	before := suite.readLockBytes()
+
+	var counters syncCounters
+	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(counters.counted(unreachableRegistries(hashedBaseModel(hash)))))
+	suite.Equal(before, suite.readLockBytes())
+}
+
+func (suite *SubcommandTestSuite) TestSyncSkipSignatureCheckRecordsSigner() {
+	listPath := suite.writeDriverList("test-driver-no-sig")
+	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: true}.GetModelCustom(testBaseModel()))
+	suite.Equal(testSigner, suite.lockedDriverEntry("test-driver-no-sig").Signer)
+	suite.assertReceipt("test-driver-no-sig", "test-driver-no-sig.tar.gz", false)
+}
+
+func (suite *SubcommandTestSuite) assertSyncRejectsUntrustedPin(skipSignature, installed bool) {
+	listPath := suite.writeDriverList("test-driver-1")
+	hash := testArchiveSHA256(suite, "test-driver-1.tar.gz")
+	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(hashedBaseModel(hash)))
+	var oldLibrary []byte
+	if installed {
+		var err error
+		oldLibrary, err = os.ReadFile(suite.getInstalledDriver("test-driver-1").Driver.Shared.Get(config.PlatformTuple()))
+		suite.Require().NoError(err)
+	} else {
+		suite.Require().NoError(config.UninstallDriver(getConfig(suite.configLevel), suite.getInstalledDriver("test-driver-1")))
+	}
+	lock := suite.pinOtherSigner("test-driver-1")
+
+	var counters syncCounters
+	cmd := SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: skipSignature, Json: true}
+	out := suite.runCmdErr(cmd.GetModelCustom(counters.counted(hashedBaseModel(hash))))
+	suite.assertJSONErrorEnvelope(out, "sync_failed", otherFingerprint)
+
+	suite.Zero(counters.downloads)
+	suite.Zero(counters.index)
+	suite.Zero(counters.boundIndex)
+	suite.Equal(lock, suite.readLockBytes(), "the lock file must stay untouched")
+	if installed {
+		library, err := os.ReadFile(suite.getInstalledDriver("test-driver-1").Driver.Shared.Get(config.PlatformTuple()))
+		suite.Require().NoError(err)
+		suite.Equal(oldLibrary, library)
+	} else {
+		suite.driverIsNotInstalled("test-driver-1")
+	}
+}
+
+func (suite *SubcommandTestSuite) TestSyncRejectsUntrustedPinnedSigner() {
+	suite.assertSyncRejectsUntrustedPin(false, true)
+}
+
+func (suite *SubcommandTestSuite) TestSyncRejectsUntrustedPinnedSignerNotInstalled() {
+	suite.assertSyncRejectsUntrustedPin(false, false)
+}
+
+func (suite *SubcommandTestSuite) TestSyncRejectsUntrustedPinnedSignerWithSkipSignatureCheck() {
+	suite.assertSyncRejectsUntrustedPin(true, true)
+}
+
+func (suite *SubcommandTestSuite) TestSyncRejectsUntrustedPinnedSignerWithSkipSignatureCheckNotInstalled() {
+	suite.assertSyncRejectsUntrustedPin(true, false)
+}
+
+// The key that verifies a package is the one of the planned driver: without a
+// planned key nothing falls back to the built-in key, unless verification is
+// switched off.
+func (suite *SubcommandTestSuite) TestSyncVerifiesWithThePlannedKey() {
+	listPath := suite.writeDriverList("test-driver-1")
+	hash := testArchiveSHA256(suite, "test-driver-1.tar.gz")
+	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(hashedBaseModel(hash)))
+
+	model := SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(hashedBaseModel(hash)).(syncModel)
+	pd := &plannedDriver{Name: "test-driver-1", Package: dbc.PkgInfo{
+		Driver:        dbc.Driver{Title: "test-driver-1", Path: "test-driver-1"},
+		PlatformTuple: config.PlatformTuple(),
+		Version:       semver.MustParse("1.0.0"),
+		ArchiveSHA256: hash,
+		Path:          testURL(suite.T(), "https://registry.columnar.tech/test-driver-1/1.0.0/test-driver-1.tar.gz"),
+	}}
+	if suite.supportsReuse() {
+		// Reuse: the installed package verifies with the planned key only.
+		key, err := dbc.ColumnarSigningKey()
+		suite.Require().NoError(err)
+		pd.Signer = packageSigner{key: key}
+		item, err := model.fetch(pd)
+		suite.Require().NoError(err)
+		suite.NotNil(item.Installed, "the installed package is reused")
+		suite.Same(key, item.Signer.key)
+
+		pd.Signer = packageSigner{}
+		item, err = model.fetch(pd)
+		suite.Require().NoError(err)
+		suite.Nil(item.Installed, "without a key the package is not reused")
+		removeDownload(item.File)
+	}
+	// Fresh install: the key travels with the item to the installer.
+	pd.Signer = packageSigner{}
+	model.skipSignature = false
+	item, err := model.fetch(pd)
+	suite.Require().NoError(err)
+	suite.Nil(item.Signer.key)
+	verify := signatureVerifier(item.Signer, false)
+	suite.Require().NotNil(verify)
+	suite.Error(verify(suite.T().TempDir(), config.Manifest{}))
+	removeDownload(item.File)
+	suite.Nil(signatureVerifier(packageSigner{}, true), "skipping the signature check skips the verification")
+	suite.Nil(signatureVerifier(packageSigner{unsigned: true}, false), "an unsigned registry is not verified")
+}
+
+// A lock file that a newer dbc wrote, with a source type that this version
+// does not know, stops sync and lock with a hint to update, and is left as
+// it is.
+func (suite *SubcommandTestSuite) TestSyncKeepsALockFileFromANewerDbc() {
+	listPath := suite.writeDriverList("test-driver-1")
+	newer := []byte("version = 2\n\n[[drivers]]\nname = 'test-driver-1'\nversion = '1.0.0'\n" +
+		"[drivers.signer]\ntype = 'openpgp'\nfingerprint = '" + testSigner.Fingerprint + "'\n" +
+		"[drivers.source]\ntype = 'packslip'\nmanifest = 'https://example.com/slip'\n" +
+		"[[drivers.artifacts]]\nformat = 'tar.gz'\nhash = 'sha256:" + strings.Repeat("0", 64) + "'\n" +
+		"target = { os = 'linux', arch = 'amd64', libc = 'gnu' }\nlocation = { kind = 'url', value = 'https://example.com/a.tar.gz' }\n")
+	suite.Require().NoError(os.WriteFile(suite.lockPath(), newer, 0o644))
+
+	for _, cmd := range []commandModel{SyncCmd{Path: listPath, Level: suite.configLevel}, LockCmd{Path: listPath}} {
+		var counters syncCounters
+		out := suite.runCmdErr(cmd.GetModelCustom(counters.counted(testBaseModel())))
+		suite.Contains(out, `unknown source type "packslip"`)
+		suite.Contains(out, lockNewerDbcHint)
+		suite.Zero(counters.index)
+		suite.Zero(counters.downloads)
+		suite.Equal(newer, suite.readLockBytes())
+	}
+	suite.driverIsNotInstalled("test-driver-1")
 }

@@ -358,6 +358,15 @@ func hasSparsePackagePAXRecord(records map[string]string) bool {
 	return false
 }
 
+// ValidateDriverID reports whether id can name an installed driver: InstallPackage
+// rejects the same IDs, so a caller can check one before downloading anything.
+func ValidateDriverID(id string) error {
+	if err := validatePackageFilename(id); err != nil {
+		return fmt.Errorf("invalid driver ID: %w", err)
+	}
+	return nil
+}
+
 func validatePackageFilename(name string) error {
 	if name == "" || name == "." || name == ".." || filepath.IsAbs(name) ||
 		strings.ContainsAny(name, `/\\`) || !utf8.ValidString(name) ||

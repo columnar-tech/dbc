@@ -16,6 +16,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 
 	"github.com/columnar-tech/dbc/internal/jsonschema"
@@ -88,7 +89,7 @@ func (suite *SubcommandTestSuite) TestRemove_JSON() {
 		Path:   filepath.Join(suite.tempdir, "dbc.toml"),
 		Driver: []string{"test-driver-1"},
 	}.GetModelCustom(
-		baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		fetchedBaseModel(getTestDriverRegistry))
 	suite.runCmd(m)
 
 	m = RemoveCmd{
@@ -96,7 +97,7 @@ func (suite *SubcommandTestSuite) TestRemove_JSON() {
 		Driver: "test-driver-1",
 		Json:   true,
 	}.GetModelCustom(
-		baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		fetchedBaseModel(getTestDriverRegistry))
 
 	out := suite.runCmd(m)
 
@@ -119,14 +120,76 @@ func (suite *SubcommandTestSuite) TestRemove_JSON_DriverNotFound() {
 	m = AddCmd{
 		Path:   filepath.Join(suite.tempdir, "dbc.toml"),
 		Driver: []string{"test-driver-1"},
-	}.GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+	}.GetModelCustom(fetchedBaseModel(getTestDriverRegistry))
 	suite.runCmd(m)
 
 	m = RemoveCmd{
 		Path:   filepath.Join(suite.tempdir, "dbc.toml"),
 		Driver: "nonexistent-driver",
 		Json:   true,
-	}.GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+	}.GetModelCustom(fetchedBaseModel(getTestDriverRegistry))
 	out := suite.runCmdErr(m)
 	suite.assertJSONErrorEnvelope(out, "remove_failed")
+}
+
+// dbc remove writes dbc.toml back, so it checks the registry configuration
+// first instead of rewriting a file with an invalid signing key setting.
+func (suite *SubcommandTestSuite) TestRemoveRejectsInvalidSigningKey() {
+	path := filepath.Join(suite.tempdir, "dbc.toml")
+	content := "[[registries]]\nurl = 'https://acme.example.com'\nsigning_key = 'missing'\n\n[drivers.test-driver-1]\n"
+	suite.Require().NoError(os.WriteFile(path, []byte(content), 0o600))
+
+	m := RemoveCmd{Path: path, Driver: "test-driver-1"}.GetModelCustom(testBaseModel())
+	out := suite.runCmdErr(m)
+	suite.Contains(out, "invalid registries[0].signing_key: not defined")
+
+	data, err := os.ReadFile(path)
+	suite.Require().NoError(err)
+	suite.Equal(content, string(data))
+}
+
+// dbc add and dbc remove reject a driver list with a key that they do not
+// know, instead of dropping the key when they write the list back.
+func (suite *SubcommandTestSuite) TestAddAndRemoveRejectUnknownKeys() {
+	path := filepath.Join(suite.tempdir, "dbc.toml")
+	content := "[tool.other]\nsetting = 1\n\n[drivers.test-driver-1]\nversions = '=1.0.0'\n"
+	suite.Require().NoError(os.WriteFile(path, []byte(content), 0o600))
+
+	out := suite.runCmdErr(RemoveCmd{Path: path, Driver: "test-driver-1"}.GetModelCustom(testBaseModel()))
+	suite.Contains(out, "unknown keys at line 1, column 2 and line 5, column 1;")
+	out = suite.runCmdErr(AddCmd{Path: path, Driver: []string{"test-driver-2"}}.GetModelCustom(testBaseModel()))
+	suite.Contains(out, "unknown keys at line 1, column 2 and line 5, column 1;")
+
+	data, err := os.ReadFile(path)
+	suite.Require().NoError(err)
+	suite.Equal(content, string(data))
+}
+
+// The signing key settings survive dbc remove writing dbc.toml back.
+func (suite *SubcommandTestSuite) TestRemoveKeepsSigningKeys() {
+	path := filepath.Join(suite.tempdir, "dbc.toml")
+	armored := armoredTestKey(suite.T(), "acme")
+	content := "[signing_keys.acme]\ntype = 'openpgp'\npublic_key = '''\n" + armored + "'''\n\n" +
+		"[[registries]]\nurl = 'https://acme.example.com'\nsigning_key = 'acme'\n\n" +
+		"[[registries]]\nurl = 'https://unsigned.example.com'\nsigning_key = false\n\n" +
+		"[drivers.test-driver-1]\n[drivers.test-driver-2]\n"
+	suite.Require().NoError(os.WriteFile(path, []byte(content), 0o600))
+
+	m := RemoveCmd{Path: path, Driver: "test-driver-1"}.GetModelCustom(testBaseModel())
+	suite.runCmd(m)
+
+	list, err := openAndDecodeDriverList(path)
+	suite.Require().NoError(err)
+	suite.Equal("acme", list.Registries[0].SigningKey)
+	suite.Equal(false, list.Registries[1].SigningKey)
+	suite.Require().Contains(list.SigningKeys, "acme")
+	suite.Equal(armored, *list.SigningKeys["acme"].PublicKey)
+	suite.NotContains(list.Drivers, "test-driver-1")
+
+	// The inline key is written back as a multi-line string, not as one line
+	// of escaped newlines.
+	written, err := os.ReadFile(path)
+	suite.Require().NoError(err)
+	suite.Contains(string(written), "public_key = \"\"\"\n-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n")
+	suite.NotContains(string(written), `\n`)
 }

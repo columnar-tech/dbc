@@ -88,4 +88,12 @@ func readPrimaryRuntimeRegistration(_ Config, registrationLocation, runtimeID st
 	return readFileRuntimeRegistration(registrationLocation, runtimeID)
 }
 
+func lookupPrimaryRuntimeRegistration(_ Config, registrationLocation, runtimeID string) (DriverInfo, bool, error) {
+	return lookupFileRuntimeRegistration(registrationLocation, runtimeID)
+}
+
 func registrationFingerprintIncludesADBC(Config) bool { return true }
+
+func primaryRegistrationIDs(cfg Config) ([]string, error) {
+	return fileRegistrationIDs(cfg.PrimaryLocation())
+}

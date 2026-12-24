@@ -16,7 +16,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -56,7 +58,7 @@ func (suite *SubcommandTestSuite) TestSync() {
 
 func (suite *SubcommandTestSuite) TestSyncReplacementSignatureFailurePreservesInstalledDriver() {
 	listPath := filepath.Join(suite.tempdir, "dbc.toml")
-	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\n"), 0o644))
+	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\nversion = '=1.0.0'\n"), 0o644))
 
 	m := SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(testBaseModel())
 	suite.runCmd(m)
@@ -71,9 +73,10 @@ func (suite *SubcommandTestSuite) TestSyncReplacementSignatureFailurePreservesIn
 	oldLibraryBytes, err := os.ReadFile(oldLibrary)
 	suite.Require().NoError(err)
 
-	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\nversion = '=1.0.0'\n"), 0o644))
+	// The unsigned archive declares 1.1.0, the version this sync selects.
+	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\nversion = '=1.1.0'\n"), 0o644))
 	model := SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg: func(dbc.PkgInfo) (*os.File, error) {
 			return openTestdataCopy("test-driver-no-sig.tar.gz")
 		},
@@ -90,6 +93,31 @@ func (suite *SubcommandTestSuite) TestSyncReplacementSignatureFailurePreservesIn
 		suite.Require().NoError(err)
 		suite.Equal(oldManifest, currentManifest)
 	}
+	currentLibraryBytes, err := os.ReadFile(current.Driver.Shared.Get(config.PlatformTuple()))
+	suite.Require().NoError(err)
+	suite.Equal(oldLibraryBytes, currentLibraryBytes)
+}
+
+func (suite *SubcommandTestSuite) TestSyncRejectsPackageWithUnexpectedVersion() {
+	listPath := filepath.Join(suite.tempdir, "dbc.toml")
+	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\nversion = '=1.0.0'\n"), 0o644))
+	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(testBaseModel()))
+	old := suite.getInstalledDriver("test-driver-1")
+	oldLibraryBytes, err := os.ReadFile(old.Driver.Shared.Get(config.PlatformTuple()))
+	suite.Require().NoError(err)
+
+	// Selecting 1.1.0 but downloading an archive that declares 1.0.0.
+	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\nversion = '=1.1.0'\n"), 0o644))
+	base := testBaseModel()
+	base.downloadPkg = func(dbc.PkgInfo) (*os.File, error) {
+		return openTestdataCopy("test-driver-1.tar.gz")
+	}
+	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(base))
+	suite.Contains(out, "driver test-driver-1: the package declares version 1.0.0, but version 1.1.0 was selected")
+
+	current := suite.getInstalledDriver("test-driver-1")
+	suite.Equal("1.0.0", current.Version.String())
+	suite.Equal(old.Driver.Shared.Get(config.PlatformTuple()), current.Driver.Shared.Get(config.PlatformTuple()))
 	currentLibraryBytes, err := os.ReadFile(current.Driver.Shared.Get(config.PlatformTuple()))
 	suite.Require().NoError(err)
 	suite.Equal(oldLibraryBytes, currentLibraryBytes)
@@ -346,7 +374,7 @@ func (suite *SubcommandTestSuite) TestSyncInstallFailSig() {
 	suite.assertPersistentDriverLockFile("test-driver-no-sig")
 }
 
-func (suite *SubcommandTestSuite) TestSyncInstallNoVerify() {
+func (suite *SubcommandTestSuite) TestSyncInstallSkipSignatureCheck() {
 	m := InitCmd{Path: filepath.Join(suite.tempdir, "dbc.toml")}.GetModel()
 	suite.runCmd(m)
 
@@ -354,73 +382,58 @@ func (suite *SubcommandTestSuite) TestSyncInstallNoVerify() {
 	suite.runCmd(m)
 
 	m = SyncCmd{
-		Path:     filepath.Join(suite.tempdir, "dbc.toml"),
-		NoVerify: true,
+		Path:                      filepath.Join(suite.tempdir, "dbc.toml"),
+		SkipPackageSignatureCheck: true,
 	}.GetModelCustom(
 		testBaseModel())
 	suite.validateOutput("✓ test-driver-no-sig-1.1.0\r\n\rDone!\r\n", "", suite.runCmd(m))
+
+	// The locked version matches the installed package, so it is reused.
+	var counters syncCounters
+	m = SyncCmd{
+		Path:                      filepath.Join(suite.tempdir, "dbc.toml"),
+		SkipPackageSignatureCheck: true,
+	}.GetModelCustom(counters.counted(testBaseModel()))
+	suite.validateOutput("✓ test-driver-no-sig-1.1.0 already installed\r\n\rDone!\r\n", "", suite.runCmd(m))
+	suite.Zero(counters.downloads)
 }
 
+// TestSyncPartialRegistryFailure pins that a failed registry with the same
+// signer does not stop dbc sync, while a failure that cannot be attributed
+// to a registry with a known signer does for a driver without a lock entry,
+// unless the driver has a source.
 func (suite *SubcommandTestSuite) TestSyncPartialRegistryFailure() {
-	// Initialize driver list
-	m := InitCmd{Path: filepath.Join(suite.tempdir, "dbc.toml")}.GetModel()
-	suite.runCmd(m)
-
-	m = AddCmd{Path: filepath.Join(suite.tempdir, "dbc.toml"), Driver: []string{"test-driver-1"}}.GetModel()
-	suite.runCmd(m)
-
-	// Test that sync command handles partial registry failure gracefully
-	// (one registry succeeds, another fails - returns both drivers and error)
-	partialFailingRegistry := func() ([]dbc.Driver, error) {
-		// Get drivers from the test registry (simulating one successful registry)
-		drivers, _ := getTestDriverRegistry()
-		// But also return an error (simulating another registry that failed)
-		return drivers, fmt.Errorf("registry https://backup-registry.example.com: failed to fetch driver registry: network timeout")
+	backupURL := must(url.Parse("https://backup-registry.example.com"))
+	base := func(registryErr error) baseModel {
+		return withUnavailableRegistry(testBaseModel(), backupURL, registryErr)
 	}
+	failedRegistry := &dbc.RegistryIndexError{Registry: &dbc.Registry{BaseURL: backupURL}, Err: errors.New("network timeout")}
+	unattributed := errors.New("registry unavailable: network timeout")
+	listPath := filepath.Join(suite.tempdir, "dbc.toml")
 
-	// Should succeed if the requested driver is found in the available drivers
-	m = SyncCmd{
-		Path: filepath.Join(suite.tempdir, "dbc.toml"),
-	}.GetModelCustom(
-		withRegistries(baseModel{getDriverRegistry: partialFailingRegistry, downloadPkg: downloadTestPkg}))
-
-	// Should install successfully without printing the registry error
-	suite.validateOutput("✓ test-driver-1-1.1.0\r\n\rDone!\r\n", "", suite.runCmd(m))
-	suite.FileExists(filepath.Join(suite.tempdir, "test-driver-1.toml"))
-}
-
-func (suite *SubcommandTestSuite) TestSyncPartialRegistryFailureDriverNotFound() {
-	// Initialize driver list with a driver that doesn't exist
-	m := InitCmd{Path: filepath.Join(suite.tempdir, "dbc.toml")}.GetModel()
-	suite.runCmd(m)
-
-	// Manually create a driver list with a nonexistent driver
-	err := os.WriteFile(filepath.Join(suite.tempdir, "dbc.toml"), []byte(`# dbc driver list
-[drivers]
-[drivers.nonexistent-driver]
-`), 0644)
-	suite.Require().NoError(err)
-
-	// Test that sync command shows registry errors when the requested driver is not found
-	partialFailingRegistry := func() ([]dbc.Driver, error) {
-		// Get drivers from the test registry (simulating one successful registry)
-		drivers, _ := getTestDriverRegistry()
-		// But also return an error (simulating another registry that failed)
-		return drivers, fmt.Errorf("registry https://backup-registry.example.com: failed to fetch driver registry: network timeout")
-	}
-
-	// Should fail with enhanced error message if the requested driver is not found
-	m = SyncCmd{
-		Path: filepath.Join(suite.tempdir, "dbc.toml"),
-	}.GetModelCustom(
-		baseModel{getDriverRegistry: partialFailingRegistry, downloadPkg: downloadTestPkg})
-
-	out := suite.runCmdErr(m)
-	// Should show the driver not found error AND the registry error
+	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.nonexistent-driver]\n"), 0o644))
+	out := suite.runCmdErr(SyncCmd{Path: listPath}.GetModelCustom(base(failedRegistry)))
 	suite.Contains(out, "driver `nonexistent-driver` not found")
 	suite.Contains(out, "Note: Some driver registries were unavailable")
-	suite.Contains(out, "failed to fetch driver registry")
+	suite.Contains(out, "registry https://backup-registry.example.com: network timeout")
+
+	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\n"), 0o644))
+	out = suite.runCmdErr(SyncCmd{Path: listPath}.GetModelCustom(base(unattributed)))
+	suite.Contains(out, dbc.ErrIncompleteIndex.Error())
 	suite.Contains(out, "network timeout")
+	suite.Contains(out, "set its source in dbc.toml")
+	suite.NoFileExists(filepath.Join(suite.tempdir, "test-driver-1.toml"))
+	suite.NoFileExists(suite.lockPath())
+
+	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\nsource = { type = 'registry', url = '"+testRegistry.BaseURL.String()+"' }\n"), 0o644))
+	suite.runCmd(SyncCmd{Path: listPath}.GetModelCustom(base(unattributed)))
+	suite.FileExists(filepath.Join(suite.tempdir, "test-driver-1.toml"))
+	suite.Require().NoError(os.Remove(filepath.Join(suite.tempdir, "test-driver-1.toml")))
+	suite.Require().NoError(os.Remove(suite.lockPath()))
+
+	suite.Require().NoError(os.WriteFile(listPath, []byte("[drivers]\n[drivers.test-driver-1]\n"), 0o644))
+	suite.validateOutput("✓ test-driver-1-1.1.0\r\n\rDone!\r\n", "", suite.runCmd(SyncCmd{Path: listPath}.GetModelCustom(base(failedRegistry))))
+	suite.FileExists(filepath.Join(suite.tempdir, "test-driver-1.toml"))
 }
 
 func (suite *SubcommandTestSuite) TestSyncWithProjectRegistries() {
@@ -482,7 +495,7 @@ func (suite *SubcommandTestSuite) TestSyncCompleteRegistryFailure() {
 	m = SyncCmd{
 		Path: filepath.Join(suite.tempdir, "dbc.toml"),
 	}.GetModelCustom(
-		baseModel{getDriverRegistry: completeFailingRegistry, downloadPkg: downloadTestPkg})
+		fetchedBaseModel(completeFailingRegistry))
 
 	out := suite.runCmdErr(m)
 	suite.Contains(out, "connection refused")

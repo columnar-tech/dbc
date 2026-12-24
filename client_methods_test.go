@@ -15,6 +15,7 @@
 package dbc_test
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,6 +45,19 @@ func newTestClientForServer(t *testing.T, serverURL string) *dbc.Client {
 	return c
 }
 
+// newBuiltinRegistryTestClient returns a client for registryURL, a URL of a
+// built-in registry, whose requests srv answers.
+func newBuiltinRegistryTestClient(t *testing.T, registryURL string, srv *httptest.Server) *dbc.Client {
+	t.Helper()
+	c, err := dbc.NewClient(
+		dbc.WithHTTPClient(&http.Client{Transport: dbc.RouteHosts(t, map[string]*httptest.Server{dbc.TestPublicRegistry: srv})}),
+		dbc.WithBaseURL(registryURL),
+		dbc.WithCredentialResolver(func(*url.URL) (*auth.Credential, error) { return nil, nil }),
+	)
+	require.NoError(t, err)
+	return c
+}
+
 func newInstallTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
 
@@ -51,6 +66,8 @@ func newInstallTestServer(t *testing.T) *httptest.Server {
 
 	tarballData, err := os.ReadFile(filepath.Join("cmd", "dbc", "testdata", "test-driver-1.tar.gz"))
 	require.NoError(t, err)
+	tarball11Data, err := os.ReadFile(filepath.Join("cmd", "dbc", "testdata", "test-driver-1.1.tar.gz"))
+	require.NoError(t, err)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -58,6 +75,11 @@ func newInstallTestServer(t *testing.T) *httptest.Server {
 			w.Header().Set("Content-Type", "application/yaml")
 			w.Write(indexData)
 		case strings.HasSuffix(r.URL.Path, ".tar.gz"):
+			tarballData := tarballData
+			if strings.Contains(r.URL.Path, "/1.1.0/") {
+				// Serve an archive that declares the version the index lists.
+				tarballData = tarball11Data
+			}
 			w.Header().Set("Content-Type", "application/gzip")
 			w.Header().Set("Content-Length", fmt.Sprint(len(tarballData)))
 			w.Write(tarballData)
@@ -124,8 +146,29 @@ func TestClientInstall(t *testing.T) {
 		manifest, err := c.Install(t.Context(), cfg, "test-driver-1")
 		require.NoError(t, err)
 		require.NotNil(t, manifest)
-		assert.Equal(t, "test-driver-1", manifest.DriverInfo.ID)
-		assert.NotNil(t, manifest.DriverInfo.Version)
+		assert.Equal(t, "test-driver-1", manifest.ID)
+		assert.NotNil(t, manifest.Version)
+	})
+
+	t.Run("records the installation request", func(t *testing.T) {
+		installed, err := config.ReadInstallationRequest(t.Context(), cfg, "test-driver-1")
+		if errors.Is(err, config.ErrInstallationRequestUnsupported) {
+			t.Skip(err)
+		}
+		require.NoError(t, err)
+		key, err := dbc.ColumnarSigningKey()
+		require.NoError(t, err)
+		source, err := url.Parse(srv.URL)
+		require.NoError(t, err)
+		wantSource, err := config.NewRegistryInstallationSource(source)
+		require.NoError(t, err)
+		assert.Equal(t, config.InstallationRequestRecorded, installed.Status)
+		assert.True(t, installed.SignatureVerified)
+		assert.Equal(t, &config.InstallationRequest{
+			ManagedBy: config.ManagedByInstall,
+			Source:    wantSource,
+			Signer:    &config.InstallationSigner{Type: config.InstallationSignerOpenPGP, Fingerprint: key.Fingerprint()},
+		}, installed.Request)
 	})
 
 	t.Run("returns error for nonexistent driver", func(t *testing.T) {
@@ -173,9 +216,9 @@ func TestClientInstallVerifiesSignature(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(cfg.Location, "test-driver-tampered.toml"))
 	})
 
-	t.Run("AllowUnsigned installs it anyway", func(t *testing.T) {
+	t.Run("SkipPackageSignatureCheck installs it anyway", func(t *testing.T) {
 		cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
-		m, err := c.Install(t.Context(), cfg, "test-driver-tampered", dbc.AllowUnsigned())
+		m, err := c.Install(t.Context(), cfg, "test-driver-tampered", dbc.SkipPackageSignatureCheck())
 		require.NoError(t, err)
 		assert.FileExists(t, m.Driver.Shared.Get(config.PlatformTuple()))
 	})
@@ -323,7 +366,7 @@ func TestClientDownload(t *testing.T) {
 		assert.Contains(t, err.Error(), "nil-path-driver")
 	})
 
-	t.Run("non-200 status returns error with body", func(t *testing.T) {
+	t.Run("non-200 status returns error without body", func(t *testing.T) {
 		errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 			fmt.Fprint(w, "package not found in storage backend")
@@ -340,7 +383,186 @@ func TestClientDownload(t *testing.T) {
 		}
 		_, err = errClient.Download(t.Context(), pkg)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "500")
-		assert.Contains(t, err.Error(), "package not found in storage backend")
+		assert.Equal(t, "failed to download "+pkgURL.Host+"/some-driver.tar.gz: 500 Internal Server Error", err.Error())
 	})
+}
+
+// TestClientDownloadErrorsHideURLSecrets checks that Download names the
+// package URL without its query, reports a status by its code and standard
+// text only, so that nothing the server sends (reason phrase or body) shows,
+// and removes the secrets of the package and registry URLs and the mid and
+// uid from the cause of a failed request. Short query values of a redirect
+// target, as in a presigned URL, must not hide the error. Each case uses a
+// new client, whose mid and uid are set only by its first request.
+func TestClientDownloadErrorsHideURLSecrets(t *testing.T) {
+	var query atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("uid") {
+			query.Store(r.URL.Query())
+		}
+		switch r.URL.Path {
+		case "/r/reset.tar.gz", "/s3/reset.tar.gz":
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				conn.Close()
+			}
+		case "/r/reason.tar.gz":
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				fmt.Fprint(conn, "HTTP/1.1 500 token REGSECRETTOKEN\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+				conn.Close()
+			}
+		case "/r/redirect.tar.gz":
+			http.Redirect(w, r, "/r/broken.tar.gz?sig=REDIRECTSECRET", http.StatusFound)
+		case "/r/loop.tar.gz":
+			// A relative Location that repeats the query, IDs included.
+			// The error at the redirect limit quotes it as it is.
+			http.Redirect(w, r, "/r/loop.tar.gz?"+r.URL.RawQuery, http.StatusFound)
+		case "/r/presigned.tar.gz":
+			// A presigned CDN URL whose short values also show in the
+			// error page.
+			http.Redirect(w, r, "/s3/gh.tar.gz?X-Amz-Expires=300&X-Amz-Signature=REDIRECTSECRET&X-Amz-SignedHeaders=host", http.StatusFound)
+		case "/r/presigned-reset.tar.gz":
+			http.Redirect(w, r, "/s3/reset.tar.gz?X-Amz-Expires=300&X-Amz-Signature=REDIRECTSECRET", http.StatusFound)
+		case "/s3/gh.tar.gz":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, "<RequestId>3007ABC</RequestId><HostId>host-xyz</HostId>")
+		case "/r/long.tar.gz":
+			// A secret that crosses the first KiB of the body.
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, strings.Repeat("x", 1018)+" REGSECRETTOKEN")
+		case "/r/unknown.tar.gz":
+			w.WriteHeader(599)
+			fmt.Fprint(w, "token REGSECRETTOKEN")
+		default:
+			// A server that echoes the request in its error page.
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprintf(w, "failed: %s token REGSECRETTOKEN", r.URL.String())
+		}
+	}))
+	t.Cleanup(srv.Close)
+	// The built-in registry URL makes the requests carry the mid and uid.
+	registry, err := url.Parse(dbc.TestPublicRegistry + "/r?token=REGSECRETTOKEN")
+	require.NoError(t, err)
+
+	// Only a failed request has a cause after the location; a status shows
+	// as its code and standard text alone.
+	for _, tc := range []struct{ name, file, cause string }{
+		{"request", "reset.tar.gz", "EOF"},
+		{"request after redirect", "presigned-reset.tar.gz", "/s3/reset.tar.gz\": EOF"},
+		{"request in a redirect loop", "loop.tar.gz", "stopped after 10 redirects"},
+		{"status", "broken.tar.gz", "500 Internal Server Error"},
+		{"reason", "reason.tar.gz", "500 Internal Server Error"},
+		{"redirect", "redirect.tar.gz", "500 Internal Server Error"},
+		{"presigned redirect", "presigned.tar.gz", "503 Service Unavailable"},
+		{"long body", "long.tar.gz", "500 Internal Server Error"},
+		{"unknown status", "unknown.tar.gz", "599"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query.Store(url.Values{})
+			c := newBuiltinRegistryTestClient(t, registry.String(), srv)
+			pkg := dbc.PkgInfo{
+				Driver: dbc.Driver{Title: "foo", Registry: &dbc.Registry{BaseURL: registry}},
+				Path:   registry.JoinPath(tc.file),
+			}
+			_, err := c.Download(t.Context(), pkg)
+			require.Error(t, err)
+			msg := err.Error()
+			prefix := "failed to download " + registry.Host + "/r/" + tc.file + ": "
+			if strings.HasPrefix(tc.name, "request") {
+				assert.True(t, strings.HasPrefix(msg, prefix), msg)
+				assert.True(t, strings.HasSuffix(msg, tc.cause), msg)
+				var urlErr *url.Error
+				assert.ErrorAs(t, err, &urlErr)
+			} else {
+				assert.Equal(t, prefix+tc.cause, msg)
+			}
+			q := query.Load().(url.Values)
+			require.NotEmpty(t, q.Get("uid"))
+			for _, secret := range []string{"REGSECRETTOKEN", "REDIRECTSECRET", "REGSE", q.Get("mid"), q.Get("uid")} {
+				if secret != "" { // mid is empty without a machine ID
+					assert.NotContains(t, msg, secret)
+				}
+			}
+		})
+	}
+}
+
+// TestClientInstallDownloadErrorsSayOnce checks that Install says once that
+// the download of the archive failed, with the cause after it.
+func TestClientInstallDownloadErrorsSayOnce(t *testing.T) {
+	indexData, err := os.ReadFile(filepath.Join("cmd", "dbc", "testdata", "test_index.yaml"))
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name    string
+		archive http.HandlerFunc
+		cause   string
+	}{
+		{"request", func(w http.ResponseWriter, r *http.Request) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				conn.Close()
+			}
+		}, "EOF"},
+		{"status", http.NotFound, ".tar.gz: 404 Not Found"},
+		{"copy", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write([]byte("x"))
+		}, "failed to copy package archive: unexpected EOF"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/index.yaml" {
+					w.Write(indexData)
+					return
+				}
+				tc.archive(w, r)
+			}))
+			t.Cleanup(srv.Close)
+			c := newTestClientForServer(t, srv.URL)
+
+			_, err := c.Install(t.Context(), config.Config{Level: config.ConfigEnv, Location: t.TempDir()}, "test-driver-1")
+			require.Error(t, err)
+			msg := err.Error()
+			assert.True(t, strings.HasPrefix(msg, "failed to download driver test-driver-1: "), msg)
+			assert.Equal(t, 1, strings.Count(msg, "failed to download"), msg)
+			assert.Contains(t, msg, tc.cause)
+		})
+	}
+}
+
+// A failed archive request shows neither the registry token, which the
+// package URL inherits from the registry URL, nor the mid and uid that the
+// request adds. The cause is still there for errors.As.
+func TestClientInstallArchiveRequestErrorHidesURLSecrets(t *testing.T) {
+	indexData, err := os.ReadFile(filepath.Join("cmd", "dbc", "testdata", "test_index.yaml"))
+	require.NoError(t, err)
+	var archiveQuery atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/index.yaml") {
+			w.Write(indexData)
+			return
+		}
+		archiveQuery.Store(r.URL.Query())
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	// The built-in registry URL makes the requests carry the mid and uid.
+	c := newBuiltinRegistryTestClient(t, dbc.TestPublicRegistry+"/r?token=REGSECRETTOKEN", srv)
+
+	_, err = c.Install(t.Context(), config.Config{Level: config.ConfigEnv, Location: t.TempDir()}, "test-driver-1")
+	require.Error(t, err)
+	query, ok := archiveQuery.Load().(url.Values)
+	require.True(t, ok, "the archive was not requested")
+	require.Equal(t, "REGSECRETTOKEN", query.Get("token"))
+	require.NotEmpty(t, query.Get("uid"))
+	for _, secret := range []string{"REGSECRETTOKEN", query.Get("mid"), query.Get("uid")} {
+		if secret != "" { // mid is empty without a machine ID
+			assert.NotContains(t, err.Error(), secret)
+		}
+	}
+	assert.Contains(t, err.Error(), strings.TrimPrefix(dbc.TestPublicRegistry, "https://")+"/r/")
+	var urlErr *url.Error
+	assert.ErrorAs(t, err, &urlErr)
 }

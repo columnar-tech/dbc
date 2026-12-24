@@ -22,10 +22,7 @@ export interface Driver {
 export interface SearchResult {
   drivers: Driver[];
   /**
-   * Soft-failure channel: set when some registries were unreachable but a
-   * partial result is still returned. `search` aggregates across all configured
-   * registries, so a partial answer is meaningful; `resolve` targets a single
-   * named driver and has no equivalent — it either resolves or rejects.
+   * Set when some registries were unreachable but a partial result is returned.
    */
   warning?: string;
 }
@@ -35,6 +32,8 @@ export interface ResolveResult {
   platform: string;
   versions: string[];
   latest?: { version: string; url: string };
+  /** Set when some unreachable registries share the selected signer's trust boundary. */
+  warning?: string;
 }
 
 export interface Manifest {
@@ -55,6 +54,11 @@ export interface InstalledDriver {
 export interface Registry {
   url: string;
   name?: string;
+  /**
+   * Omit to use Columnar's key. Use false for an unsigned registry.
+   * publicKey must be ASCII-armored.
+   */
+  signingKey?: false | { type: "openpgp"; publicKey: string };
 }
 
 export interface OAuthCredential {
@@ -67,18 +71,8 @@ export interface OAuthCredential {
 
 export interface DbcOptions {
   /**
-   * A nonempty URL selects one explicit registry, ignoring registryConfig and
-   * projectFile without reading either file. Mutually exclusive with registries
-   * (including []). An empty string is treated as omitted.
-   * Without a nonempty baseURL or an explicit registries list, Node honors the
-   * user's global config.toml and optional projectFile, with the built-in
-   * registries as defaults.
-   */
-  baseURL?: string;
-  /**
-   * Explicit registry list, used verbatim rather than merged with config files.
-   * An empty list disables all registries. Mutually exclusive with nonempty baseURL.
-   * Per-instance, like baseURL; registryConfig and projectFile are ignored.
+   * Explicit registry list. Pass one entry for a single registry or an empty
+   * list to disable all registries. This overrides registryConfig and projectFile.
    */
   registries?: Registry[];
   /**
@@ -91,22 +85,20 @@ export interface DbcOptions {
    * "none" skips the global file, but does not disable an explicit projectFile.
    *
    * The experimental browser build defaults to "none"; explicitly requesting
-   * "default" is Node-only and rejects unless a nonempty baseURL or an explicit
-   * registries list takes precedence.
+   * "default" is Node-only unless an explicit registries list takes precedence.
    */
   registryConfig?: "default" | "none";
   /**
-   * Node-only path to a project dbc.toml. Reads registries and replace_defaults;
-   * a missing file rejects loadDbc. Ignored when a nonempty baseURL or an explicit
-   * registries list is supplied. The experimental browser build rejects it
-   * unless one of those options takes precedence.
+   * Node-only path to a project dbc.toml. Reads registries and exclude_builtin_registries;
+   * a missing file rejects loadDbc. An explicit registries list takes precedence.
+   * The experimental browser build requires an explicit list when projectFile is set.
    */
   projectFile?: string;
   /**
    * Driver installation target (e.g. "linux_amd64"), defaulting to the Node host.
    * Does not change the host OS used for config, credential, or license paths.
    *
-   * NOTE: unlike `baseURL`/`credential`, the in-process backend applies this
+   * NOTE: unlike `registries`/`credential`, the in-process backend applies this
    * **process-globally** (it is the last value passed to any `loadDbc` wins).
    * Concurrent in-process instances with different platforms clobber each other.
    * For per-call platform behavior, pass `platform` to `resolve()` instead, which
@@ -166,10 +158,14 @@ export interface Dbc {
   /**
    * Node-only (requires a filesystem).
    *
-   * `install` verifies the driver's signature with Columnar's key; a driver
-   * that fails verification is removed and the call rejects. `allowUnsigned`
-   * skips verification (like the CLI's `--no-verify`); use it only for
-   * drivers from a trusted private registry.
+   * `install` verifies the driver's signature as the selected package's
+   * registry configures: with its signing key (Columnar's key unless it
+   * names another), or not at all for a registry declared unsigned.
+   * Verification runs before the driver is installed, so a driver that fails
+   * it leaves any existing install in place and the call rejects.
+   * `skipPackageSignatureCheck` skips verification (like the CLI's
+   * `--skip-package-signature-check`); use it only for drivers from a trusted
+   * private registry.
    *
    * NOTE: `install`/`listInstalled` resolve the package via the **process-global**
    * platform (see `DbcOptions.platform`) and have no per-call platform override.
@@ -177,7 +173,7 @@ export interface Dbc {
    * install or list the wrong platform's artifact; use the worker backend for
    * multi-platform concurrency.
    */
-  install?(name: string, location: string, options?: { allowUnsigned?: boolean }): Promise<Manifest>;
+  install?(name: string, location: string, options?: { skipPackageSignatureCheck?: boolean }): Promise<Manifest>;
   uninstall?(name: string, location: string): Promise<void>;
   listInstalled?(location: string): Promise<InstalledDriver[]>;
 

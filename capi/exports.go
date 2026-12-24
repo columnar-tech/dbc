@@ -40,13 +40,17 @@ package main
 //
 // dbc_client_new options (keys and values are strings; unknown keys fail).
 // Pass the DBC_OPTION_* macros below as keys:
-//   DBC_OPTION_BASE_URL                    one explicit registry URL; empty means unset
 //   DBC_OPTION_REGISTRY_COUNT              non-negative decimal count of explicit registries
 //   DBC_OPTION_REGISTRY_PREFIX "<n>.url"    explicit registry URL at index n (0, 1, ...)
 //   DBC_OPTION_REGISTRY_PREFIX "<n>.name"   optional name for that registry
+//   DBC_OPTION_REGISTRY_PREFIX "<n>.openpgp_public_key"
+//                                           ASCII-armored OpenPGP public key
+//   DBC_OPTION_REGISTRY_PREFIX "<n>.unsigned"
+//                                           "true" for an unsigned registry
+//   Set at most one signing option per registry. Omit both to use Columnar's key.
 //   DBC_OPTION_REGISTRY_CONFIG             "default" (or empty) loads the user's global
 //                                           config.toml; "none" skips it
-//   DBC_OPTION_PROJECT_FILE                path to dbc.toml (registries/replace_defaults)
+//   DBC_OPTION_PROJECT_FILE                path to dbc.toml (registries/exclude_builtin_registries)
 //   DBC_OPTION_CREDENTIAL_STORE            "default" (or empty) reads stored credentials;
 //                                           "none" never uses stored credentials to authenticate
 //   DBC_OPTION_USER_AGENT_SUFFIX           appended to the HTTP User-Agent
@@ -60,12 +64,11 @@ package main
 // URL each; duplicate URL/name options and names without URLs fail.
 // registry.count requires exactly that many entries; zero selects no registries.
 // Without registry.count, the count is inferred from the indexed entries.
-// A nonempty base_url is mutually exclusive with registry.<n> and registry.count,
-// including registry.count=0. Either explicit form ignores registry_config and
-// project_file entirely and uses only the supplied registries. Otherwise global
-// and project registries follow CLI precedence, falling back to dbc's built-in
-// registries. Loading a config file can fail client creation; unlike the CLI,
-// bindings have no construction warning channel.
+// Set registry.0.url for a single registry. An explicit list ignores both
+// registry_config and project_file. Otherwise global and project registries
+// follow CLI precedence, falling back to dbc's built-in registries. Loading a
+// config file can fail client creation; unlike the CLI, bindings have no
+// construction warning channel.
 // Credentials for hosts other than an injected credential's host fall back to
 // the credential store unless credential_store is "none".
 // With "none", an injected credential's refreshed token is never written to
@@ -80,6 +83,7 @@ package main
 //   dbc_search          ID NAME LICENSE DESCRIPTION REGISTRY     WARNING (partial result)
 //                       DOCS_URL (NULL if none), per driver
 //   dbc_resolve         VERSION, per available version          ID PLATFORM LATEST_VERSION LATEST_URL
+//                                                               WARNING (skipped registries)
 //   dbc_install         one row: ID NAME VERSION SOURCE DRIVER_PATH
 //   dbc_list_installed  ID NAME VERSION LOCATION, per driver
 //   dbc_license_path    no rows                                 LOCATION
@@ -104,7 +108,6 @@ typedef int32_t dbc_status;
 #define DBC_ERROR 1
 
 // dbc_client_new option keys (see above).
-#define DBC_OPTION_BASE_URL "base_url"
 #define DBC_OPTION_USER_AGENT_SUFFIX "user_agent_suffix"
 #define DBC_OPTION_REGISTRY_COUNT "registry.count"
 #define DBC_OPTION_REGISTRY_PREFIX "registry."
@@ -130,11 +133,15 @@ typedef int32_t dbc_target_kind;
 #define DBC_TARGET_DIRECTORY 3
 
 // dbc_install flags (bitwise OR; 0 for none). By default dbc_install verifies
-// the driver's signature with Columnar's key and removes it on failure.
+// the driver's signature as the selected package's registry configures: with
+// its signing key (Columnar's key unless it names another), or not at all for
+// a registry declared unsigned. Verification runs before the driver is
+// installed, so a driver that fails it leaves any existing install in place.
 typedef int32_t dbc_install_flags;
-// Skip signature verification, like the CLI's --no-verify. Only for drivers
-// from a trusted private registry.
-#define DBC_INSTALL_ALLOW_UNSIGNED 1
+// Skip signature verification, like the CLI's
+// --skip-package-signature-check. Only for drivers from a trusted private
+// registry.
+#define DBC_INSTALL_SKIP_PACKAGE_SIGNATURE_CHECK 1
 
 // dbc_install_license flags (bitwise OR; 0 preserves an existing license).
 typedef int32_t dbc_license_flags;
@@ -150,6 +157,8 @@ typedef int32_t dbc_field;
 #define DBC_FIELD_SOURCE 5
 #define DBC_FIELD_DRIVER_PATH 6
 #define DBC_FIELD_LOCATION 7
+// Set when some registries could not be read: dbc_search returns a partial
+// result, and dbc_resolve skipped registries with the same signer.
 #define DBC_FIELD_WARNING 8
 #define DBC_FIELD_PLATFORM 9
 #define DBC_FIELD_LATEST_VERSION 10
@@ -175,10 +184,9 @@ const (
 	targetUser      = int32(C.DBC_TARGET_USER)
 	targetDirectory = int32(C.DBC_TARGET_DIRECTORY)
 
-	installAllowUnsigned = int32(C.DBC_INSTALL_ALLOW_UNSIGNED)
-	licenseForce         = int32(C.DBC_LICENSE_FORCE)
+	installSkipPackageSignatureCheck = int32(C.DBC_INSTALL_SKIP_PACKAGE_SIGNATURE_CHECK)
+	licenseForce                     = int32(C.DBC_LICENSE_FORCE)
 
-	optBaseURL                = C.DBC_OPTION_BASE_URL
 	optUserAgentSuffix        = C.DBC_OPTION_USER_AGENT_SUFFIX
 	optRegistryCount          = C.DBC_OPTION_REGISTRY_COUNT
 	optRegistryPrefix         = C.DBC_OPTION_REGISTRY_PREFIX
@@ -304,7 +312,9 @@ func dbc_search(client *C.dbc_client, pattern *C.char, out **C.dbc_list, err_out
 }
 
 // dbc_resolve lists the versions of driver name for platform (NULL = the host
-// platform) and its newest stable package.
+// platform) across the registries that share its signer, and its newest
+// stable package. WARNING is set when the index of such a registry could not
+// be fetched and the result covers only the others.
 //
 //export dbc_resolve
 func dbc_resolve(client *C.dbc_client, name, platform *C.char, out **C.dbc_list, err_out **C.dbc_error) (status C.dbc_status) {
@@ -324,7 +334,7 @@ func dbc_resolve(client *C.dbc_client, name, platform *C.char, out **C.dbc_list,
 }
 
 // dbc_install installs driver name at the target and verifies its signature
-// unless flags has DBC_INSTALL_ALLOW_UNSIGNED.
+// unless flags has DBC_INSTALL_SKIP_PACKAGE_SIGNATURE_CHECK.
 //
 //export dbc_install
 func dbc_install(client *C.dbc_client, name *C.char, kind C.dbc_target_kind, directory *C.char, flags C.dbc_install_flags, out **C.dbc_list, err_out **C.dbc_error) (status C.dbc_status) {

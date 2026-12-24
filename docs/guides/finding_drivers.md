@@ -21,6 +21,7 @@ You can list the available drivers by running `dbc search`:
 <!-- dbc-output: search -->
 ```console
 $ dbc search
+athena               An ADBC driver for Amazon Athena
 bigquery             An ADBC driver for Google BigQuery developed by the ADBC Driver Foundry
 chdb                 An embedded ADBC driver powered by ClickHouse
 clickhouse           An ADBC driver for ClickHouse developed by ClickHouse, Inc.
@@ -30,11 +31,14 @@ duckdb               An ADBC driver for DuckDB developed by the DuckDB Foundatio
 exasol               An ADBC driver for Exasol developed by Exasol Labs
 firebolt             An ADBC driver for Firebolt
 flightsql            An ADBC driver for Apache Arrow Flight SQL developed under the Apache Software Foundation
+kinetica             An ADBC driver for Kinetica developed by Kinetica DB, Inc.
 mariadb              An ADBC Driver for MariaDB developed by the ADBC Driver Foundry
 mssql                An ADBC driver for Microsoft SQL Server developed by Columnar
 mysql                An ADBC Driver for MySQL developed by the ADBC Driver Foundry
+oracle               An ADBC driver for Oracle Database developed by the ADBC Driver Foundry
 postgresql           An ADBC driver for PostgreSQL developed under the Apache Software Foundation
 quack                An ADBC driver for remote DuckDB via Quack
+quixote              An ADBC driver for Quixote developed by Kenn Software, Inc.
 redshift             An ADBC driver for Amazon Redshift developed by Columnar
 snowflake            An ADBC driver for Snowflake developed under the Apache Software Foundation
 spark                An ADBC driver for Apache Spark developed by the ADBC Driver Foundry
@@ -52,7 +56,7 @@ teradata   [private] An ADBC driver for Teradata developed by Columnar
 ## Finding a Specific Driver
 
 You can filter the list of drivers by a pattern.
-The pattern is treated as a regular expression using Go's [regexp/syntax](https://pkg.go.dev/regexp/syntax) syntax and is tested against both the name and the description of the driver.
+The pattern is treated as a regular expression using Go's [regexp/syntax](https://pkg.go.dev/regexp/syntax) syntax and is tested against the name, title, and description of the driver.
 
 For example, you can find drivers with 'sql' in their name by running,
 
@@ -69,15 +73,15 @@ sqlite     An ADBC driver for SQLite developed under the Apache Software Foundat
 
 ## Private Drivers
 
-If you are [logged in](./private_drivers.md) to a private registry, you will see some drivers marked with a `[private]` label:
+Some drivers in the `dbc search` output are marked with a `[private]` label:
 
 ```console
 $ dbc search
 ...
-oracle   [private] An ADBC driver for Oracle Database developed by Columnar
+teradata   [private] An ADBC driver for Teradata developed by Columnar
 ```
 
-These drivers can be [installed](./installing.md) and added to [driver lists](../concepts/driver_list.md) just like regular drivers.
+These drivers are hosted on Columnar's private [driver registry](../concepts/driver_registry.md) and require a license to use. See [Private Drivers](./private_drivers.md) to learn how to install and use them.
 
 ## Options
 
@@ -88,6 +92,12 @@ You can use the `--verbose` flag to show detailed information about each driver,
 <!-- dbc-output: search --verbose -->
 ```console
 $ dbc search --verbose
+• athena
+   Title: ADBC Driver Foundry Driver for Amazon Athena
+   Description: An ADBC driver for Amazon Athena
+   License: Apache-2.0
+   Available Versions:
+    ╰── 0.1.1
 • bigquery
    Title: ADBC Driver Foundry Driver for Google BigQuery
    Description: An ADBC driver for Google BigQuery developed by the ADBC Driver Foundry
@@ -103,14 +113,17 @@ $ dbc search --verbose
     ├── 1.13.0
     ├── 1.14.0
     ├── 1.14.1
-    ╰── 1.15.0
+    ├── 1.15.0
+    ├── 1.16.0
+    ╰── 1.17.0
 • chdb
    Title: chDB Driver
    Description: An embedded ADBC driver powered by ClickHouse
    License: Apache-2.0
    Available Versions:
     ├── 26.7.0
-    ╰── 26.9.0
+    ├── 26.9.0
+    ╰── 26.11.1
 • clickhouse
    Title: ClickHouse Driver
    Description: An ADBC driver for ClickHouse developed by ClickHouse, Inc.
@@ -128,7 +141,8 @@ $ dbc search --verbose
     ├── 0.1.3
     ├── 0.2.0
     ├── 0.3.0
-    ╰── 0.4.0
+    ├── 0.4.0
+    ╰── 0.5.0
 • datafusion
    Title: ADBC Driver Foundry Driver for Apache DataFusion
    Description: An ADBC driver for Apache DataFusion developed by the ADBC Driver Foundry
@@ -138,7 +152,9 @@ $ dbc search --verbose
     ├── 0.25.0
     ├── 0.26.0
     ├── 0.27.0
-    ╰── 0.28.0
+    ├── 0.28.0
+    ├── 0.29.0
+    ╰── 0.30.0
 • duckdb
    Title: DuckDB Driver
    Description: An ADBC driver for DuckDB developed by the DuckDB Foundation
@@ -157,7 +173,8 @@ $ dbc search --verbose
     ├── 1.5.4
     ├── 1.5.5
     ├── 1.5.6
-    ╰── 2.0.0
+    ├── 2.0.0
+    ╰── 2.0.1
 • exasol
    Title: Exasol Driver
    Description: An ADBC driver for Exasol developed by Exasol Labs
@@ -172,7 +189,8 @@ $ dbc search --verbose
     ├── 0.13.0
     ├── 0.16.0
     ├── 0.31.0
-    ╰── 0.32.0
+    ├── 0.32.0
+    ╰── 0.34.2
 • firebolt
    Title: firebolt
    Description: An ADBC driver for Firebolt
@@ -193,13 +211,23 @@ $ dbc search --verbose
     ├── 1.12.1
     ├── 1.12.2
     ├── 1.13.0
-    ╰── 1.13.1
+    ├── 1.13.1
+    ╰── 1.13.2
+• kinetica
+   Title: Kinetica ADBC Driver
+   Description: An ADBC driver for Kinetica developed by Kinetica DB, Inc.
+   License: Apache-2.0
+   Available Versions:
+    ├── 7.2.1
+    ├── 7.2.2
+    ╰── 7.2.3
 • mariadb
    Title: ADBC Driver Foundry Driver for MariaDB
    Description: An ADBC Driver for MariaDB developed by the ADBC Driver Foundry
    License: Apache-2.0
    Available Versions:
-    ╰── 0.1.6
+    ├── 0.1.6
+    ╰── 0.2.0
 • mssql
    Title: Columnar Microsoft SQL Server Driver
    Description: An ADBC driver for Microsoft SQL Server developed by Columnar
@@ -218,7 +246,8 @@ $ dbc search --verbose
     ├── 1.6.2
     ├── 1.7.0
     ├── 1.7.1
-    ╰── 1.8.0
+    ├── 1.8.0
+    ╰── 1.9.0
 • mysql
    Title: ADBC Driver Foundry Driver for MySQL
    Description: An ADBC Driver for MySQL developed by the ADBC Driver Foundry
@@ -234,7 +263,14 @@ $ dbc search --verbose
     ├── 0.6.1
     ├── 0.7.0
     ├── 0.7.1
-    ╰── 0.8.0
+    ├── 0.8.0
+    ╰── 0.9.0
+• oracle
+   Title: ADBC Driver Foundry Driver for Oracle Database
+   Description: An ADBC driver for Oracle Database developed by the ADBC Driver Foundry
+   License: UPL-1.0 OR Apache-2.0
+   Available Versions:
+    ╰── 0.7.1
 • postgresql
    Title: ASF PostgreSQL Driver
    Description: An ADBC driver for PostgreSQL developed under the Apache Software Foundation
@@ -251,7 +287,14 @@ $ dbc search --verbose
    Description: An ADBC driver for remote DuckDB via Quack
    License: Apache-2.0
    Available Versions:
-    ╰── 0.1.0
+    ├── 0.1.0
+    ╰── 0.1.1
+• quixote
+   Title: Quixote Driver
+   Description: An ADBC driver for Quixote developed by Kenn Software, Inc.
+   License: MIT
+   Available Versions:
+    ╰── 0.5.1
 • redshift
    Title: Columnar ADBC Driver for Amazon Redshift
    Description: An ADBC driver for Amazon Redshift developed by Columnar
@@ -267,7 +310,9 @@ $ dbc search --verbose
     ├── 1.7.0
     ├── 1.8.0
     ├── 1.8.1
-    ╰── 1.9.0
+    ├── 1.9.0
+    ├── 1.10.0
+    ╰── 1.11.0
 • snowflake
    Title: ASF Snowflake Driver
    Description: An ADBC driver for Snowflake developed under the Apache Software Foundation
@@ -284,7 +329,8 @@ $ dbc search --verbose
     ├── 1.14.0
     ├── 1.15.0
     ├── 1.15.1
-    ╰── 1.16.0
+    ├── 1.16.0
+    ╰── 1.17.0
 • spark
    Title: ADBC Driver Foundry Driver for Apache Spark
    Description: An ADBC driver for Apache Spark developed by the ADBC Driver Foundry
@@ -295,7 +341,8 @@ $ dbc search --verbose
     ├── 0.2.1
     ├── 0.2.2
     ├── 0.3.0
-    ╰── 0.4.0
+    ├── 0.4.0
+    ╰── 0.5.0
 • sqlite
    Title: ASF SQLite Driver
    Description: An ADBC driver for SQLite developed under the Apache Software Foundation
@@ -325,7 +372,8 @@ $ dbc search --verbose
     ├── 0.6.0
     ├── 0.6.1
     ├── 0.7.0
-    ╰── 0.8.0
+    ├── 0.8.0
+    ╰── 0.9.0
 • oracle [private]
    Title: Columnar ADBC Driver for Oracle Database
    Description: An ADBC driver for Oracle Database developed by Columnar
@@ -390,7 +438,8 @@ $ dbc search --pre --verbose mysql
     ├── 0.6.1
     ├── 0.7.0
     ├── 0.7.1
-    ╰── 0.8.0
+    ├── 0.8.0
+    ╰── 0.9.0
 ```
 <!-- /dbc-output -->
 

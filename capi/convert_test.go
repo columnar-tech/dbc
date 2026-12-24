@@ -17,6 +17,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/columnar-tech/dbc/internal/api"
@@ -60,13 +61,13 @@ func TestTargetFor(t *testing.T) {
 func TestClientConfig(t *testing.T) {
 	t.Run("every documented key", func(t *testing.T) {
 		cfg, err := clientConfig(
-			[]string{"base_url", "user_agent_suffix", "credential.registry_url", "credential.auth_uri",
+			[]string{"registry.0.url", "user_agent_suffix", "credential.registry_url", "credential.auth_uri",
 				"credential.token", "credential.refresh_token", "credential.client_id"},
 			[]string{"https://registry.test", "app/1", "https://private.test", "https://auth.test", "t", "rt", "cid"},
 		)
 		require.NoError(t, err)
 		assert.Equal(t, api.ClientConfig{
-			BaseURL:         "https://registry.test",
+			Registries:      []api.Registry{{URL: "https://registry.test"}},
 			UserAgentSuffix: "app/1",
 			Credential: &api.Credential{
 				RegistryURL: "https://private.test", AuthURI: "https://auth.test",
@@ -76,14 +77,14 @@ func TestClientConfig(t *testing.T) {
 	})
 
 	t.Run("no credential keys means no credential", func(t *testing.T) {
-		cfg, err := clientConfig([]string{"base_url"}, []string{"https://registry.test"})
+		cfg, err := clientConfig([]string{"registry.0.url"}, []string{"https://registry.test"})
 		require.NoError(t, err)
 		assert.Nil(t, cfg.Credential)
 	})
 
-	t.Run("unknown key", func(t *testing.T) {
-		_, err := clientConfig([]string{"base-url"}, []string{"x"})
-		require.EqualError(t, err, `dbc: unknown client option "base-url"`)
+	t.Run("removed base URL key is unknown", func(t *testing.T) {
+		_, err := clientConfig([]string{"base_url"}, []string{"x"})
+		require.EqualError(t, err, `dbc: unknown client option "base_url"`)
 	})
 
 	t.Run("registry configuration keys", func(t *testing.T) {
@@ -103,6 +104,42 @@ func TestClientConfig(t *testing.T) {
 		}, cfg)
 	})
 
+	t.Run("registry signing keys", func(t *testing.T) {
+		cfg, err := clientConfig(
+			[]string{"registry.0.url", "registry.0.openpgp_public_key", "registry.1.url", "registry.1.unsigned", "registry.2.url"},
+			[]string{"https://acme.test", "-----BEGIN PGP PUBLIC KEY BLOCK-----\n...", "https://unsigned.test", "true", "https://columnar.test"},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, []api.Registry{
+			{URL: "https://acme.test", SigningKey: json.RawMessage(`{"type":"openpgp","publicKey":"-----BEGIN PGP PUBLIC KEY BLOCK-----\n..."}`)},
+			{URL: "https://unsigned.test", SigningKey: json.RawMessage(`false`)},
+			{URL: "https://columnar.test"},
+		}, cfg.Registries)
+	})
+
+	t.Run("invalid signing options", func(t *testing.T) {
+		for _, tc := range []struct {
+			keys, values []string
+			want         string
+		}{
+			{[]string{"unsigned"}, []string{"false"}, `must be the string "true"`},
+			{[]string{"unsigned"}, []string{"TRUE"}, `must be the string "true"`},
+			{[]string{"unsigned"}, []string{""}, `must be the string "true"`},
+			{[]string{"unsigned", "unsigned"}, []string{"true", "true"}, "duplicate client option"},
+			{[]string{"openpgp_public_key", "unsigned"}, []string{"key", "true"}, "mutually exclusive"},
+			{[]string{"unsigned", "openpgp_public_key"}, []string{"true", "key"}, "mutually exclusive"},
+			{[]string{"signing_key"}, []string{"false"}, `unknown client option "registry.0.signing_key"`},
+		} {
+			keys := []string{"registry.0.url"}
+			for _, key := range tc.keys {
+				keys = append(keys, "registry.0."+key)
+			}
+			values := append([]string{"https://registry.test"}, tc.values...)
+			_, err := clientConfig(keys, values)
+			require.ErrorContains(t, err, tc.want, "%v", keys)
+		}
+	})
+
 	t.Run("empty registry url", func(t *testing.T) {
 		_, err := clientConfig([]string{"registry.0.url"}, []string{""})
 		require.ErrorContains(t, err, "registry.0.url is required")
@@ -114,6 +151,7 @@ func TestClientConfig(t *testing.T) {
 	}{
 		{"duplicate url", []string{"registry.0.url", "registry.0.url"}},
 		{"duplicate name", []string{"registry.0.url", "registry.0.name", "registry.0.name"}},
+		{"duplicate public key", []string{"registry.0.url", "registry.0.openpgp_public_key", "registry.0.openpgp_public_key"}},
 		{"gap", []string{"registry.0.url", "registry.2.url"}},
 		{"starts at one", []string{"registry.1.url"}},
 		{"name without url", []string{"registry.0.name"}},
@@ -191,13 +229,13 @@ func TestClientConfigRegistryCount(t *testing.T) {
 func TestInstallOptions(t *testing.T) {
 	opts, err := installOptions(0)
 	require.NoError(t, err)
-	assert.False(t, opts.AllowUnsigned, "signatures are verified by default")
+	assert.False(t, opts.SkipPackageSignatureCheck, "signatures are verified by default")
 
-	opts, err = installOptions(installAllowUnsigned)
+	opts, err = installOptions(installSkipPackageSignatureCheck)
 	require.NoError(t, err)
-	assert.True(t, opts.AllowUnsigned)
+	assert.True(t, opts.SkipPackageSignatureCheck)
 
-	_, err = installOptions(installAllowUnsigned | 0x4)
+	_, err = installOptions(installSkipPackageSignatureCheck | 0x4)
 	require.EqualError(t, err, "dbc: unknown install flags 0x4")
 }
 

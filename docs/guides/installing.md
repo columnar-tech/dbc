@@ -26,6 +26,7 @@ To find out what [drivers](../concepts/driver.md) are available, use [`dbc searc
 <!-- dbc-output: search -->
 ```console
 $ dbc search
+athena               An ADBC driver for Amazon Athena
 bigquery             An ADBC driver for Google BigQuery developed by the ADBC Driver Foundry
 chdb                 An embedded ADBC driver powered by ClickHouse
 clickhouse           An ADBC driver for ClickHouse developed by ClickHouse, Inc.
@@ -35,11 +36,14 @@ duckdb               An ADBC driver for DuckDB developed by the DuckDB Foundatio
 exasol               An ADBC driver for Exasol developed by Exasol Labs
 firebolt             An ADBC driver for Firebolt
 flightsql            An ADBC driver for Apache Arrow Flight SQL developed under the Apache Software Foundation
+kinetica             An ADBC driver for Kinetica developed by Kinetica DB, Inc.
 mariadb              An ADBC Driver for MariaDB developed by the ADBC Driver Foundry
 mssql                An ADBC driver for Microsoft SQL Server developed by Columnar
 mysql                An ADBC Driver for MySQL developed by the ADBC Driver Foundry
+oracle               An ADBC driver for Oracle Database developed by the ADBC Driver Foundry
 postgresql           An ADBC driver for PostgreSQL developed under the Apache Software Foundation
 quack                An ADBC driver for remote DuckDB via Quack
+quixote              An ADBC driver for Quixote developed by Kenn Software, Inc.
 redshift             An ADBC driver for Amazon Redshift developed by Columnar
 snowflake            An ADBC driver for Snowflake developed under the Apache Software Foundation
 spark                An ADBC driver for Apache Spark developed by the ADBC Driver Foundry
@@ -92,6 +96,8 @@ $ dbc install "mysql=0.1.0"
 
 The syntax for specifying a version may be familiar to you if you've used other package managers.
 
+If the registry has [yanked](../reference/registry_index.md#yanked) a version, for example because it is broken, dbc skips it unless you name the complete version, as in `mysql=0.1.0`, and warns when it installs it.
+
 !!! note
     dbc uses the [github.com/Masterminds/semver/v3](https://pkg.go.dev/github.com/Masterminds/semver/v3#section-readme) package whose README has a good overview of the syntax it allows. In short, you can use `=`, `!=`, `>`, `<`, `>=`, `<=`, `~`, `^`, ranges like `1.2 - 1.4.5`, and wildcards (`x`, `X`, or `*`).
 
@@ -137,9 +143,19 @@ To install `0.1.1-beta.1` in this case, you must either:
 
 ## Updating a Driver
 
-dbc doesn't offer a specific "update" or "upgrade" command but `dbc install` can do essentially the same thing.
+{{ since_version('v0.4.0') }}
 
-For example, if you were to run `dbc install mysql` and get version 0.1.0, if — at some point in the future — version 0.2.0 were to be released, re-running `dbc install mysql` would upgrade your installed version to 0.2.0.
+Use [`dbc upgrade`](../reference/cli.md#upgrade) to update a driver within the version constraint it was installed with, or `dbc upgrade --all` to check every driver at the configuration level. Add `--dry-run` to preview the plan.
+
+For example, if `dbc install "mysql<1"` installed 0.1.0, `dbc upgrade mysql` selects 0.2.0 but not 1.0.0.
+
+Drivers installed by dbc v0.3.1 and earlier, including those installed by `dbc sync`, have no recorded version constraint or source. `dbc upgrade` warns about this and upgrades them from the enabled built-in registries, verified with the Columnar signing key. Without a version constraint, the first `dbc upgrade --all` can move these drivers to a new major version, so run `dbc upgrade --all --dry-run` first to review the plan. This does not change project lock files. From then on, they are upgraded like drivers installed by `dbc install`, with no version constraint and stable releases only. If the selected version is already installed, run the `dbc install` command that `dbc upgrade` suggests. It records an installation request for the driver, so `dbc upgrade` no longer warns about it. To use another registry, run `dbc install --registry`.
+
+Running `dbc install mysql` again also updates the driver. It records the command's version constraint, so here the `<1` constraint is removed.
+
+If the selected version is already installed, dbc keeps it when it can reuse the installed package and `--registry` is not given. dbc installs it again to record the request if the version constraint, `--pre`, registry or signing key differs, or to verify its signature if it was installed without verification.
+
+dbc also installs it again when the installed driver has no request recorded by `dbc install`, such as one installed by `dbc sync` or by dbc 0.3.1 and earlier. A malformed registration at the install location is replaced, even if the same version is registered later in `ADBC_DRIVER_PATH`.
 
 !!! note
 
@@ -266,7 +282,11 @@ Installed mysql 0.1.0 to /opt/homebrew/Caskroom/miniforge/base/envs/my-adbc-proj
 
 ## Archive Verification
 
-When the registry publishes a SHA-256 hash for a package, dbc checks the downloaded archive against it before installing anything. If the hash does not match, the installation is aborted and any existing installation of the driver is left in place. The `--no-verify` flag skips only signature verification; it does not skip this archive hash check. Packages from registries that don't publish a hash are not checked this way.
+{{ since_version('v0.4.0') }}
+
+When the registry publishes a SHA-256 hash for a package, dbc checks the downloaded archive against it before installing anything. If the hash does not match, the installation is aborted and any existing installation of the driver is left in place. The `--skip-package-signature-check` flag skips only signature verification; it does not skip this archive hash check. Packages from registries that don't publish a hash are not checked this way.
+
+dbc rejects package archive downloads larger than 512 MiB, whether they come from a registry or an HTTP source.
 
 ## From Local Archive
 
@@ -284,9 +304,59 @@ Installing from local package: some_driver.tar.gz
 Installed some_driver 1.0.0 to /Users/user/Library/Application Support/ADBC/Drivers
 ```
 
-!!! note
+!!! note "Driver name"
 
-    Make note of the name "some_driver" printed above as this will be the name to use when loading the driver with a [Driver Manager](../concepts/driver_manager.md). i.e., `dbapi.connect(driver="some_driver")`.
+    Make note of the name "some_driver" printed above as this will be the name to use when loading the driver with a [Driver Manager](../concepts/driver_manager.md). i.e., `dbapi.connect(driver="some_driver")`. In v0.4.0, some local archives get a different name than in v0.3.1.
+
+??? info "Archive naming rules in v0.4.0"
+
+    Local archives follow the [archive URL naming rules](#from-url). After `_<platform>_`, they also accept a version that is not SemVer, such as `latest`, if it contains neither `_` nor `-`. If no rule matches, the name is the file name without its extension.
+
+    v0.3.1 took the part before `_<platform>_` with one exact spelling of the platform, so some names change:
+
+    | Archive | Host | v0.3.1 name | v0.4.0 name |
+    | --- | --- | --- | --- |
+    | `some_driver_linux_amd64-1.0.0.tar.gz` | `linux_amd64` | `some_driver_linux_amd64-1.0.0` | `some_driver` |
+    | `some_driver_darwin_aarch64_v1.0.0.tar.gz` | `macos_arm64` | `some_driver_darwin_aarch64_v1.0.0` | `some_driver` |
+    | `some_driver_linux_amd64_dev-build.tar.gz` | `linux_amd64` | `some_driver` | `some_driver_linux_amd64_dev-build` |
+    | `some_driver_linux_amd64_custom_build.tar.gz` | `linux_amd64` | `some_driver` | `some_driver_linux_amd64_custom_build` |
+
+In v0.4.0, `--no-verify` becomes a deprecated alias for `--skip-package-signature-check` and prints a warning.
+
+{{ since_version('v0.4.0') }}
+
+dbc verifies the package signature with the built-in Columnar key by default (`--signing-key columnar`). To use another key, define it under [`[signing_keys]`](../concepts/driver_registry.md#signing-keys) in your user config and pass its name with `--signing-key`:
+
+```console
+$ dbc install --signing-key acme some_driver.tar.gz
+```
+
+`--signing-key` and `--no-signing-key` also work with [archive URLs](#from-url).
+
+??? info "Unsigned archives and skipped verification"
+
+    Use `--no-signing-key` to declare an archive unsigned, like `signing_key = false` in a registry. Use `--skip-package-signature-check` to skip signature verification for one install, including registry installs.
+
+    For local and URL archives, both flags skip signature verification, and dbc does not record the driver as verified. Only `--no-signing-key` records that the archive is expected to be unsigned.
+
+## From URL
+
+{{ since_version('v0.4.0') }}
+
+Pass an HTTP(S) URL to a driver archive for your platform. dbc verifies the package signature with the built-in Columnar key by default.
+
+```console
+$ dbc install https://example.com/releases/some_driver_linux_amd64_v1.0.0.tar.gz
+Installing from URL: https://example.com/releases/some_driver_linux_amd64_v1.0.0.tar.gz
+
+[✓] downloading
+[✓] installing
+[✓] verifying signature
+
+Installed some_driver 1.0.0 to /home/user/.config/adbc/drivers
+```
+
+The file name must have the form `<driver>_<platform>_<version>.tar.gz` or, as registries name archives, `<driver>_<platform>-<version>.tar.gz` (or `.tgz`). `<platform>` is your host platform, such as `linux_amd64`; equivalent spellings such as `darwin_aarch64` for `macos_arm64` also work. The file name's `<version>` is a SemVer version with an optional leading `v` and optional build metadata (for example, `1.0.0+build.1` or `1.0.0%2Bbuild.1` in the URL). dbc uses `<driver>` as the driver name and reads the version from the archive's manifest. The URL cannot contain credentials, a query, or a fragment. dbc downloads without registry credentials and warns for plain HTTP. `--registry` and `--pre` apply only to registry installs.
 
 ## GitHub Actions
 

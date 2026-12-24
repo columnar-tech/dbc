@@ -215,10 +215,10 @@ func TestClientInstallChecksRegistryArchiveHash(t *testing.T) {
 		return newTestClientForServer(t, srv.URL)
 	}
 
-	t.Run("mismatch fails even with AllowUnsigned", func(t *testing.T) {
+	t.Run("mismatch fails even with SkipPackageSignatureCheck", func(t *testing.T) {
 		c := newClient(t, strings.Repeat("0", 64))
 		cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
-		_, err := c.Install(t.Context(), cfg, "test-driver-hashed", dbc.AllowUnsigned())
+		_, err := c.Install(t.Context(), cfg, "test-driver-hashed", dbc.SkipPackageSignatureCheck())
 		var mismatch *config.ArchiveHashMismatchError
 		require.ErrorAs(t, err, &mismatch)
 		assert.Equal(t, actual, mismatch.Actual)
@@ -226,10 +226,10 @@ func TestClientInstallChecksRegistryArchiveHash(t *testing.T) {
 		assert.Error(t, err)
 	})
 
-	t.Run("matching hash with AllowUnsigned installs", func(t *testing.T) {
+	t.Run("matching hash with SkipPackageSignatureCheck installs", func(t *testing.T) {
 		c := newClient(t, actual)
 		cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
-		m, err := c.Install(t.Context(), cfg, "test-driver-hashed", dbc.AllowUnsigned())
+		m, err := c.Install(t.Context(), cfg, "test-driver-hashed", dbc.SkipPackageSignatureCheck())
 		require.NoError(t, err)
 		assert.FileExists(t, m.Driver.Shared.Get(config.PlatformTuple()))
 	})
@@ -256,7 +256,8 @@ func readReceiptEvidence(t *testing.T, cfg config.Config, driver string) (archiv
 func TestClientInstallReceiptEvidence(t *testing.T) {
 	srv := newInstallTestServer(t)
 	c := newTestClientForServer(t, srv.URL)
-	tarball, err := os.ReadFile(filepath.Join("cmd", "dbc", "testdata", "test-driver-1.tar.gz"))
+	// Client.Install picks the newest version, 1.1.0.
+	tarball, err := os.ReadFile(filepath.Join("cmd", "dbc", "testdata", "test-driver-1.1.tar.gz"))
 	require.NoError(t, err)
 	sum := sha256.Sum256(tarball)
 	digest := hex.EncodeToString(sum[:])
@@ -270,9 +271,9 @@ func TestClientInstallReceiptEvidence(t *testing.T) {
 		assert.True(t, verified)
 	})
 
-	t.Run("AllowUnsigned", func(t *testing.T) {
+	t.Run("SkipPackageSignatureCheck", func(t *testing.T) {
 		cfg := config.Config{Level: config.ConfigEnv, Location: t.TempDir()}
-		_, err := c.Install(t.Context(), cfg, "test-driver-1", dbc.AllowUnsigned())
+		_, err := c.Install(t.Context(), cfg, "test-driver-1", dbc.SkipPackageSignatureCheck())
 		require.NoError(t, err)
 		got, verified := readReceiptEvidence(t, cfg, "test-driver-1")
 		assert.Equal(t, digest, got)
@@ -292,7 +293,7 @@ func TestClientFailedUpgradeKeepsExistingInstall(t *testing.T) {
 	}
 	v1 := read("test-driver-1.tar.gz")
 	v11 := read("test-driver-1.1.tar.gz")
-	tampered := read("test-driver-tampered.tar.gz")
+	tampered := read("test-driver-1.1-tampered.tar.gz")
 
 	cases := []struct {
 		name       string

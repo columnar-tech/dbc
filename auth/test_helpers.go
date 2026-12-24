@@ -15,9 +15,7 @@
 package auth
 
 import (
-	"path/filepath"
 	"sync"
-	"testing"
 )
 
 func SetCredPathForTesting(path string) (restore func()) {
@@ -36,27 +34,5 @@ func ResetCredentialsForTesting() {
 }
 
 func GetCredPathForTesting() string {
-	return credPath
-}
-
-func resetCredState(t *testing.T) {
-	origCredPath := credPath
-	origLoadedCredentials := loadedCredentials
-	t.Cleanup(func() {
-		credPath = origCredPath
-		loadedCredentials = origLoadedCredentials
-		loaded = sync.Once{}
-		credentialErr = nil
-	})
-	loaded = sync.Once{}
-	loadedCredentials = nil
-	storeIssued.Clear()
-	credentialErr = nil
-}
-
-func withTempCredPath(t *testing.T) string {
-	orig := credPath
-	t.Cleanup(func() { credPath = orig })
-	credPath = filepath.Join(t.TempDir(), "credentials.toml")
 	return credPath
 }

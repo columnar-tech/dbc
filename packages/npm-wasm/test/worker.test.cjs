@@ -28,6 +28,7 @@ const { loadDbc } = require("..");
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 const indexData = fs.readFileSync(path.join(REPO_ROOT, "cmd/dbc/testdata/test_index.yaml"));
 const tarData = fs.readFileSync(path.join(REPO_ROOT, "cmd/dbc/testdata/test-driver-1.tar.gz"));
+const tar11Data = fs.readFileSync(path.join(REPO_ROOT, "cmd/dbc/testdata/test-driver-1.1.tar.gz"));
 const manifestOnlyTarData = fs.readFileSync(path.join(REPO_ROOT, "cmd/dbc/testdata/test-driver-manifest-only.tar.gz"));
 
 function listEntries(root, directory = root, entries = []) {
@@ -50,9 +51,11 @@ const server = http.createServer((req, res) => {
     res.setHeader("Content-Length", String(manifestOnlyTarData.length));
     res.end(manifestOnlyTarData);
   } else if (req.url.includes(".tar.gz")) {
+    // Serve an archive that declares the version the index lists.
+    const data = req.url.includes("test-driver-1/1.1.0/") ? tar11Data : tarData;
     res.setHeader("Content-Type", "application/gzip");
-    res.setHeader("Content-Length", String(tarData.length));
-    res.end(tarData);
+    res.setHeader("Content-Length", String(data.length));
+    res.end(data);
   } else {
     res.statusCode = 404;
     res.end("not found");
@@ -64,7 +67,7 @@ async function main() {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
 
-  const dbc = await loadDbc({ worker: true, baseURL: base, platform: "linux_amd64" });
+  const dbc = await loadDbc({ worker: true, registries: [{ url: base }], platform: "linux_amd64" });
 
   const search = await dbc.search("");
   assert(search.drivers.length > 0, "search returned no drivers");
@@ -158,7 +161,7 @@ async function main() {
   try {
     await loadDbc({
       worker: true,
-      baseURL: base,
+      registries: [{ url: base }],
       platform: "linux_amd64",
       credential: { registryURL: "http://\u0000", authURI: "http://example.test", token: "t" },
     });
