@@ -561,7 +561,7 @@ func (d Driver) packageForVersion(selected pkginfo, target resolution.Target, pl
 		var err error
 		uri, err = url.Parse(pkg.URL)
 		if err != nil {
-			return PkgInfo{}, fmt.Errorf("invalid package URL %q: %w", pkg.URL, err)
+			return PkgInfo{}, &InvalidPackageURLError{URL: pkg.URL, Err: err}
 		}
 		if !uri.IsAbs() {
 			uri = base.JoinPath(pkg.URL)
@@ -894,6 +894,19 @@ func SignedByColumnar(lib, sig io.Reader) error {
 	}
 	return key.Verify(lib, sig)
 }
+
+// InvalidPackageURLError reports that a package URL published in a registry
+// index could not be parsed.
+type InvalidPackageURLError struct {
+	URL string
+	Err error
+}
+
+func (e *InvalidPackageURLError) Error() string {
+	return fmt.Sprintf("invalid package URL %q: %v", e.URL, e.Err)
+}
+
+func (e *InvalidPackageURLError) Unwrap() error { return e.Err }
 
 // ErrPackageMiss indicates that selection found no eligible version.
 var ErrPackageMiss = errors.New("no eligible package version")

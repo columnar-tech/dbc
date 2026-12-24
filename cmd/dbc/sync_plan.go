@@ -520,7 +520,7 @@ func (p *syncPlanner) fromLock(name string, d lockedDriver, v *semver.Version) (
 	}
 	pkg, err := drv.GetPackage(v, p.target, true)
 	if err != nil {
-		return plannedDriver{}, fmt.Errorf("could not complete the lock entry of driver %s: %w", name, redactRegistryError(err, p.registries, bound.BaseURL))
+		return plannedDriver{}, fmt.Errorf("could not complete the lock entry of driver %s: %w", name, redactPackageSelectError(err, p.registries, bound.BaseURL))
 	}
 	art, err := newLockedArtifact(bound.BaseURL, pkg.Path, p.target, publishedHash(pkg))
 	if err != nil {
@@ -907,7 +907,7 @@ func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version,
 	if !skipHost {
 		pkg, err = selected.Package(p.target)
 		if err != nil {
-			return plannedDriver{}, redactRegistryError(err, p.registries, sourceURL)
+			return plannedDriver{}, redactPackageSelectError(err, p.registries, sourceURL)
 		}
 	}
 
@@ -926,7 +926,7 @@ func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version,
 	// fails before any archive is downloaded or lock file written.
 	signer, err := p.signerFor(name, bound.Registry.Signing)
 	if err != nil {
-		return plannedDriver{}, err
+		return plannedDriver{}, fmt.Errorf("driver %s: %w", name, redactRegistryError(err, p.registries, sourceURL))
 	}
 	source := lockedSource{Type: lockSourceRegistry, URL: identity}
 	pins := pinsFor(old, source, pkg.Version.String())

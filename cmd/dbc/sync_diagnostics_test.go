@@ -155,7 +155,7 @@ func (suite *SubcommandTestSuite) TestSyncGetPackageURLParseErrorWithNoRegistryI
 		return drivers, nil
 	})
 	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Json: true}.GetModelCustom(base))
-	suite.assertJSONErrorEnvelope(out, "sync_failed", "details are hidden")
+	suite.assertJSONErrorEnvelope(out, "sync_failed", "cannot resolve package URL", "driver has no registry")
 	suite.NotContains(out, "%31")
 }
 
