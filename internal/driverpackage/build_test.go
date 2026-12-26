@@ -351,12 +351,112 @@ func TestBuildDoesNotReplaceInputs(t *testing.T) {
 	}
 }
 
-func TestBuildCleansUpWhenTheArchiveCannotBeSaved(t *testing.T) {
-	opts := testOptions(t)
-	opts.Checksum = true
-	archive := filepath.Join(opts.OutputDir, "example_linux_amd64_v1.2.0.tar.gz")
-	require.NoError(t, os.MkdirAll(filepath.Join(archive, "x"), 0o755))
-	_, err := Build(opts)
-	require.ErrorContains(t, err, "could not save the package")
-	assert.Equal(t, []string{filepath.Base(archive), filepath.Base(archive) + ".sha256"}, names(t, opts.OutputDir))
+func TestBuildRejectsDirectoryAsOutput(t *testing.T) {
+	const archive = "example_linux_amd64_v1.2.0.tar.gz"
+	for _, output := range []string{archive, archive + ".sha256"} {
+		t.Run(output, func(t *testing.T) {
+			opts := testOptions(t)
+			opts.Checksum = true
+			require.NoError(t, os.Mkdir(filepath.Join(opts.OutputDir, output), 0o755))
+			_, err := Build(opts)
+			require.ErrorContains(t, err, "it is a directory")
+			assert.Equal(t, []string{output}, names(t, opts.OutputDir))
+		})
+	}
+}
+
+// Links to an input count as the input. Another link is replaced, and the
+// file it refers to is left alone.
+func TestBuildWithLinksAsOutput(t *testing.T) {
+	const archive = "example_linux_amd64_v1.2.0.tar.gz"
+	for name, link := range map[string]func(string, string) error{"hard link": os.Link, "symbolic link": os.Symlink} {
+		for _, file := range []string{archive, archive + ".sha256"} {
+			t.Run(name+" "+file, func(t *testing.T) {
+				opts := testOptions(t)
+				opts.Checksum = true
+				output := filepath.Join(opts.OutputDir, file)
+				if err := link(opts.LibraryPath, output); err != nil {
+					t.Skip(err)
+				}
+				_, err := Build(opts)
+				require.ErrorContains(t, err, "would be replaced by the output file")
+
+				require.NoError(t, os.Remove(output))
+				other := write(t, t.TempDir(), "other", "other")
+				require.NoError(t, link(other, output))
+				_, err = Build(opts)
+				require.NoError(t, err)
+				assert.Equal(t, []string{archive, archive + ".sha256"}, names(t, opts.OutputDir))
+				info, err := os.Lstat(output)
+				require.NoError(t, err)
+				assert.True(t, info.Mode().IsRegular())
+				data, err := os.ReadFile(other)
+				require.NoError(t, err)
+				assert.Equal(t, "other", string(data))
+			})
+		}
+	}
+}
+
+// pair is an archive and its checksum file.
+func pair(archive, checksum string) map[string]string {
+	return map[string]string{"a.tar.gz": archive, "a.tar.gz.sha256": checksum}
+}
+
+func TestReplacePair(t *testing.T) {
+	for name, tc := range map[string]struct {
+		existing, created, want map[string]string
+		err                     string
+	}{
+		"new":      {nil, pair("new", "new sum"), pair("new", "new sum"), ""},
+		"existing": {pair("old", "old sum"), pair("new", "new sum"), pair("new", "new sum"), ""},
+		// A missing file cannot be moved, like one that is locked.
+		"archive fails": {
+			pair("old", "old sum"), map[string]string{"a.tar.gz.sha256": "new sum"},
+			pair("old", "old sum"), "could not save the package",
+		},
+		"archive fails without a checksum file": {
+			map[string]string{"a.tar.gz": "old"}, map[string]string{"a.tar.gz.sha256": "new sum"},
+			map[string]string{"a.tar.gz": "old"}, "could not save the package",
+		},
+		"checksum fails": {
+			pair("old", "old sum"), map[string]string{"a.tar.gz": "new"},
+			map[string]string{"a.tar.gz": "new"}, "saved the package, but could not save its checksum file",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, temp := t.TempDir(), t.TempDir()
+			for file, content := range tc.existing {
+				write(t, dir, file, content)
+			}
+			for file, content := range tc.created {
+				write(t, temp, file, content)
+			}
+			previous := filepath.Join(temp, "previous")
+			err := replacePair(filepath.Join(temp, "a.tar.gz"), filepath.Join(dir, "a.tar.gz"), previous)
+			if tc.err == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.err)
+			}
+			assert.Equal(t, tc.want, readDir(t, dir))
+			assert.NoFileExists(t, previous)
+		})
+	}
+}
+
+// Another process can create a directory after Build checked the outputs. Its
+// contents must survive.
+func TestReplacePairKeepsUnexpectedDirectory(t *testing.T) {
+	dir, temp := t.TempDir(), t.TempDir()
+	for file, content := range pair("new", "new sum") {
+		write(t, temp, file, content)
+	}
+	unexpected := filepath.Join(dir, "a.tar.gz.sha256")
+	require.NoError(t, os.Mkdir(unexpected, 0o755))
+	write(t, unexpected, "file", "kept")
+	previous := filepath.Join(temp, "previous")
+	err := replacePair(filepath.Join(temp, "a.tar.gz"), filepath.Join(dir, "a.tar.gz"), previous)
+	require.ErrorContains(t, err, "could not remove the old checksum file")
+	assert.Equal(t, map[string]string{"file": "kept"}, readDir(t, previous))
 }

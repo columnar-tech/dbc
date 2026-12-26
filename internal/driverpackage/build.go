@@ -92,12 +92,15 @@ type Result struct {
 	SignatureFile string
 }
 
-// Build writes a package archive, replacing an existing one of the same name.
-// The archive only gets its name after it passed the checks that dbc install
-// makes. It depends on nothing but the options, the contents of the input
-// files and the library's file name, so the same dbc binary builds the same
-// bytes again. Builds of the same package must not run at the same time, or
-// the archive of one can end up with the checksum file of another.
+// Build writes a package archive, replacing an existing one of the same name
+// once the structure and MANIFEST of the new one passed the checks that dbc
+// install makes. It does not verify signatures. The archive depends on nothing
+// but the options, the contents of the input files and the library's file
+// name, so the same dbc binary builds the same bytes again.
+//
+// The archive and its checksum file are saved one after the other. If saving
+// the checksum file fails, the new archive is already in place. Builds of the
+// same package must not run at the same time.
 func Build(opts Options) (Result, error) {
 	if err := validateID(opts.ID); err != nil {
 		return Result{}, err
@@ -185,7 +188,7 @@ func Build(opts Options) (Result, error) {
 		result.ChecksumPath = checksumPath(archivePath)
 	}
 	for _, output := range []string{result.ArchivePath, result.ChecksumPath} {
-		if err := checkNotInput(output, inputs); err != nil {
+		if err := checkOutput(output, inputs); err != nil {
 			return Result{}, err
 		}
 	}
@@ -261,26 +264,42 @@ func (in input) member(name string) member {
 func openInput(kind, path string) (input, error) {
 	// Check before opening, which can block for a named pipe.
 	info, err := os.Stat(path)
-	switch {
-	case err != nil:
+	if err != nil {
 		return input{}, fmt.Errorf("could not open the %s: %w", kind, err)
-	case !info.Mode().IsRegular():
+	}
+	if !info.Mode().IsRegular() {
 		return input{}, fmt.Errorf("the %s %s is not a regular file", kind, path)
-	case info.Size() == 0:
-		return input{}, fmt.Errorf("the %s %s is empty", kind, path)
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		return input{}, fmt.Errorf("could not open the %s: %w", kind, err)
 	}
+	// The path may name another file by now, so describe the open one.
+	info, err = f.Stat()
+	switch {
+	case err != nil:
+		err = fmt.Errorf("could not inspect the %s: %w", kind, err)
+	case !info.Mode().IsRegular():
+		err = fmt.Errorf("the %s %s is not a regular file", kind, path)
+	case info.Size() == 0:
+		err = fmt.Errorf("the %s %s is empty", kind, path)
+	}
+	if err != nil {
+		f.Close()
+		return input{}, err
+	}
 	return input{kind: kind, path: path, file: f, info: info}, nil
 }
 
-// checkNotInput returns an error if writing to output would replace an input
-// file. output is empty when it is not written.
-func checkNotInput(output string, inputs []input) error {
+// checkOutput returns an error if output is a directory, or if writing to it
+// would replace an input file. output is empty when it is not written.
+func checkOutput(output string, inputs []input) error {
 	if output == "" {
 		return nil
+	}
+	// Lstat, because a symbolic link to a directory is itself replaced.
+	if info, err := os.Lstat(output); err == nil && info.IsDir() {
+		return fmt.Errorf("could not write %s: it is a directory", output)
 	}
 	info, err := os.Stat(output)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -298,9 +317,9 @@ func checkNotInput(output string, inputs []input) error {
 }
 
 // writePackage writes the archive, and its checksum file if requested. Both
-// are finished and checked in a temporary directory next to their destination
-// first, so existing files are only touched once there is a package to replace
-// them. check is given the MANIFEST as dbc install reads it.
+// are finished in a temporary directory next to their destination first, so
+// existing files are only touched once there is a package to replace them.
+// check is given the MANIFEST as dbc install reads it.
 func writePackage(archivePath string, checksum bool, members []member, check func(config.Manifest) error) (_ config.PackageArchiveInfo, err error) {
 	var none config.PackageArchiveInfo
 	if !checksum {
@@ -325,38 +344,75 @@ func writePackage(archivePath string, checksum bool, members []member, check fun
 	if err != nil {
 		return none, fmt.Errorf("could not create a temporary directory: %w", err)
 	}
+	tempArchive := filepath.Join(tempDir, name)
 	defer func() {
-		if removeErr := os.RemoveAll(tempDir); removeErr != nil && err == nil {
-			err = fmt.Errorf("could not remove the temporary directory: %w", removeErr)
+		// Remove only what was created here, and nothing recursively:
+		// replacePair may leave a file of the user in the directory.
+		os.Remove(tempArchive)
+		os.Remove(checksumPath(tempArchive))
+		if removeErr := os.Remove(tempDir); removeErr != nil && err == nil {
+			err = fmt.Errorf("saved the package, but could not remove the temporary directory: %w", removeErr)
 		}
 	}()
 
-	tempArchive := filepath.Join(tempDir, name)
 	info, err := writeArchive(tempArchive, members, check)
 	if err != nil {
 		return none, err
 	}
-	if checksum {
-		// The format of GNU sha256sum, so files of several archives can be
-		// concatenated.
-		line := info.ArchiveSHA256 + "  " + name + "\n"
-		if err := os.WriteFile(checksumPath(tempArchive), []byte(line), 0o666); err != nil {
-			return none, fmt.Errorf("could not write the checksum file: %w", err)
+	if !checksum {
+		if err := os.Rename(tempArchive, archivePath); err != nil {
+			return none, fmt.Errorf("could not save the package: %w", err)
 		}
-		// The archive goes last. If that fails, an older archive no longer
-		// matches its checksum and is rejected rather than taken for the new
-		// one.
-		if err := os.Rename(checksumPath(tempArchive), checksumPath(archivePath)); err != nil {
-			return none, fmt.Errorf("could not save the checksum file: %w", err)
-		}
+		return info, nil
 	}
-	if err := os.Rename(tempArchive, archivePath); err != nil {
-		return none, fmt.Errorf("could not save the package: %w", err)
+	// The format of GNU sha256sum, so files of several archives can be
+	// concatenated.
+	line := info.ArchiveSHA256 + "  " + name + "\n"
+	if err := os.WriteFile(checksumPath(tempArchive), []byte(line), 0o666); err != nil {
+		return none, fmt.Errorf("could not write the checksum file: %w", err)
+	}
+	if err := replacePair(tempArchive, archivePath, filepath.Join(tempDir, "previous.sha256")); err != nil {
+		return none, err
 	}
 	return info, nil
 }
 
-// writeArchive writes the archive to path and checks it as dbc install does.
+// replacePair moves an archive and its checksum file from tempArchive to
+// archivePath. It first moves an existing checksum file to previous, so that
+// the archive is not left with the checksum of another one, and tries to move
+// it back if the archive cannot be replaced.
+func replacePair(tempArchive, archivePath, previous string) error {
+	err := os.Rename(checksumPath(archivePath), previous)
+	hasPrevious := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("could not replace the checksum file: %w", err)
+	}
+	if err := os.Rename(tempArchive, archivePath); err != nil {
+		err = fmt.Errorf("could not save the package: %w", err)
+		if hasPrevious {
+			if restoreErr := os.Rename(previous, checksumPath(archivePath)); restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("could not restore the checksum file, which is now %s: %w", previous, restoreErr))
+			}
+		}
+		return err
+	}
+	if err := os.Rename(checksumPath(tempArchive), checksumPath(archivePath)); err != nil {
+		err = fmt.Errorf("saved the package, but could not save its checksum file: %w", err)
+		if hasPrevious {
+			err = errors.Join(err, os.Remove(previous))
+		}
+		return err
+	}
+	if hasPrevious {
+		if err := os.Remove(previous); err != nil {
+			return fmt.Errorf("saved the package, but could not remove the old checksum file: %w", err)
+		}
+	}
+	return nil
+}
+
+// writeArchive writes the archive to path and checks its structure and
+// MANIFEST as dbc install does.
 func writeArchive(path string, members []member, check func(config.Manifest) error) (config.PackageArchiveInfo, error) {
 	var none config.PackageArchiveInfo
 	f, err := os.Create(path)
