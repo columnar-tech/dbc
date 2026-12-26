@@ -23,9 +23,10 @@ import (
 
 // reader reads JSON values and keeps the first error, after which its methods
 // return zero values. encoding/json alone is too lenient for a signed
-// document: it matches object keys regardless of case, keeps the last of
+// document: it matches struct fields regardless of case, keeps the last of
 // duplicate keys, and leaves a field unset for null. Another reader of the
-// same bytes could then see a different statement.
+// same bytes could then see a different statement. checkDuplicateKeys must
+// have accepted the document first.
 type reader struct{ err error }
 
 // object holds the members of a JSON object. path names it in errors.
@@ -60,44 +61,49 @@ func (r *reader) decode(raw json.RawMessage, path string, out any) {
 }
 
 func (r *reader) object(raw json.RawMessage, path string) object {
-	o := object{path: path, members: map[string]json.RawMessage{}}
-	if r.err != nil {
-		return o
-	}
-	if err := o.read(raw); err != nil {
-		r.failf("%s: %w", path, err)
-	}
+	o := object{path: path}
+	r.decode(raw, path, &o.members)
 	return o
 }
 
-func (o *object) read(raw json.RawMessage) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
+// checkDuplicateKeys fails when any object in data, which is valid JSON,
+// repeats a key. It covers values that this package passes on without reading,
+// such as extensions.
+func checkDuplicateKeys(data []byte) error {
+	return checkKeys(json.NewDecoder(bytes.NewReader(data)))
+}
+
+// checkKeys reads one value from dec.
+func checkKeys(dec *json.Decoder) error {
 	start, err := dec.Token()
 	if err != nil {
 		return err
 	}
-	if start != json.Delim('{') {
-		return errors.New("not an object")
+	if start != json.Delim('{') && start != json.Delim('[') {
+		return nil
 	}
+	seen := map[string]bool{}
 	for dec.More() {
-		token, err := dec.Token()
-		if err != nil {
+		if start == json.Delim('{') {
+			token, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := token.(string)
+			if !ok {
+				return errors.New("invalid object key")
+			}
+			if seen[key] {
+				return fmt.Errorf("duplicate key %q", key)
+			}
+			seen[key] = true
+		}
+		if err := checkKeys(dec); err != nil {
 			return err
 		}
-		key, ok := token.(string)
-		if !ok {
-			return errors.New("invalid object key")
-		}
-		if _, dup := o.members[key]; dup {
-			return fmt.Errorf("duplicate key %q", key)
-		}
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return err
-		}
-		o.members[key] = value
 	}
-	return nil
+	_, err = dec.Token()
+	return err
 }
 
 func isNull(raw json.RawMessage) bool { return string(bytes.TrimSpace(raw)) == "null" }

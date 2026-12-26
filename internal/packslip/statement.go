@@ -126,7 +126,7 @@ func ParseStatement(payload []byte) (*Statement, error) {
 	if !utf8.Valid(payload) || !json.Valid(payload) {
 		return nil, errors.New("packslip: the statement is not valid JSON")
 	}
-	r := &reader{}
+	r := &reader{err: checkDuplicateKeys(payload)}
 	s := r.statement(r.object(payload, "statement"))
 	if r.err != nil {
 		return nil, fmt.Errorf("packslip: invalid release statement: %w", r.err)
