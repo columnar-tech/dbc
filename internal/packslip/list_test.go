@@ -246,7 +246,7 @@ func TestCheckReleaseList(t *testing.T) {
 			_, _, c.claims = testRelease()
 			c.claims.SubjectAlternativeName = listWorkflow
 			tt.change(c)
-			list, changes, err := CheckReleaseList(&Verified{Payload: []byte(c.payload), Certificate: c.claims}, c.requested, c.last, c.now, c.pins...)
+			list, changes, err := checkReleaseList(&Verified{Payload: []byte(c.payload), Certificate: c.claims}, c.requested, c.last, c.now, c.pins...)
 			if tt.wantErr != "" {
 				if list != nil || changes != nil || err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("got %v, %q, %v; want an error with %q", list, changes, err, tt.wantErr)
@@ -272,7 +272,7 @@ func TestCheckReleaseList(t *testing.T) {
 			if record.Sequence != 42 {
 				t.Errorf("record = %+v", record)
 			}
-			if _, changes, err := CheckReleaseList(&Verified{Payload: []byte(c.payload), Certificate: c.claims}, c.requested, &record, c.now); err != nil || len(changes) != 0 {
+			if _, changes, err := checkReleaseList(&Verified{Payload: []byte(c.payload), Certificate: c.claims}, c.requested, &record, c.now); err != nil || len(changes) != 0 {
 				t.Errorf("the accepted list again: %q, %v", changes, err)
 			}
 		})
@@ -280,11 +280,11 @@ func TestCheckReleaseList(t *testing.T) {
 }
 
 func TestCheckReleaseListMissing(t *testing.T) {
-	if list, changes, err := CheckReleaseList(nil, "github.com/o/r", nil, time.Now()); list != nil || changes != nil || err != nil {
+	if list, changes, err := checkReleaseList(nil, "github.com/o/r", nil, time.Now()); list != nil || changes != nil || err != nil {
 		t.Errorf("no list before: got %v, %q, %v", list, changes, err)
 	}
 	// Even an accepted list with sequence 0 and nothing else to compare counts.
-	list, changes, err := CheckReleaseList(nil, "github.com/o/r", &ListRecord{}, time.Now())
+	list, changes, err := checkReleaseList(nil, "github.com/o/r", &ListRecord{}, time.Now())
 	if list != nil || changes != nil || err == nil || !strings.Contains(err.Error(), "no longer has the release list") {
 		t.Errorf("accepted before: got %v, %q, %v; want an error", list, changes, err)
 	}

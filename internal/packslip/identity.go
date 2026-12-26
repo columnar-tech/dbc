@@ -59,8 +59,8 @@ type Release struct {
 // that it matches every pin. Only github.com projects are supported.
 //
 // Without a pin it trusts whichever repository has the project's name now. It
-// does not compare the release with earlier ones, and it does not check the
-// downloaded files.
+// does not compare the release with earlier ones, for which
+// [Store.AcceptRelease] is, and it does not check the downloaded files.
 func AuthenticateRelease(v *Verified, requested string, pins ...Pin) (*Release, error) {
 	s, err := ParseStatement(v.Payload)
 	if err != nil {

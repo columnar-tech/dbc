@@ -128,3 +128,37 @@ func TestGetCredentialPath(t *testing.T) {
 		assert.Equal(t, "credentials.toml", filepath.Base(path))
 	})
 }
+
+func TestGetUserStatePath(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", "")
+		var want string
+		switch storageHostOS() {
+		case "windows":
+			want = filepath.Join(os.Getenv("LocalAppData"), "dbc")
+		case "darwin":
+			config, err := GetUserConfigPath()
+			require.NoError(t, err)
+			want = config
+		default:
+			home, err := os.UserHomeDir()
+			require.NoError(t, err)
+			want = filepath.Join(home, ".local", "state", "dbc")
+		}
+		got, err := GetUserStatePath()
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+	t.Run("XDG_STATE_HOME", func(t *testing.T) {
+		state := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", state)
+		got, err := GetUserStatePath()
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(state, "dbc"), got)
+	})
+	t.Run("relative XDG_STATE_HOME", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", "relative/state")
+		_, err := GetUserStatePath()
+		assert.ErrorContains(t, err, "path in $XDG_STATE_HOME is relative")
+	})
+}
