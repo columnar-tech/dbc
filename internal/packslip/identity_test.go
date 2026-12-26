@@ -86,8 +86,8 @@ func TestForgeIdentityVectors(t *testing.T) {
 			}
 			if c.Expect.SignerContinues != nil {
 				signers++
-				before := parseSigner(TrustRecord{Project: c.Pin.Project, Signer: c.PreviousSigner + "@refs/tags/v0.9.0"})
-				after := parseSigner(TrustRecord{Project: c.Release.Project, Signer: claims.SubjectAlternativeName})
+				before := parseSigner(SignerRecord{Project: c.Pin.Project, Identity: c.PreviousSigner + "@refs/tags/v0.9.0"})
+				after := parseSigner(SignerRecord{Project: c.Release.Project, Identity: claims.SubjectAlternativeName})
 				if (before == after) != *c.Expect.SignerContinues {
 					t.Errorf("signers %+v and %+v; want continues = %t", before, after, *c.Expect.SignerContinues)
 				}

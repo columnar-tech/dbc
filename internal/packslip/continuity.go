@@ -20,21 +20,27 @@ import (
 	"slices"
 )
 
-// TrustRecord is what to remember of an accepted release, to compare the next
-// one with. The signing scheme and the issuer are not part of it because
-// [AuthenticateRelease] accepts only one of each.
-type TrustRecord struct {
-	// Project is the project's name when the release was signed.
+// SignerRecord is what to remember of the signer of an accepted release or
+// release list. The signing scheme and the issuer are not part of it because
+// only one of each is accepted.
+type SignerRecord struct {
+	// Project is the project's name at the time of signing.
 	Project string
 	// RepositoryID is empty when the certificate did not record one.
 	RepositoryID string
-	// Signer is the certificate's identity, a workflow URI with its ref.
-	Signer string
-	// PinWorkflow is false when the publisher asked consumers to hold later
-	// releases to the repository rather than to the signing workflow.
+	// Identity is the certificate's identity, a workflow URI with its ref.
+	Identity string
+	// PinWorkflow is false when the publisher asked consumers to pin the
+	// repository rather than the signing workflow.
 	PinWorkflow bool
-	AttestedBy  string
-	Provenance  []BuildProvenance
+}
+
+// TrustRecord is what to remember of an accepted release, to compare the next
+// one with.
+type TrustRecord struct {
+	Signer     SignerRecord
+	AttestedBy string
+	Provenance []BuildProvenance
 }
 
 // BuildProvenance counts the provenance links of one build, which is every
@@ -49,19 +55,32 @@ type BuildProvenance struct {
 func (r *Release) TrustRecord() TrustRecord {
 	s := r.Statement
 	return TrustRecord{
-		Project:      s.Project,
-		RepositoryID: r.RepositoryID,
-		Signer:       s.Identity.KeyID,
-		PinWorkflow:  s.Identity.PinWorkflow,
-		AttestedBy:   s.AttestedBy,
-		Provenance:   countProvenance(s.Artifacts),
+		Signer:     recordSigner(s.Project, s.Identity, r.RepositoryID),
+		AttestedBy: s.AttestedBy,
+		Provenance: countProvenance(s.Artifacts),
 	}
+}
+
+func recordSigner(project string, id Identity, repositoryID string) SignerRecord {
+	return SignerRecord{Project: project, RepositoryID: repositoryID, Identity: id.KeyID, PinWorkflow: id.PinWorkflow}
 }
 
 // Changes compares the last accepted release with the next one and says what
 // about the next one a person must approve before it is accepted. It returns
 // nothing when the next release is at least as trustworthy.
 func (last TrustRecord) Changes(next TrustRecord) []string {
+	changes := last.Signer.Changes(next.Signer)
+	if last.AttestedBy == AttestedByVendor && next.AttestedBy != AttestedByVendor {
+		changes = append(changes, fmt.Sprintf("the release is attested by a %s instead of the vendor", next.AttestedBy))
+	}
+	if droppedProvenance(last.Provenance, next.Provenance) {
+		changes = append(changes, "the release has fewer build provenance links")
+	}
+	return changes
+}
+
+// Changes does for a signer what [TrustRecord.Changes] does for a release.
+func (last SignerRecord) Changes(next SignerRecord) []string {
 	var changes []string
 	add := func(format string, args ...any) { changes = append(changes, fmt.Sprintf(format, args...)) }
 
@@ -78,23 +97,16 @@ func (last TrustRecord) Changes(next TrustRecord) []string {
 	before, after := parseSigner(last), parseSigner(next)
 	if next.PinWorkflow {
 		if before != after {
-			add("the signing workflow changed from %q to %q", last.Signer, next.Signer)
+			add("the signing workflow changed from %q to %q", last.Identity, next.Identity)
 		}
 	} else {
 		// Without IDs, the workflow's repository still has to be the same.
 		if !byID && before.repository != after.repository {
-			add("the signing workflow's repository changed: %q to %q", last.Signer, next.Signer)
+			add("the signing workflow's repository changed: %q to %q", last.Identity, next.Identity)
 		}
 		if last.PinWorkflow {
 			add("the publisher no longer pins the signing workflow")
 		}
-	}
-
-	if last.AttestedBy == AttestedByVendor && next.AttestedBy != AttestedByVendor {
-		add("the release is attested by a %s instead of the vendor", next.AttestedBy)
-	}
-	if droppedProvenance(last.Provenance, next.Provenance) {
-		add("the release has fewer build provenance links")
 	}
 	return changes
 }
@@ -125,10 +137,10 @@ var (
 	workflowRef = regexp.MustCompile(`^(\.github/workflows/[^/]+\.ya?ml)@(?:refs/.+|[0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
-func parseSigner(r TrustRecord) signer {
-	uri := signerURI.FindStringSubmatch(r.Signer)
+func parseSigner(r SignerRecord) signer {
+	uri := signerURI.FindStringSubmatch(r.Identity)
 	if uri == nil {
-		return signer{repository: r.Signer}
+		return signer{repository: r.Identity}
 	}
 	s := signer{repository: lowerASCII(uri[1]), workflow: uri[2]}
 	// An unknown kind of ref stays part of the workflow.
