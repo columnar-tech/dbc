@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/columnar-tech/dbc/internal/fslock"
+	"github.com/columnar-tech/dbc/internal/packslip"
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/tuf"
 )
@@ -56,7 +57,7 @@ func tufVerifier(t testing.TB, cacheDir string, client *http.Client, loader root
 	return nv
 }
 
-func verifyFixture(ctx context.Context, v Verifier, t testing.TB) (*Verified, error) {
+func verifyFixture(ctx context.Context, v packslip.Verifier, t testing.TB) (*packslip.Verified, error) {
 	return v.VerifyKeyless(ctx, readFile(t, fixtureBundle), githubIssuer)
 }
 

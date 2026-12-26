@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/columnar-tech/dbc/internal/packslip"
 	"github.com/sigstore/sigstore-go/pkg/bundle"
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/verify"
@@ -36,10 +37,6 @@ const (
 	payloadTypeInToto  = "application/vnd.in-toto+json"
 )
 
-// ErrKeySigned reports a bundle signed with a long-lived key rather than a
-// Fulcio certificate. It wraps [ErrUnsupported].
-var ErrKeySigned = fmt.Errorf("%w: key-signed bundles (sigstore-key) are not supported yet", ErrUnsupported)
-
 type nativeVerifier struct {
 	// staticRoot is the immutable root parsed from Config.TrustedRootJSON, or
 	// nil when the public-good TUF repository is used.
@@ -51,7 +48,7 @@ type nativeVerifier struct {
 }
 
 // New returns a Verifier backed by sigstore-go.
-func New(cfg Config) (Verifier, error) {
+func New(cfg Config) (packslip.Verifier, error) {
 	v := &nativeVerifier{loadRoot: root.FetchTrustedRootWithOptions}
 	if len(cfg.TrustedRootJSON) > 0 {
 		tr, err := root.NewTrustedRootFromJSON(cfg.TrustedRootJSON)
@@ -67,7 +64,7 @@ func New(cfg Config) (Verifier, error) {
 	return v, nil
 }
 
-func (v *nativeVerifier) VerifyKeyless(ctx context.Context, bundleJSON []byte, expectedIssuer string) (*Verified, error) {
+func (v *nativeVerifier) VerifyKeyless(ctx context.Context, bundleJSON []byte, expectedIssuer string) (*packslip.Verified, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -94,7 +91,7 @@ func (v *nativeVerifier) VerifyKeyless(ctx context.Context, bundleJSON []byte, e
 	}
 	material := b.GetVerificationMaterial()
 	if material.GetPublicKey() != nil {
-		return nil, ErrKeySigned
+		return nil, packslip.ErrKeySigned
 	}
 	if material.GetCertificate() == nil {
 		return nil, errors.New("packslip: bundle has no signing certificate")
@@ -143,11 +140,11 @@ func (v *nativeVerifier) VerifyKeyless(ctx context.Context, bundleJSON []byte, e
 	if cert.Issuer != expectedIssuer {
 		return nil, fmt.Errorf("packslip: certificate OIDC issuer %q, want %q", cert.Issuer, expectedIssuer)
 	}
-	return &Verified{
+	return &packslip.Verified{
 		// Payload comes from the parsed envelope that was verified; copy it so
 		// the result does not alias the bundle.
 		Payload: bytes.Clone(envelope.GetPayload()),
-		Certificate: Claims{
+		Certificate: packslip.Claims{
 			Issuer:                     cert.Issuer,
 			SubjectAlternativeName:     cert.SubjectAlternativeName,
 			SourceRepositoryURI:        cert.SourceRepositoryURI,

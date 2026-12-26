@@ -16,16 +16,20 @@
 
 package packslipverify
 
-import "context"
+import (
+	"context"
+
+	"github.com/columnar-tech/dbc/internal/packslip"
+)
 
 // unsupportedVerifier is the Wasm stub. Packslip resolution and replay are
 // unsupported on Wasm, and this build must not link sigstore-go.
 type unsupportedVerifier struct{}
 
 // New returns a Verifier whose VerifyKeyless always fails with
-// [ErrUnsupported]. The Config is ignored.
-func New(Config) (Verifier, error) { return unsupportedVerifier{}, nil }
+// [packslip.ErrUnsupported]. The Config is ignored.
+func New(Config) (packslip.Verifier, error) { return unsupportedVerifier{}, nil }
 
-func (unsupportedVerifier) VerifyKeyless(context.Context, []byte, string) (*Verified, error) {
-	return nil, ErrUnsupported
+func (unsupportedVerifier) VerifyKeyless(context.Context, []byte, string) (*packslip.Verified, error) {
+	return nil, packslip.ErrUnsupported
 }

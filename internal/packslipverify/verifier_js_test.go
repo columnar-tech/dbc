@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/columnar-tech/dbc/internal/packslip"
 )
 
 func TestJSStubUnsupported(t *testing.T) {
@@ -28,7 +30,7 @@ func TestJSStubUnsupported(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	got, err := v.VerifyKeyless(context.Background(), []byte("{}"), "https://issuer.example")
-	if !errors.Is(err, ErrUnsupported) {
+	if !errors.Is(err, packslip.ErrUnsupported) {
 		t.Fatalf("err = %v, want ErrUnsupported", err)
 	}
 	if got != nil {

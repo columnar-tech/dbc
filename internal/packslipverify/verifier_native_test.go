@@ -32,6 +32,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/columnar-tech/dbc/internal/packslip"
 )
 
 const (
@@ -68,7 +70,7 @@ func marshal(t testing.TB, v any) []byte {
 	return b
 }
 
-func staticVerifier(t testing.TB, rootJSON []byte) Verifier {
+func staticVerifier(t testing.TB, rootJSON []byte) packslip.Verifier {
 	t.Helper()
 	v, err := New(Config{TrustedRootJSON: rootJSON})
 	if err != nil {
@@ -84,7 +86,7 @@ func mutateBundle(t testing.TB, mutate func(m map[string]any)) []byte {
 	return marshal(t, m)
 }
 
-func assertRejected(t *testing.T, v Verifier, bundle []byte, issuer string) error {
+func assertRejected(t *testing.T, v packslip.Verifier, bundle []byte, issuer string) error {
 	t.Helper()
 	got, err := v.VerifyKeyless(context.Background(), bundle, issuer)
 	if err == nil {
@@ -260,7 +262,7 @@ func TestVerifyKeylessKeySignedBundle(t *testing.T) {
 		vm["publicKey"] = map[string]any{"hint": "abcd"}
 	})
 	err := assertRejected(t, v, bundle, githubIssuer)
-	if !errors.Is(err, ErrUnsupported) {
+	if !errors.Is(err, packslip.ErrUnsupported) {
 		t.Errorf("err = %v, want ErrUnsupported", err)
 	}
 	// Keyless failures must never be reported as unsupported.
@@ -268,7 +270,7 @@ func TestVerifyKeylessKeySignedBundle(t *testing.T) {
 		sig := m["dsseEnvelope"].(map[string]any)["signatures"].([]any)[0].(map[string]any)
 		sig["sig"] = base64.StdEncoding.EncodeToString([]byte("not a signature"))
 	}), githubIssuer)
-	if errors.Is(err, ErrUnsupported) {
+	if errors.Is(err, packslip.ErrUnsupported) {
 		t.Errorf("keyless failure reported as unsupported: %v", err)
 	}
 }
