@@ -5,7 +5,7 @@
 `statement-validity.json`, `forge-identity.json` and `signer-fingerprint.json`
 are unmodified copies of the Packslip conformance vectors. dbc supports only
 github.com projects, so the test expects the GitLab cases of
-`forge-identity.json` to be refused. It does not use `signer_continues` yet.
+`forge-identity.json` to be refused.
 
 - Source: https://github.com/jdx/packslip/tree/v1.13.0/tests/conformance
 - SHA-256:
