@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/ProtonMail/gopenpgp/v3/crypto"
@@ -29,13 +30,17 @@ import (
 )
 
 // parsePackageBuild parses the command line of dbc package build after
-// adding the required options.
+// adding the required options. The version is 1.2.0 unless args give one.
 func parsePackageBuild(t *testing.T, args ...string) (PackageBuildCmd, error) {
 	t.Helper()
 	var parsed cmds
 	p, err := newParser(&parsed)
 	require.NoError(t, err)
-	if err := p.Parse(append([]string{"package", "build", "--id", "example", "--driver-version", "1.2.0"}, args...)); err != nil {
+	command := []string{"package", "build", "--id", "example"}
+	if !slices.Contains(args, "--driver-version") {
+		command = append(command, "--driver-version", "1.2.0")
+	}
+	if err := p.Parse(append(command, args...)); err != nil {
 		return PackageBuildCmd{}, err
 	}
 	return *parsed.Package.Build, nil
