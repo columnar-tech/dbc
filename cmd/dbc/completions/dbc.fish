@@ -59,6 +59,7 @@ complete -f -c dbc -n '__fish_dbc_needs_command' -a 'search' -d 'Search for driv
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'remove' -d 'Remove a driver from the driver list'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'info' -d 'Get detailed information about a specific driver'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'docs' -d 'Open driver documentation in a web browser'
+complete -f -c dbc -n '__fish_dbc_needs_command' -a 'package' -d 'Build driver packages'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'registry' -d 'Show the configured driver registries'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'signing-key' -d 'Show the configured signing keys'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'completion' -d 'Generate shell completions'
@@ -148,6 +149,48 @@ complete -f -c dbc -n '__fish_dbc_using_subcommand completion' -l help -d 'Help'
 complete -f -c dbc -n '__fish_dbc_using_subcommand completion' -a 'bash' -d 'Generate autocompletion script for bash'
 complete -f -c dbc -n '__fish_dbc_using_subcommand completion' -a 'zsh' -d 'Generate autocompletion script for zsh'
 complete -f -c dbc -n '__fish_dbc_using_subcommand completion' -a 'fish' -d 'Generate autocompletion script for fish'
+
+# Helper function to check if we're using package subcommand and need a nested subcommand
+function __fish_dbc_package_needs_subcommand
+    set -l cmd (__fish_dbc_tokens)
+    if test (count $cmd) -eq 2
+        if test $cmd[2] = "package"
+            return 0
+        end
+    end
+    return 1
+end
+
+# Helper function to check if we're using a specific package subcommand
+function __fish_dbc_package_using_subcommand
+    set -l cmd (__fish_dbc_tokens)
+    if test (count $cmd) -gt 2
+        if test $cmd[2] = "package" -a $argv[1] = $cmd[3]
+            return 0
+        end
+    end
+    return 1
+end
+
+# package subcommand
+complete -f -c dbc -n '__fish_dbc_package_needs_subcommand' -s h -d 'Help'
+complete -f -c dbc -n '__fish_dbc_package_needs_subcommand' -l help -d 'Help'
+complete -f -c dbc -n '__fish_dbc_package_needs_subcommand' -a 'build' -d 'Build a driver package from a shared library'
+
+# package build subcommand
+complete -c dbc -n '__fish_dbc_package_using_subcommand build' -s h -d 'Help'
+complete -c dbc -n '__fish_dbc_package_using_subcommand build' -l help -d 'Help'
+complete -x -c dbc -n '__fish_dbc_package_using_subcommand build' -l id -d 'Driver ID, the name to install the driver by'
+complete -x -c dbc -n '__fish_dbc_package_using_subcommand build' -l driver-version -d 'Version of the driver'
+complete -x -c dbc -n '__fish_dbc_package_using_subcommand build' -l platform -a 'linux_amd64 linux_arm64 macos_amd64 macos_arm64 windows_amd64 windows_arm64' -d 'Platform of the library'
+complete -r -c dbc -n '__fish_dbc_package_using_subcommand build' -l manifest-template -d 'TOML template for the MANIFEST file of the package'
+complete -x -c dbc -n '__fish_dbc_package_using_subcommand build' -l entrypoint -d 'Name of the init function of the driver'
+complete -r -c dbc -n '__fish_dbc_package_using_subcommand build' -l license-file -d 'File to include as LICENSE'
+complete -r -c dbc -n '__fish_dbc_package_using_subcommand build' -l notice-file -d 'File to include as NOTICE'
+complete -r -c dbc -n '__fish_dbc_package_using_subcommand build' -l signature-file -d 'Detached OpenPGP signature of the library to include'
+complete -x -c dbc -n '__fish_dbc_package_using_subcommand build' -l output-dir -s o -a '(__fish_complete_directories)' -d 'Directory to write to'
+complete -c dbc -n '__fish_dbc_package_using_subcommand build' -l checksum -d 'Also write the SHA-256 hash of the archive to a .sha256 file'
+complete -c dbc -n '__fish_dbc_package_using_subcommand build' -l json -d 'Print output as JSON instead of plaintext'
 
 # Helper function to check if we're using registry subcommand and need a nested subcommand
 function __fish_dbc_registry_needs_subcommand

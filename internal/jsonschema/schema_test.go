@@ -717,3 +717,28 @@ func TestLockStatus(t *testing.T) {
 		t.Errorf("round trip mismatch: %+v", got)
 	}
 }
+
+func TestPackageBuildStatus(t *testing.T) {
+	v := jsonschema.PackageBuildStatus{
+		Status:        "built",
+		Driver:        "example",
+		Version:       "1.2.0",
+		Platform:      "linux_amd64",
+		ArchivePath:   "/dist/example_linux_amd64_v1.2.0.tar.gz",
+		ArchiveSHA256: "aa",
+		LibrarySHA256: "bb",
+	}
+	b, _ := json.Marshal(v)
+	if string(b) != `{"status":"built","driver":"example","version":"1.2.0","platform":"linux_amd64","archive_path":"/dist/example_linux_amd64_v1.2.0.tar.gz","archive_sha256":"aa","library_sha256":"bb"}` {
+		t.Errorf("unexpected JSON: %s", b)
+	}
+	v.ChecksumPath, v.SignatureFile = "/dist/x.sha256", "lib.so.sig"
+	b, _ = json.Marshal(v)
+	var got jsonschema.PackageBuildStatus
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got != v {
+		t.Errorf("round trip mismatch: %+v", got)
+	}
+}

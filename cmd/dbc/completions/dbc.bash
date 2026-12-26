@@ -4,7 +4,7 @@ _dbc() {
     local cur prev words cword
     _init_completion || return
 
-    local subcommands="install upgrade uninstall list init add sync lock search info docs remove registry signing-key completion auth"
+    local subcommands="install upgrade uninstall list init add sync lock search info docs remove package registry signing-key completion auth"
     local global_opts="--help -h --version --quiet -q"
 
     # Skip leading global options to find the subcommand.
@@ -71,6 +71,9 @@ _dbc() {
             ;;
         remove)
             _dbc_remove_completions
+            ;;
+        package)
+            _dbc_package_completions
             ;;
         registry)
             _dbc_registry_completions
@@ -359,6 +362,49 @@ _dbc_completion_completions() {
     fi
 
     COMPREPLY=()
+}
+
+_dbc_package_completions() {
+    local cur prev
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    # If we're at position 2 (right after "package"), suggest subcommands
+    if [[ $COMP_CWORD -eq 2 ]]; then
+        if [[ "$cur" == -* ]]; then
+            COMPREPLY=($(compgen -W "-h --help" -- "$cur"))
+        else
+            COMPREPLY=($(compgen -W "build" -- "$cur"))
+        fi
+        return 0
+    fi
+
+    case "${COMP_WORDS[2]}" in
+        build)
+            case "$prev" in
+                --id|--driver-version|--entrypoint)
+                    COMPREPLY=()
+                    return 0
+                    ;;
+                --platform)
+                    COMPREPLY=($(compgen -W "linux_amd64 linux_arm64 macos_amd64 macos_arm64 windows_amd64 windows_arm64" -- "$cur"))
+                    return 0
+                    ;;
+                --output-dir|-o)
+                    COMPREPLY=($(compgen -d -- "$cur"))
+                    return 0
+                    ;;
+            esac
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=($(compgen -W "-h --help --id --driver-version --platform --manifest-template --entrypoint --license-file --notice-file --signature-file --output-dir -o --checksum --json" -- "$cur"))
+                return 0
+            fi
+            COMPREPLY=($(compgen -f -- "$cur"))
+            ;;
+        *)
+            COMPREPLY=()
+            ;;
+    esac
 }
 
 _dbc_registry_completions() {

@@ -49,6 +49,7 @@ $ dbc [OPTIONS] <COMMAND>
 <dt><a href="#remove">dbc remove</a></dt><dd><p>Remove a driver from the <a href="../../concepts/driver_list/">driver list</a></p></dd>
 <dt><a href="#sync">dbc sync</a></dt><dd><p>Install the drivers from the <a href="../../concepts/driver_list/">driver list</a></p></dd>
 <dt><a href="#lock">dbc lock</a></dt><dd><p>Create or update the lock file from the <a href="../../concepts/driver_list/">driver list</a> without installing drivers</p></dd>
+<dt><a href="#package">dbc package</a></dt><dd><p>Build driver packages</p></dd>
 <dt><a href="#registry">dbc registry</a></dt><dd><p>Show the configured driver registries</p></dd>
 <dt><a href="#signing-key">dbc signing-key</a></dt><dd><p>Show the configured signing keys</p></dd>
 <dt><a href="#auth">dbc auth</a></dt><dd><p>Manage driver registry credentials</p></dd>
@@ -489,6 +490,102 @@ $ dbc docs <DRIVER>
 `--quiet`, `-q` {{ since_version('v0.2.0') }}
 
 :   Suppress all output
+
+## package
+
+{{ since_version('v0.4.0') }}
+
+<h3>Usage</h3>
+
+```console
+$ dbc package build [OPTIONS] --id <ID> --driver-version <VERSION> <LIBRARY>
+```
+
+<h3>Subcommands</h3>
+
+### build
+
+Build a driver package from a compiled shared library. Install it with `dbc install` from a file or URL, or use it with an [HTTP source](driver_list.md#http-source).
+
+```console
+$ dbc package build --id example --driver-version 1.2.0 --platform linux_amd64 ./libadbc_driver_example.so
+Built example_linux_amd64_v1.2.0.tar.gz
+```
+
+dbc overwrites an existing package of the same name. With the same inputs and options, the same dbc binary produces a byte-for-byte identical package.
+
+dbc does not load the library or check that it matches the platform or exports the entrypoint.
+
+<h3>Arguments</h3>
+
+`LIBRARY`
+
+:   Path to the shared library. The package keeps its file name.
+
+<h3>Options</h3>
+
+`--id ID`
+
+:   Required. The driver ID to use at installation. Start with an ASCII letter or digit. The rest can also include `.`, `_` and `-`. The ID cannot end in a dot or use a reserved Windows device name.
+
+`--driver-version VERSION`
+
+:   Required. A full semantic version, such as `1.2.0` or `v1.2.0`.
+
+`--platform PLATFORM`
+
+:   The library's target platform. Defaults to the platform running dbc. You can build for any of `linux_amd64`, `linux_arm64`, `macos_amd64`, `macos_arm64`, `windows_amd64` and `windows_arm64`.
+
+`--manifest-template FILE`
+
+:   A TOML template for the package's `MANIFEST`.
+
+    ```toml
+    name = "ADBC Driver for Example"
+    description = "An ADBC driver for Example"
+    publisher = "Example Project"
+    license = "Apache-2.0"
+
+    [ADBC]
+    version = "1.1.0"
+
+    [Driver]
+    entrypoint = "AdbcDriverExampleInit"
+    ```
+
+    All keys are optional. `name` defaults to the driver ID. dbc replaces the top-level `version` with `--driver-version` without the leading `v`. It leaves `ADBC.version` unchanged.
+
+    Omit `[Files]` and `Driver.shared`. dbc sets them at build time and install time, respectively. If present, `manifest_version` must be `1`. Use the exact spelling and case of known keys. dbc keeps extra fields but drops comments.
+
+`--entrypoint SYMBOL`
+
+:   The driver's init function. Overrides `Driver.entrypoint` in the template. If neither is set, dbc omits the entrypoint.
+
+`--license-file FILE`, `--notice-file FILE`
+
+:   Include these files as `LICENSE` and `NOTICE`.
+
+`--signature-file FILE`
+
+:   Include a detached OpenPGP signature of the library as `<library>.sig`. dbc does not verify it during the build. For unsigned packages, use `dbc install --no-signing-key` or set `signing_key = false` in the HTTP source.
+
+`--output-dir DIR`, `-o DIR`
+
+:   Write the package to this directory. dbc creates it if needed. Defaults to the current directory.
+
+`--checksum`
+
+:   Write the package's SHA-256 hash to `<package>.sha256` in GNU `sha256sum` format. An HTTP source can use this file as its `checksum_url`.
+
+    If the file already exists, the build fails without `--checksum` because the old hash may be stale. Use `--checksum` to replace it or remove the file before building.
+
+`--json`
+
+:   Print the result as JSON.
+
+`--quiet`, `-q`
+
+:   Suppress normal output. Errors and JSON output are still printed.
 
 ## registry
 
