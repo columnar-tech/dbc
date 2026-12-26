@@ -31,6 +31,7 @@ function _dbc {
                 'info[Get detailed information about a specific driver]' \
                 'docs[Open driver documentation in a web browser]' \
                 'remove[Remove a driver from the driver list]' \
+                'package[Build driver packages]' \
                 'registry[Show the configured driver registries]' \
                 'signing-key[Show the configured signing keys]' \
                 'completion[Generate shell completions]' \
@@ -73,6 +74,9 @@ function _dbc {
                 ;;
                 remove)
                     _dbc_remove_completions
+                ;;
+                package)
+                    _dbc_package_completions
                 ;;
                 registry)
                     _dbc_registry_completions
@@ -219,6 +223,45 @@ function _dbc_completion_completions {
         '(--help)-h[Help]' \
         '(-h)--help[Help]' \
         ':shell type:(bash zsh fish)'
+}
+
+function _dbc_package_completions {
+    local line state
+
+    _arguments -C \
+        '(--help)-h[Help]' \
+        '(-h)--help[Help]' \
+        "1: :->package_subcommand" \
+        "*::arg:->package_args"
+
+    case $state in
+        package_subcommand)
+            _values "package subcommand" \
+                'build[Build a driver package from a shared library]'
+        ;;
+        package_args)
+            case $line[1] in
+                build)
+                    _arguments \
+                        '(--help)-h[Help]' \
+                        '(-h)--help[Help]' \
+                        '--id[Driver ID, the name to install the driver by]: :' \
+                        '--driver-version[Version of the driver]: :' \
+                        '--platform[Platform of the library]: :(linux_amd64 linux_arm64 macos_amd64 macos_arm64 windows_amd64 windows_arm64)' \
+                        '--manifest-template[TOML template for the MANIFEST file of the package]: :_files' \
+                        '--entrypoint[Name of the init function of the driver]: :' \
+                        '--license-file[File to include as LICENSE]: :_files' \
+                        '--notice-file[File to include as NOTICE]: :_files' \
+                        '--signature-file[Detached OpenPGP signature of the library to include]: :_files' \
+                        '(-o)--output-dir[Directory to write to]: :_files -/' \
+                        '(--output-dir)-o[Directory to write to]: :_files -/' \
+                        '--checksum[Also write the SHA-256 hash of the archive to a .sha256 file]' \
+                        '--json[Print output as JSON instead of plaintext]' \
+                        ':driver library:_files'
+                ;;
+            esac
+        ;;
+    esac
 }
 
 function _dbc_registry_completions {

@@ -63,12 +63,13 @@ func TestHelpLeavesOutTheVersionLine(t *testing.T) {
 		{"info", "--help"}, {"info", "-h"},
 		{"auth", "login", "--help"},
 		{"list", "-h"}, {"registry", "list", "-h"}, {"signing-key", "list", "-h"},
+		{"package", "build", "-h"},
 	} {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {
 			out := renderSubcommandHelp(t, argv...)
 			check(t, out)
 			switch argv[0] {
-			case "install", "list", "registry", "signing-key":
+			case "install", "list", "package", "registry", "signing-key":
 				// The usage line, a blank line, the description and another
 				// blank line come before the arguments and options.
 				command := strings.Join(argv[:len(argv)-1], " ")

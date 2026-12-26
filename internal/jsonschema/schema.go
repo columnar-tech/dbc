@@ -104,6 +104,34 @@ type InstallProgressEvent struct {
 }
 
 // -----------------------------------------------------------------------------
+// Package
+// -----------------------------------------------------------------------------
+
+// PackageBuildStatus is the JSON payload emitted after dbc package build wrote
+// a driver package.
+type PackageBuildStatus struct {
+	// Status is the outcome: "built".
+	Status string `json:"status"`
+	// Driver is the driver ID.
+	Driver string `json:"driver"`
+	// Version is the driver version, without a leading v.
+	Version string `json:"version"`
+	// Platform is the platform tuple that the package is for.
+	Platform string `json:"platform"`
+	// ArchivePath is the absolute path of the package archive.
+	ArchivePath string `json:"archive_path"`
+	// ArchiveSHA256 is the hex-encoded SHA-256 hash of the package archive.
+	ArchiveSHA256 string `json:"archive_sha256"`
+	// LibrarySHA256 is the hex-encoded SHA-256 hash of the driver library.
+	LibrarySHA256 string `json:"library_sha256"`
+	// ChecksumPath is the absolute path of the checksum file, if requested.
+	ChecksumPath string `json:"checksum_path,omitempty"`
+	// SignatureFile is the name of the signature in the archive, if one was
+	// included. dbc did not verify it.
+	SignatureFile string `json:"signature_file,omitempty"`
+}
+
+// -----------------------------------------------------------------------------
 // Uninstall
 // -----------------------------------------------------------------------------
 
