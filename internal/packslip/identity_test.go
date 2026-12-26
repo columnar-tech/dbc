@@ -26,10 +26,12 @@ func TestForgeIdentityVectors(t *testing.T) {
 		Cases []struct {
 			Name string `json:"name"`
 			Pin  struct {
+				Project      string `json:"project"`
 				RepositoryID string `json:"repository_id"`
 			} `json:"pin"`
-			Requested string `json:"requested"`
-			Release   struct {
+			PreviousSigner string `json:"previous_signer"`
+			Requested      string `json:"requested"`
+			Release        struct {
 				Project     string `json:"project"`
 				Signer      string `json:"signer"`
 				Certificate struct {
@@ -40,6 +42,8 @@ func TestForgeIdentityVectors(t *testing.T) {
 			Expect struct {
 				Outcome string `json:"outcome"`
 				Reason  string `json:"reason"`
+				// SignerContinues is nil when the case does not say.
+				SignerContinues *bool `json:"signer_continues"`
 			} `json:"expect"`
 		} `json:"cases"`
 	}
@@ -48,7 +52,7 @@ func TestForgeIdentityVectors(t *testing.T) {
 		"different-repository": errDifferentRepository,
 		"project-mismatch":     errProjectMismatch,
 	}
-	github, gitlab := 0, 0
+	github, gitlab, signers := 0, 0, 0
 	for _, c := range vectors.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			claims := Claims{
@@ -80,10 +84,18 @@ func TestForgeIdentityVectors(t *testing.T) {
 			default:
 				t.Fatalf("unknown outcome %q", c.Expect.Outcome)
 			}
+			if c.Expect.SignerContinues != nil {
+				signers++
+				before := parseSigner(TrustRecord{Project: c.Pin.Project, Signer: c.PreviousSigner + "@refs/tags/v0.9.0"})
+				after := parseSigner(TrustRecord{Project: c.Release.Project, Signer: claims.SubjectAlternativeName})
+				if (before == after) != *c.Expect.SignerContinues {
+					t.Errorf("signers %+v and %+v; want continues = %t", before, after, *c.Expect.SignerContinues)
+				}
+			}
 		})
 	}
-	if github != 22 || gitlab != 2 {
-		t.Errorf("ran %d GitHub and %d GitLab cases, want 22 and 2", github, gitlab)
+	if github != 22 || gitlab != 2 || signers != 12 {
+		t.Errorf("ran %d GitHub and %d GitLab cases and compared %d signers, want 22, 2 and 12", github, gitlab, signers)
 	}
 }
 
