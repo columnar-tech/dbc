@@ -1,13 +1,17 @@
 # Test fixtures
 
-## statement-validity.json
+## Conformance vectors
 
-The conformance vectors for the release statement, unmodified.
+`statement-validity.json`, `forge-identity.json` and `signer-fingerprint.json`
+are unmodified copies of the Packslip conformance vectors. dbc supports only
+github.com projects, so the test expects the GitLab cases of
+`forge-identity.json` to be refused. It does not use `signer_continues` yet.
 
-- Source: `tests/conformance/statement-validity.json` of
-  https://github.com/jdx/packslip at tag `v1.13.0`
-  (https://github.com/jdx/packslip/blob/v1.13.0/tests/conformance/statement-validity.json).
-- SHA-256: cf5d2f78fb4381624c764187d5918da8ce1e06f5add06f1c4cc1f8c6f322fbdd
+- Source: https://github.com/jdx/packslip/tree/v1.13.0/tests/conformance
+- SHA-256:
+  - `statement-validity.json`: cf5d2f78fb4381624c764187d5918da8ce1e06f5add06f1c4cc1f8c6f322fbdd
+  - `forge-identity.json`: c67316a2d923e80fa77e60852e772f0b978721648bb74d5ddf2f9b931a222a16
+  - `signer-fingerprint.json`: 457aa813294ef34690efa340322dfbc8a2b2565a2d84d73f3a3383641b29340b
 - License:
 
   MIT License

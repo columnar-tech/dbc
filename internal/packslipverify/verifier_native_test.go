@@ -151,6 +151,18 @@ func TestVerifyKeylessSuccess(t *testing.T) {
 	}
 	t.Logf("claims: %+v", c)
 
+	release, err := packslip.AuthenticateRelease(got, "github.com/jdx/hk",
+		packslip.Pin{Source: "the test", Fingerprint: "ps1_snirenkjwr7m5ozgcufameodnm"})
+	if err != nil {
+		t.Fatalf("AuthenticateRelease: %v", err)
+	}
+	if release.RepositoryID != "922514152" || release.Renamed || release.Statement.Version.String() != "2.12.0" {
+		t.Errorf("release = %+v", release)
+	}
+	if _, err := packslip.AuthenticateRelease(got, "github.com/jdx/mise"); err == nil {
+		t.Error("a release of hk was accepted for mise")
+	}
+
 	// Mutating the result must not affect a later verification of the same
 	// bundle bytes.
 	got.Payload[0] ^= 0xff
