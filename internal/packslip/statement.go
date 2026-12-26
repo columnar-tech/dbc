@@ -221,6 +221,7 @@ func (r *reader) identity(p object) Identity {
 	id.Issuer, _ = r.optional(o, "issuer")
 	r.check(id.Scheme == SchemeKeyless || id.Scheme == SchemeKey, "unknown signing scheme %q", id.Scheme)
 	r.check(id.KeyID != "", "%s is empty", o.at("key_id"))
+	r.check(id.Scheme != SchemeKey || minisignKeyID.MatchString(id.KeyID), "%s: invalid minisign key ID %q", o.at("key_id"), id.KeyID)
 	r.check(id.Scheme != SchemeKeyless || id.Issuer != "", "%s is required for %s", o.at("issuer"), SchemeKeyless)
 	if o.hasValue("pin_workflow") {
 		r.required(o, "pin_workflow", &id.PinWorkflow)
@@ -332,10 +333,12 @@ func (r *reader) requires(o object) *Requires {
 }
 
 var (
-	rfc3339        = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
-	sha256Hex      = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	sha512Hex      = regexp.MustCompile(`^[0-9a-f]{128}$`)
-	token          = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*$`)
+	rfc3339   = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
+	sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	sha512Hex = regexp.MustCompile(`^[0-9a-f]{128}$`)
+	token     = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*$`)
+	// Publishers write a key ID in uppercase, but consumers ignore its case.
+	minisignKeyID  = regexp.MustCompile(`^[0-9A-Fa-f]{16}$`)
 	minimumVersion = regexp.MustCompile(`^[0-9][0-9A-Za-z.+-]*$`)
 	hostLabel      = `[a-z0-9]([a-z0-9-]*[a-z0-9])?`
 	projectName    = regexp.MustCompile(`^` + hostLabel + `(\.` + hostLabel + `)+(/[A-Za-z0-9._~-]+)*$`)
