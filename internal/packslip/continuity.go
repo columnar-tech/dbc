@@ -135,6 +135,9 @@ func parseSigner(r TrustRecord) signer {
 	if m := workflowRef.FindStringSubmatch(s.workflow); m != nil {
 		s.workflow = m[1]
 	}
+	// A workflow under the project's old name is not its own: another repository
+	// may have taken that name, and the certificate has no ID for the workflow's
+	// repository.
 	if p, err := parseGitHubProject(r.Project); err == nil && lowerASCII(p.repository) == s.repository {
 		s.repository = ""
 	}
