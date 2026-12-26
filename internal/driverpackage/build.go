@@ -96,7 +96,8 @@ type Result struct {
 // The archive only gets its name after it passed the checks that dbc install
 // makes. It depends on nothing but the options, the contents of the input
 // files and the library's file name, so the same dbc binary builds the same
-// bytes again.
+// bytes again. Builds of the same package must not run at the same time, or
+// the archive of one can end up with the checksum file of another.
 func Build(opts Options) (Result, error) {
 	if err := validateID(opts.ID); err != nil {
 		return Result{}, err
@@ -110,41 +111,56 @@ func Build(opts Options) (Result, error) {
 		return Result{}, err
 	}
 
-	library, librarySize, err := openLibrary(opts.LibraryPath)
+	libraryName := filepath.Base(opts.LibraryPath)
+	var signatureName string
+	if opts.SignaturePath != "" {
+		signatureName = libraryName + ".sig"
+	}
+	var inputs []input
+	defer func() {
+		for _, in := range inputs {
+			in.file.Close()
+		}
+	}()
+	open := func(kind, path string) (input, error) {
+		in, err := openInput(kind, path)
+		if err == nil {
+			inputs = append(inputs, in)
+		}
+		return in, err
+	}
+
+	library, err := open("driver library", opts.LibraryPath)
 	if err != nil {
 		return Result{}, err
 	}
-	defer library.Close()
-	libraryName := filepath.Base(opts.LibraryPath)
-
-	var signatureName string
-	var attachments []member
-	if opts.SignaturePath != "" {
-		signatureName = libraryName + ".sig"
-		m, err := readMember(signatureName, "signature", opts.SignaturePath)
-		if err != nil {
-			return Result{}, err
-		}
-		if m.size == 0 {
-			return Result{}, fmt.Errorf("the signature file %s is empty", opts.SignaturePath)
-		}
-		attachments = append(attachments, m)
-	}
+	files := []member{library.member(libraryName)}
 	for _, f := range []struct{ name, kind, path string }{
-		{"LICENSE", "license", opts.LicensePath},
-		{"NOTICE", "notice", opts.NoticePath},
+		{signatureName, "signature file", opts.SignaturePath},
+		{"LICENSE", "license file", opts.LicensePath},
+		{"NOTICE", "notice file", opts.NoticePath},
 	} {
 		if f.path == "" {
 			continue
 		}
-		m, err := readMember(f.name, f.kind, f.path)
+		in, err := open(f.kind, f.path)
 		if err != nil {
 			return Result{}, err
 		}
-		attachments = append(attachments, m)
+		files = append(files, in.member(f.name))
 	}
 
-	manifest, err := buildManifest(opts.ManifestTemplatePath, manifestValues{
+	var template []byte
+	if opts.ManifestTemplatePath != "" {
+		in, err := open("manifest template", opts.ManifestTemplatePath)
+		if err != nil {
+			return Result{}, err
+		}
+		if template, err = io.ReadAll(in.file); err != nil {
+			return Result{}, fmt.Errorf("could not read the manifest template: %w", err)
+		}
+	}
+	manifest, err := buildManifest(template, manifestValues{
 		id:         opts.ID,
 		version:    version.String(),
 		entrypoint: opts.Entrypoint,
@@ -156,8 +172,7 @@ func Build(opts Options) (Result, error) {
 	}
 	members := append([]member{
 		{name: "MANIFEST", size: int64(len(manifest)), content: bytes.NewReader(manifest)},
-		{name: libraryName, size: librarySize, content: library},
-	}, attachments...)
+	}, files...)
 
 	archivePath := filepath.Join(opts.OutputDir, archiveName(opts.ID, platform, version))
 	result := Result{
@@ -169,7 +184,18 @@ func Build(opts Options) (Result, error) {
 	if opts.Checksum {
 		result.ChecksumPath = checksumPath(archivePath)
 	}
-	info, err := writePackage(archivePath, opts.Checksum, members)
+	for _, output := range []string{result.ArchivePath, result.ChecksumPath} {
+		if err := checkNotInput(output, inputs); err != nil {
+			return Result{}, err
+		}
+	}
+	info, err := writePackage(archivePath, opts.Checksum, members, func(m config.Manifest) error {
+		// The values that dbc install reads must be the ones reported here.
+		if !resolution.SameVersion(m.Version, version) || m.Files.Driver != libraryName || m.Files.Signature != signatureName {
+			return errors.New("its MANIFEST does not have the values that dbc filled in")
+		}
+		return nil
+	})
 	if err != nil {
 		return Result{}, err
 	}
@@ -212,27 +238,6 @@ func archiveName(id, platform string, version *semver.Version) string {
 
 func checksumPath(archivePath string) string { return archivePath + ".sha256" }
 
-func openLibrary(path string) (*os.File, int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, 0, fmt.Errorf("could not open the driver library: %w", err)
-	}
-	info, err := f.Stat()
-	switch {
-	case err != nil:
-		err = fmt.Errorf("could not inspect the driver library: %w", err)
-	case !info.Mode().IsRegular():
-		err = fmt.Errorf("the driver library %s is not a regular file", path)
-	case info.Size() == 0:
-		err = fmt.Errorf("the driver library %s is empty", path)
-	}
-	if err != nil {
-		f.Close()
-		return nil, 0, err
-	}
-	return f, info.Size(), nil
-}
-
 // member is a file of the archive.
 type member struct {
 	name    string
@@ -240,18 +245,63 @@ type member struct {
 	content io.Reader
 }
 
-func readMember(name, kind, path string) (member, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return member{}, fmt.Errorf("could not read the %s file: %w", kind, err)
+// input is an open input file.
+type input struct {
+	kind string
+	path string
+	file *os.File
+	info fs.FileInfo
+}
+
+func (in input) member(name string) member {
+	return member{name: name, size: in.info.Size(), content: in.file}
+}
+
+// openInput opens an input file. An empty file is always a mistake.
+func openInput(kind, path string) (input, error) {
+	// Check before opening, which can block for a named pipe.
+	info, err := os.Stat(path)
+	switch {
+	case err != nil:
+		return input{}, fmt.Errorf("could not open the %s: %w", kind, err)
+	case !info.Mode().IsRegular():
+		return input{}, fmt.Errorf("the %s %s is not a regular file", kind, path)
+	case info.Size() == 0:
+		return input{}, fmt.Errorf("the %s %s is empty", kind, path)
 	}
-	return member{name: name, size: int64(len(data)), content: bytes.NewReader(data)}, nil
+	f, err := os.Open(path)
+	if err != nil {
+		return input{}, fmt.Errorf("could not open the %s: %w", kind, err)
+	}
+	return input{kind: kind, path: path, file: f, info: info}, nil
+}
+
+// checkNotInput returns an error if writing to output would replace an input
+// file. output is empty when it is not written.
+func checkNotInput(output string, inputs []input) error {
+	if output == "" {
+		return nil
+	}
+	info, err := os.Stat(output)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("could not check for an existing file: %w", err)
+	}
+	for _, in := range inputs {
+		if os.SameFile(info, in.info) {
+			return fmt.Errorf("the %s %s would be replaced by the output file %s", in.kind, in.path, output)
+		}
+	}
+	return nil
 }
 
 // writePackage writes the archive, and its checksum file if requested. Both
-// are finished in a temporary directory next to their destination first, so a
-// failure leaves existing files alone.
-func writePackage(archivePath string, checksum bool, members []member) (_ config.PackageArchiveInfo, err error) {
+// are finished and checked in a temporary directory next to their destination
+// first, so existing files are only touched once there is a package to replace
+// them. check is given the MANIFEST as dbc install reads it.
+func writePackage(archivePath string, checksum bool, members []member, check func(config.Manifest) error) (_ config.PackageArchiveInfo, err error) {
 	var none config.PackageArchiveInfo
 	if !checksum {
 		// Replacing only the archive would leave a checksum that does not
@@ -282,7 +332,7 @@ func writePackage(archivePath string, checksum bool, members []member) (_ config
 	}()
 
 	tempArchive := filepath.Join(tempDir, name)
-	info, err := writeArchive(tempArchive, members)
+	info, err := writeArchive(tempArchive, members, check)
 	if err != nil {
 		return none, err
 	}
@@ -307,7 +357,7 @@ func writePackage(archivePath string, checksum bool, members []member) (_ config
 }
 
 // writeArchive writes the archive to path and checks it as dbc install does.
-func writeArchive(path string, members []member) (config.PackageArchiveInfo, error) {
+func writeArchive(path string, members []member, check func(config.Manifest) error) (config.PackageArchiveInfo, error) {
 	var none config.PackageArchiveInfo
 	f, err := os.Create(path)
 	if err != nil {
@@ -318,6 +368,9 @@ func writeArchive(path string, members []member) (config.PackageArchiveInfo, err
 		return none, fmt.Errorf("could not write the package: %w", err)
 	}
 	info, err := config.InspectPackageArchive(f)
+	if err == nil {
+		err = check(info.Manifest)
+	}
 	if err != nil {
 		return none, fmt.Errorf("the package would not be installable: %w", err)
 	}

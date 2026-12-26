@@ -26,7 +26,7 @@ var testValues = manifestValues{id: "example", version: "1.2.0", library: "lib.s
 
 func buildTestManifest(t *testing.T, template string, v manifestValues) (map[string]any, error) {
 	t.Helper()
-	data, err := buildManifest(write(t, t.TempDir(), "manifest.toml", template), v)
+	data, err := buildManifest([]byte(template), v)
 	if err != nil {
 		return nil, err
 	}
@@ -114,10 +114,15 @@ func TestManifestRejectsTemplate(t *testing.T) {
 		"[Driver.shared]\nlinux_amd64=\"\"": "Driver.shared must not be set",
 		`Driver.entrypoint = ""`:            "Driver.entrypoint must be a string",
 		`Driver.entrypoint = 1`:             "Driver.entrypoint must be a string",
-		`Version = "9.9.9"`:                 "unknown key Version; did you mean version?",
-		"[files]\ndriver = \"x\"":           "unknown key files; did you mean Files?",
-		"[Driver]\nShared = \"x\"":          "unknown key Driver.Shared; did you mean Driver.shared?",
-		`ADBC.Features.supported = []`:      "unknown key ADBC.Features; did you mean ADBC.features?",
+		`Version = "9.9.9"`:                 "unknown key \"Version\"; did you mean version?",
+		"[files]\ndriver = \"x\"":           "unknown key \"files\"; did you mean Files?",
+		"[Driver]\nShared = \"x\"":          "unknown key Driver.\"Shared\"; did you mean Driver.shared?",
+		`ADBC.Features.supported = []`:      "unknown key ADBC.\"Features\"; did you mean ADBC.features?",
+		// Go's lower case of U+0130 is an ASCII i, and the TOML decoder
+		// matches keys by it.
+		`"vers\u0130on" = "9.9.9"`:                "did you mean version?",
+		"[\"F\\u0130les\"]\ndriver = \"LICENSE\"": "did you mean Files?",
+		"[\"Dr\\u0130ver\"]\nshared = \"/x\"":     "did you mean Driver?",
 	} {
 		t.Run(template, func(t *testing.T) {
 			_, err := buildTestManifest(t, template, testValues)

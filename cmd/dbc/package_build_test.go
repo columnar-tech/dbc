@@ -169,8 +169,8 @@ func TestPackageBuildNamesRoundTrip(t *testing.T) {
 	require.NoError(t, os.WriteFile(library, []byte("library"), 0o644))
 	dir := t.TempDir()
 	for _, id := range []string{"example", "my-driver_2", "x_linux_amd64", "x_linux_amd64_v1.0.0", "a.b-1.0.0", "x_"} {
-		for _, version := range []string{"1.2.0", "1.2.0-dev.3.gabc-dirty", "1.2.0-1.2.3", "1.2.0+linux-1.0.0", "1.2.0-rc.1+b-2.0.0"} {
-			for _, platform := range []string{"linux_amd64", "macos_arm64", "windows_arm64"} {
+		for _, version := range []string{"1.2.0", "1.2.0-dev.3.gabc-dirty", "1.2.0-1.2.3", "1.2.0+linux-1.0.0", "1.2.0-rc.1+b-2.0.0", "1.2.0+ci.tgz"} {
+			for _, platform := range []string{"linux_amd64", "linux_arm64", "macos_amd64", "macos_arm64", "windows_amd64", "windows_arm64"} {
 				res, err := driverpackage.Build(driverpackage.Options{ID: id, Version: version, Platform: platform, LibraryPath: library, OutputDir: dir})
 				require.NoError(t, err)
 				got, ok := archiveDriverIDFor(filepath.Base(res.ArchivePath), platform, false)

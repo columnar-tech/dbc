@@ -239,10 +239,12 @@ func TestBuildRejectsOptions(t *testing.T) {
 		"library directory":   {func(o *Options) { o.LibraryPath = filepath.Dir(o.LibraryPath) }, "driver library"},
 		"empty library":       {func(o *Options) { o.LibraryPath = empty }, "is empty"},
 		"empty signature":     {func(o *Options) { o.SignaturePath = empty }, "is empty"},
-		"missing signature":   {func(o *Options) { o.SignaturePath = empty + ".sig" }, "could not read the signature file"},
-		"missing license":     {func(o *Options) { o.LicensePath = empty + ".txt" }, "could not read the license file"},
-		"missing notice":      {func(o *Options) { o.NoticePath = empty + ".txt" }, "could not read the notice file"},
-		"missing template":    {func(o *Options) { o.ManifestTemplatePath = empty + ".toml" }, "could not read the manifest template"},
+		"missing signature":   {func(o *Options) { o.SignaturePath = empty + ".sig" }, "could not open the signature file"},
+		"missing license":     {func(o *Options) { o.LicensePath = empty + ".txt" }, "could not open the license file"},
+		"empty license":       {func(o *Options) { o.LicensePath = empty }, "is empty"},
+		"notice directory":    {func(o *Options) { o.NoticePath = filepath.Dir(empty) }, "notice file"},
+		"missing notice":      {func(o *Options) { o.NoticePath = empty + ".txt" }, "could not open the notice file"},
+		"missing template":    {func(o *Options) { o.ManifestTemplatePath = empty + ".toml" }, "could not open the manifest template"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts := testOptions(t)
@@ -325,4 +327,36 @@ func TestBuildReplacesExistingFiles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, second.ArchiveSHA256, third.ArchiveSHA256)
 	assert.Equal(t, []string{filepath.Base(third.ArchivePath)}, names(t, opts.OutputDir))
+}
+
+// A mistaken argument must not cost the user a file that dbc cannot rebuild.
+func TestBuildDoesNotReplaceInputs(t *testing.T) {
+	const archive = "example_linux_amd64_v1.2.0.tar.gz"
+	for name, set := range map[string]func(*Options, string){
+		"library":   func(o *Options, path string) { o.LibraryPath = path },
+		"signature": func(o *Options, path string) { o.SignaturePath = path },
+		"license":   func(o *Options, path string) { o.LicensePath = path },
+		"template":  func(o *Options, path string) { o.ManifestTemplatePath = path },
+	} {
+		for _, output := range []string{archive, archive + ".sha256"} {
+			t.Run(name+" "+output, func(t *testing.T) {
+				opts := testOptions(t)
+				opts.Checksum = true
+				set(&opts, write(t, opts.OutputDir, output, "# the original"))
+				_, err := Build(opts)
+				require.ErrorContains(t, err, "would be replaced by the output file")
+				assert.Equal(t, map[string]string{output: "# the original"}, readDir(t, opts.OutputDir))
+			})
+		}
+	}
+}
+
+func TestBuildCleansUpWhenTheArchiveCannotBeSaved(t *testing.T) {
+	opts := testOptions(t)
+	opts.Checksum = true
+	archive := filepath.Join(opts.OutputDir, "example_linux_amd64_v1.2.0.tar.gz")
+	require.NoError(t, os.MkdirAll(filepath.Join(archive, "x"), 0o755))
+	_, err := Build(opts)
+	require.ErrorContains(t, err, "could not save the package")
+	assert.Equal(t, []string{filepath.Base(archive), filepath.Base(archive) + ".sha256"}, names(t, opts.OutputDir))
 }

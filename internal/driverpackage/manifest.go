@@ -17,7 +17,6 @@ package driverpackage
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -53,22 +52,16 @@ var manifestKeys = table{
 	"PostInstall": {"messages": nil},
 }
 
-// buildManifest completes the template at path, or an empty one if path is
-// empty, into a MANIFEST. It works on the decoded TOML rather than on
-// config.Manifest so that it keeps keys that dbc does not know.
-func buildManifest(path string, v manifestValues) ([]byte, error) {
+// buildManifest completes a template, which can be empty, into a MANIFEST. It
+// works on the decoded TOML rather than on config.Manifest so that it keeps
+// keys that dbc does not know.
+func buildManifest(template []byte, v manifestValues) ([]byte, error) {
 	manifest := map[string]any{}
-	if path != "" {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("could not read the manifest template: %w", err)
-		}
-		if err := toml.Unmarshal(data, &manifest); err != nil {
-			return nil, fmt.Errorf("could not parse the manifest template %s: %w", path, err)
-		}
+	if err := toml.Unmarshal(template, &manifest); err != nil {
+		return nil, fmt.Errorf("could not parse the manifest template: %w", err)
 	}
 	if err := completeManifest(manifest, v); err != nil {
-		return nil, fmt.Errorf("manifest template %s: %w", path, err)
+		return nil, fmt.Errorf("invalid manifest template: %w", err)
 	}
 	data, err := toml.Marshal(manifest)
 	if err != nil {
@@ -128,11 +121,13 @@ func completeManifest(manifest map[string]any, v manifestValues) error {
 func checkSpelling(values map[string]any, known table, prefix string) error {
 	for key, value := range values {
 		for want, nested := range known {
-			if !strings.EqualFold(key, want) {
+			// The decoder compares lower-case keys, which differs from
+			// EqualFold for a few characters outside ASCII.
+			if !strings.EqualFold(key, want) && strings.ToLower(key) != strings.ToLower(want) {
 				continue
 			}
 			if key != want {
-				return fmt.Errorf("unknown key %s%s; did you mean %s%s?", prefix, key, prefix, want)
+				return fmt.Errorf("unknown key %s%q; did you mean %s%s?", prefix, key, prefix, want)
 			}
 			if values, ok := value.(map[string]any); ok {
 				if err := checkSpelling(values, nested, prefix+want+"."); err != nil {
