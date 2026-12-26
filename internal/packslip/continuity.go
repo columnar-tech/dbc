@@ -117,18 +117,24 @@ type signer struct {
 	workflow   string
 }
 
-// Both a file name and a ref can contain @, but a file name has no slash. The
-// ref is therefore what follows the only @refs/ after a file name, or a commit
-// at the end.
-var workflowURI = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/(\.github/workflows/[^/]+\.ya?ml)@(?:refs/.+|[0-9a-f]{40}|[0-9a-f]{64})$`)
+var (
+	signerURI = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/(.+)$`)
+	// Both a file name and a ref can contain @, but a file name has no slash.
+	// The ref is therefore what follows the only @refs/ after a file name, or
+	// a commit at the end.
+	workflowRef = regexp.MustCompile(`^(\.github/workflows/[^/]+\.ya?ml)@(?:refs/.+|[0-9a-f]{40}|[0-9a-f]{64})$`)
+)
 
 func parseSigner(r TrustRecord) signer {
-	m := workflowURI.FindStringSubmatch(r.Signer)
-	if m == nil {
-		// Not a workflow file with a known kind of ref: compare it as a whole.
+	uri := signerURI.FindStringSubmatch(r.Signer)
+	if uri == nil {
 		return signer{repository: r.Signer}
 	}
-	s := signer{repository: lowerASCII(m[1]), workflow: m[2]}
+	s := signer{repository: lowerASCII(uri[1]), workflow: uri[2]}
+	// An unknown kind of ref stays part of the workflow.
+	if m := workflowRef.FindStringSubmatch(s.workflow); m != nil {
+		s.workflow = m[1]
+	}
 	if p, err := parseGitHubProject(r.Project); err == nil && lowerASCII(p.repository) == s.repository {
 		s.repository = ""
 	}

@@ -98,6 +98,9 @@ func TestTrustRecordChanges(t *testing.T) {
 			next: unpinned("", "https://github.com/o/r/.github/workflows/other.yml@refs/tags/v2")},
 		{name: "unpinned without IDs, another workflow repository", last: unpinned("", workflow+"@refs/tags/v1"),
 			next: unpinned("", shared+"@refs/tags/v2"), want: []string{"workflow's repository changed"}},
+		{name: "unpinned without IDs, unknown kind of ref", last: unpinned("", workflow+"@v1"), next: unpinned("", workflow+"@v2")},
+		{name: "unpinned without IDs, unknown kind of ref in another repository", last: unpinned("", workflow+"@v1"),
+			next: unpinned("", shared+"@v1"), want: []string{"workflow's repository changed"}},
 		{name: "pinning resumed", last: unpinned("1", workflow+"@refs/tags/v1")},
 		{name: "pinning resumed, another workflow", last: unpinned("1", shared+"@refs/tags/v1"), want: []string{"signing workflow changed"}},
 
