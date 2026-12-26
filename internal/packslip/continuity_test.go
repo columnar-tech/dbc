@@ -25,6 +25,7 @@ func TestTrustRecordChanges(t *testing.T) {
 		workflow = "https://github.com/o/r/.github/workflows/release.yml"
 		shared   = "https://github.com/shared/ci/.github/workflows/release.yml"
 	)
+	commit1, commit2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
 	record := func(edit func(r *TrustRecord)) TrustRecord {
 		r := TrustRecord{
 			Project: "github.com/o/r", RepositoryID: "1", Signer: workflow + "@refs/tags/v1",
@@ -60,21 +61,28 @@ func TestTrustRecordChanges(t *testing.T) {
 	}{
 		{name: "same workflow, new tag", next: signer(workflow + "@refs/tags/v2")},
 		{name: "ref with @", next: signer(workflow + "@refs/tags/x.yml@2")},
-		{name: "ref is a commit", next: signer(workflow + "@0123abc")},
+		{name: "ref is a commit", last: signer(workflow + "@" + commit1), next: signer(workflow + "@" + commit2)},
+		{name: "unknown kind of ref", last: signer(workflow + "@v1"), next: signer(workflow + "@v2"), want: []string{"signing workflow changed"}},
 		{name: "repository in another case", next: signer("https://github.com/O/R/.github/workflows/release.yml@refs/tags/v2")},
 		{name: "another workflow", next: signer("https://github.com/o/r/.github/workflows/other.yml@refs/tags/v2"), want: []string{"signing workflow changed"}},
 		{name: "workflow in another case", next: signer("https://github.com/o/r/.github/workflows/Release.yml@refs/tags/v2"), want: []string{"signing workflow changed"}},
 		{name: "workflow name with @", last: signer("https://github.com/o/r/.github/workflows/a@b.yml@refs/tags/v1"),
 			next: signer("https://github.com/o/r/.github/workflows/a@c.yml@refs/tags/v1"), want: []string{"signing workflow changed"}},
+		{name: "workflow name with an extension before @, new tag", last: signer(workflow + "@other.yml@refs/tags/v1"), next: signer(workflow + "@other.yml@refs/tags/v2")},
+		{name: "workflow name continues after an extension", next: signer(workflow + "@other.yml@refs/tags/v2"), want: []string{"signing workflow changed"}},
+		{name: "workflow name continues after an extension, commit", last: signer(workflow + "@" + commit1),
+			next: signer(workflow + "@other.yml@" + commit1), want: []string{"signing workflow changed"}},
+		{name: "workflow name contains a commit", last: signer(workflow + "@" + commit1),
+			next: signer(workflow + "@" + commit1 + ".yml@refs/tags/v1"), want: []string{"signing workflow changed"}},
 		{name: "own to shared workflow", next: signer(shared + "@refs/heads/main"), want: []string{"signing workflow changed"}},
 		{name: "shared to own workflow", last: signer(shared + "@refs/heads/main"), want: []string{"signing workflow changed"}},
-		{name: "same shared workflow", last: signer(shared + "@v1"), next: signer(shared + "@v2")},
+		{name: "same shared workflow", last: signer(shared + "@refs/tags/v1"), next: signer(shared + "@refs/tags/v2")},
 		{name: "not a workflow file", last: signer("someone@example.com"), next: signer("other@example.com"), want: []string{"signing workflow changed"}},
 		{name: "same signer that is not a workflow file", last: signer("someone@example.com"), next: signer("someone@example.com")},
 
 		{name: "renamed, own workflow", next: moved("https://github.com/new/name/.github/workflows/release.yml@refs/tags/v2")},
 		{name: "renamed, workflow still under the old name", next: moved(workflow + "@refs/tags/v2"), want: []string{"signing workflow changed"}},
-		{name: "renamed without IDs", last: noID(workflow + "@v1"), next: func(r *TrustRecord) {
+		{name: "renamed without IDs", last: noID(workflow + "@refs/tags/v1"), next: func(r *TrustRecord) {
 			moved("https://github.com/new/name/.github/workflows/release.yml@refs/tags/v2")(r)
 			r.RepositoryID = ""
 		}, want: []string{"project changed"}},
@@ -84,14 +92,14 @@ func TestTrustRecordChanges(t *testing.T) {
 		{name: "ID added", last: noID(workflow + "@refs/tags/v0")},
 		{name: "ID added, another workflow", last: noID(shared + "@refs/tags/v0"), want: []string{"signing workflow changed"}},
 
-		{name: "pinning disabled", next: unpinned("1", shared+"@v2"), want: []string{"no longer pins"}},
-		{name: "still unpinned, another workflow", last: unpinned("1", workflow+"@v1"), next: unpinned("1", shared+"@v2")},
-		{name: "unpinned without IDs, another file", last: unpinned("", workflow+"@v1"),
-			next: unpinned("", "https://github.com/o/r/.github/workflows/other.yml@v2")},
-		{name: "unpinned without IDs, another workflow repository", last: unpinned("", workflow+"@v1"),
-			next: unpinned("", shared+"@v2"), want: []string{"workflow's repository changed"}},
-		{name: "pinning resumed", last: unpinned("1", workflow+"@v1")},
-		{name: "pinning resumed, another workflow", last: unpinned("1", shared+"@v1"), want: []string{"signing workflow changed"}},
+		{name: "pinning disabled", next: unpinned("1", shared+"@refs/tags/v2"), want: []string{"no longer pins"}},
+		{name: "still unpinned, another workflow", last: unpinned("1", workflow+"@refs/tags/v1"), next: unpinned("1", shared+"@refs/tags/v2")},
+		{name: "unpinned without IDs, another file", last: unpinned("", workflow+"@refs/tags/v1"),
+			next: unpinned("", "https://github.com/o/r/.github/workflows/other.yml@refs/tags/v2")},
+		{name: "unpinned without IDs, another workflow repository", last: unpinned("", workflow+"@refs/tags/v1"),
+			next: unpinned("", shared+"@refs/tags/v2"), want: []string{"workflow's repository changed"}},
+		{name: "pinning resumed", last: unpinned("1", workflow+"@refs/tags/v1")},
+		{name: "pinning resumed, another workflow", last: unpinned("1", shared+"@refs/tags/v1"), want: []string{"signing workflow changed"}},
 
 		{name: "vendor to repackager", next: func(r *TrustRecord) { r.AttestedBy = AttestedByRepackager }, want: []string{"attested by a repackager"}},
 		{name: "repackager to vendor", last: func(r *TrustRecord) { r.AttestedBy = AttestedByRepackager }},

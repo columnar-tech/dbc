@@ -117,14 +117,15 @@ type signer struct {
 	workflow   string
 }
 
-// The workflow ends at the first .yml or .yaml that is followed by a ref. The
-// ref, which may be a commit, can contain @ too.
-var workflowURI = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/(\.github/workflows/[^/]+?\.ya?ml)@.`)
+// Both a file name and a ref can contain @, but a file name has no slash. The
+// ref is therefore what follows the only @refs/ after a file name, or a commit
+// at the end.
+var workflowURI = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/(\.github/workflows/[^/]+\.ya?ml)@(?:refs/.+|[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func parseSigner(r TrustRecord) signer {
 	m := workflowURI.FindStringSubmatch(r.Signer)
 	if m == nil {
-		// Not a workflow file: the identity can only be compared as a whole.
+		// Not a workflow file with a known kind of ref: compare it as a whole.
 		return signer{repository: r.Signer}
 	}
 	s := signer{repository: lowerASCII(m[1]), workflow: m[2]}
