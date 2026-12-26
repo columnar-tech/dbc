@@ -19,13 +19,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"unicode/utf8"
 )
 
 // reader reads JSON values and keeps the first error, after which its methods
 // return zero values. encoding/json alone is too lenient for a signed
 // document: it matches struct fields regardless of case, keeps the last of
 // duplicate keys, and leaves a field unset for null. Another reader of the
-// same bytes could then see a different statement. checkDuplicateKeys must
+// same bytes could then see a different statement. checkDocument must
 // have accepted the document first.
 type reader struct{ err error }
 
@@ -66,12 +68,29 @@ func (r *reader) object(raw json.RawMessage, path string) object {
 	return o
 }
 
-// checkDuplicateKeys fails when any object in data, which is valid JSON,
-// repeats a key. It covers values that this package passes on without reading,
-// such as extensions.
-func checkDuplicateKeys(data []byte) error {
-	return checkKeys(json.NewDecoder(bytes.NewReader(data)))
+// checkDocument refuses data that readers of JSON could take differently: an
+// object that repeats a key, or an escaped surrogate without its pair, which
+// encoding/json replaces with U+FFFD. It covers values that this package passes
+// on without reading, such as extensions.
+func checkDocument(data []byte) error {
+	if !utf8.Valid(data) || !json.Valid(data) {
+		return errors.New("not valid JSON")
+	}
+	for _, escape := range escapes.FindAll(data, -1) {
+		if loneSurrogate.Match(escape) {
+			return fmt.Errorf("unpaired surrogate %s", escape)
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber() // a number that is not read may exceed float64
+	return checkKeys(dec)
 }
+
+var (
+	// escapes matches each escape in valid JSON, a surrogate pair as one.
+	escapes       = regexp.MustCompile(`\\u[dD][89abAB]..\\u[dD][c-fC-F]..|\\u....|\\.`)
+	loneSurrogate = regexp.MustCompile(`^\\u[dD][89a-fA-F]..$`)
+)
 
 // checkKeys reads one value from dec.
 func checkKeys(dec *json.Decoder) error {

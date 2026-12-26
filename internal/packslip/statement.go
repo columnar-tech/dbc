@@ -16,12 +16,10 @@ package packslip
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Masterminds/semver/v3"
 )
@@ -123,10 +121,7 @@ type Identity struct {
 // [Verified], and the caller must still compare the statement with the
 // certificate, the requested project and version, and the downloaded files.
 func ParseStatement(payload []byte) (*Statement, error) {
-	if !utf8.Valid(payload) || !json.Valid(payload) {
-		return nil, errors.New("packslip: the statement is not valid JSON")
-	}
-	r := &reader{err: checkDuplicateKeys(payload)}
+	r := &reader{err: checkDocument(payload)}
 	s := r.statement(r.object(payload, "statement"))
 	if r.err != nil {
 		return nil, fmt.Errorf("packslip: invalid release statement: %w", r.err)
@@ -165,7 +160,7 @@ func (r *reader) statement(o object) *Statement {
 	v, err := semver.StrictNewVersion(version)
 	r.check(err == nil, "version %q is not a semantic version", version)
 	s.Version = v
-	r.required(p, "published_at", &s.PublishedAt)
+	s.PublishedAt = r.timestamp(p, "published_at")
 	r.optional(p, "notes_url")
 	if p.has("attested_by") {
 		s.AttestedBy = r.string(p, "attested_by")
@@ -193,6 +188,15 @@ func (r *reader) statement(o object) *Statement {
 		r.check(assets[name], "subject %q is neither an artifact nor a resource", name)
 	}
 	return s
+}
+
+// timestamp reads an RFC 3339 time. It also checks a pattern because
+// time.Parse accepts more, such as an offset of 24 hours.
+func (r *reader) timestamp(o object, key string) time.Time {
+	v := r.string(o, key)
+	t, err := time.Parse(time.RFC3339, v)
+	r.check(err == nil && rfc3339.MatchString(v), "%s: %q is not an RFC 3339 time", o.at(key), v)
+	return t
 }
 
 func (r *reader) digest(o object) digest {
@@ -326,6 +330,7 @@ func (r *reader) requires(o object) *Requires {
 }
 
 var (
+	rfc3339        = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
 	sha256Hex      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	sha512Hex      = regexp.MustCompile(`^[0-9a-f]{128}$`)
 	token          = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*$`)
