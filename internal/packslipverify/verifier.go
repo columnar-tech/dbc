@@ -19,8 +19,7 @@
 // The package answers one question: is this bundle cryptographically valid,
 // and which signing certificate claims does it carry? It does not decide
 // whether the signer is trusted. Callers must apply the Packslip consumer
-// rules to the returned [packslip.Claims] and parse the returned payload
-// themselves.
+// rules to the returned claims and parse the returned payload themselves.
 package packslipverify
 
 import "net/http"
