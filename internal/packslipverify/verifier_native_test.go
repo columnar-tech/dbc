@@ -160,6 +160,33 @@ func TestVerifyKeylessSuccess(t *testing.T) {
 	}
 }
 
+// The fixture has both an RFC 3161 timestamp and a Rekor signed entry
+// timestamp. Packslip does not require the former, so the log's time alone
+// must be enough, and a bundle with neither must fail.
+func TestVerifyKeylessObserverTimestamps(t *testing.T) {
+	v := staticVerifier(t, readFile(t, fixtureRoot))
+	material := func(m map[string]any) map[string]any {
+		return m["verificationMaterial"].(map[string]any)
+	}
+	logTimeOnly := mutateBundle(t, func(m map[string]any) {
+		if material(m)["timestampVerificationData"] == nil {
+			t.Fatal("fixture has no RFC 3161 timestamp")
+		}
+		delete(material(m), "timestampVerificationData")
+	})
+	if _, err := v.VerifyKeyless(context.Background(), logTimeOnly, githubIssuer); err != nil {
+		t.Fatalf("log time only: %v", err)
+	}
+	assertRejected(t, v, mutateBundle(t, func(m map[string]any) {
+		delete(material(m), "timestampVerificationData")
+		entry := material(m)["tlogEntries"].([]any)[0].(map[string]any)
+		if entry["inclusionPromise"] == nil {
+			t.Fatal("fixture has no signed entry timestamp")
+		}
+		delete(entry, "inclusionPromise")
+	}), githubIssuer)
+}
+
 func TestVerifyKeylessRejectsIssuer(t *testing.T) {
 	v := staticVerifier(t, readFile(t, fixtureRoot))
 	bundle := readFile(t, fixtureBundle)
