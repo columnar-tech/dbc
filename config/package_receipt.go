@@ -56,7 +56,10 @@ const (
 // signature verifier succeeded before publication and which detached
 // signature file it used; config itself does not guarantee the verification
 // method, key, source trust, or provenance. Reuse must invoke a verifier again.
-// The receipt deliberately contains no source identity.
+// InstallationRequest, when present, is the encoded InstallationRequest the
+// installer passed: what a later update should keep, not evidence. It is read
+// separately, so a request dbc cannot interpret does not invalidate the
+// ownership evidence.
 type packageInstallReceipt struct {
 	SchemaVersion                int                      `json:"schema_version"`
 	RegistrationScope            packageRegistrationScope `json:"registration_scope"`
@@ -72,6 +75,7 @@ type packageInstallReceipt struct {
 	RegistrationFingerprintAlgo  string                   `json:"registration_fingerprint_algorithm"`
 	RegistrationFingerprintVer   int                      `json:"registration_fingerprint_version"`
 	RegistrationFingerprintValue string                   `json:"registration_fingerprint"`
+	InstallationRequest          rawInstallationRequest   `json:"installation_request,omitempty"`
 }
 
 type registrationFingerprintDTO struct {
@@ -281,37 +285,42 @@ func writePackageInstallReceipt(stagingDir string, receipt packageInstallReceipt
 // already verified generation handle. Cleanup keeps this handle open through
 // the subsequent payload deletion so it never reopens a checked pathname.
 func readPackageInstallReceiptAtRoot(generationRoot *os.Root, generationName string) (packageInstallReceipt, bool) {
+	receipt, _, ok := readPackageInstallReceiptWithBytes(generationRoot, generationName)
+	return receipt, ok
+}
+
+func readPackageInstallReceiptWithBytes(generationRoot *os.Root, generationName string) (packageInstallReceipt, []byte, bool) {
 	var empty packageInstallReceipt
 	info, err := generationRoot.Lstat(packageInstallReceiptFilename)
 	if err != nil || !info.Mode().IsRegular() {
-		return empty, false
+		return empty, nil, false
 	}
 	file, err := generationRoot.Open(packageInstallReceiptFilename)
 	if err != nil {
-		return empty, false
+		return empty, nil, false
 	}
 	defer file.Close()
 	openedInfo, err := file.Stat()
 	if err != nil || !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) {
-		return empty, false
+		return empty, nil, false
 	}
 	data, err := io.ReadAll(io.LimitReader(file, packageInstallReceiptMaxSize+1))
 	if err != nil || len(data) > packageInstallReceiptMaxSize {
-		return empty, false
+		return empty, nil, false
 	}
 	var receipt packageInstallReceipt
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&receipt) != nil {
-		return empty, false
+		return empty, nil, false
 	}
 	if decoder.Decode(new(any)) != io.EOF {
-		return empty, false
+		return empty, nil, false
 	}
 	if !validPackageInstallReceiptForGeneration(receipt, generationName) {
-		return empty, false
+		return empty, nil, false
 	}
-	return receipt, true
+	return receipt, data, true
 }
 
 func validPackageInstallReceiptForGeneration(receipt packageInstallReceipt, generationName string) bool {

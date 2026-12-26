@@ -419,3 +419,12 @@ func writeCustomPackageArchive(t *testing.T, manifest string, payloads ...*tar.H
 	require.NoError(t, err)
 	return f
 }
+
+func TestValidateDriverID(t *testing.T) {
+	assert.NoError(t, ValidateDriverID("mysql"))
+	for _, id := range []string{"", "a/b", `a\b`, "CON", "driver.", "driver ", "a:b"} {
+		err := ValidateDriverID(id)
+		assert.Error(t, err, id)
+		assert.ErrorContains(t, err, "invalid driver ID", id)
+	}
+}

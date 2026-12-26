@@ -19,7 +19,6 @@
 
 pub const DBC_OK: i32 = 0;
 pub const DBC_ERROR: i32 = 1;
-pub const DBC_OPTION_BASE_URL: &::core::ffi::CStr = c"base_url";
 pub const DBC_OPTION_USER_AGENT_SUFFIX: &::core::ffi::CStr = c"user_agent_suffix";
 pub const DBC_OPTION_REGISTRY_COUNT: &::core::ffi::CStr = c"registry.count";
 pub const DBC_OPTION_REGISTRY_PREFIX: &::core::ffi::CStr = c"registry.";
@@ -35,7 +34,7 @@ pub const DBC_TARGET_DEFAULT: i32 = 0;
 pub const DBC_TARGET_SYSTEM: i32 = 1;
 pub const DBC_TARGET_USER: i32 = 2;
 pub const DBC_TARGET_DIRECTORY: i32 = 3;
-pub const DBC_INSTALL_ALLOW_UNSIGNED: i32 = 1;
+pub const DBC_INSTALL_SKIP_PACKAGE_SIGNATURE_CHECK: i32 = 1;
 pub const DBC_LICENSE_FORCE: i32 = 1;
 pub const DBC_FIELD_ID: i32 = 0;
 pub const DBC_FIELD_NAME: i32 = 1;

@@ -27,7 +27,7 @@ By default, dbc is configured to communicate with two driver registries: the pub
 
     If you access these registries without dbc, please set a user agent. See [Can I download drivers directly from the driver registries?](../getting_started/faq.md#can-i-download-drivers-directly-from-the-driver-registries).
 
-When you run a command like [`dbc search`](../reference/cli.md#search) or [`dbc install`](../reference/cli.md#install), dbc gets information about the drivers that are available from each configured registry by downloading its `index.yaml` or using a cached copy.
+When you run a command like [`dbc search`](../reference/cli.md#search) or [`dbc install`](../reference/cli.md#install), dbc gets information about the drivers that are available from each configured registry by downloading its `index.yaml` or using a cached copy. See [Registry Index](../reference/registry_index.md) for the format of that file.
 
 ## Configuring registries
 
@@ -44,13 +44,15 @@ The global `config.toml` lives in your user config directory:
 - macOS: `~/Library/Application Support/Columnar/dbc/config.toml`
 - Windows: `%AppData%\Columnar\dbc\config.toml`
 
-Both files use the same `[[registries]]` syntax. Each entry requires a `url` (which must be an `http` or `https` URL) and may include an optional `name`, unique within the file, that is shown as a `[name]` tag in `dbc search` output:
+Both files use the same `[[registries]]` syntax. Each entry requires a `url` (which must be an `http` or `https` URL whose path has no empty, `.` or `..` segments and no escaped `/`) and may include an optional `name`, unique within the file, that is shown as a `[name]` tag in `dbc search` output:
 
 ```toml
 [[registries]]
 url = "https://my-registry.example.com"
 name = "my-registry"
 ```
+
+dbc rejects [unknown keys](../reference/driver_list.md#unknown-keys) in `config.toml` and `dbc.toml` so that a typo such as `exclude_builtin_registry` cannot silently leave the built-in registries enabled.
 
 ### Priority and conflicts
 
@@ -60,7 +62,11 @@ dbc uses the registries in this order, highest priority first:
 2. Global registries (`config.toml`)
 3. Built-in registries
 
-A URL that appears more than once is used only once, at its highest-priority position. When more than one registry publishes a driver with the same name, dbc installs it from the highest-priority registry that has a version matching the request.
+A URL that appears more than once is used only once, at its highest-priority position. When registries with the same signing key publish a driver with the same name, dbc selects the highest eligible version across those registries. Registry priority breaks ties between versions of equal SemVer precedence. If registries with different keys publish the same driver name, dbc reports a signer conflict regardless of their versions. Two keys are the same only when their certificates are identical, and every [unsigned](#signing-keys) registry counts as a signer of its own.
+
+To use a particular registry for a driver, set its [`source`](../reference/driver_list.md#source) in `dbc.toml`. Changing registry priority alone does not move a compatible lock entry to another registry.
+
+To choose where a driver comes from, dbc compares every registry that might publish the driver. A registry whose index cannot be fetched or read (for example because access is denied, it is not found, the request times out or the server fails) is skipped when its packages are verified with the same signing key as those of the registries that publish the driver, since it could not change who signs it. Otherwise, [`dbc add`](../reference/cli.md#add), [`dbc install`](../reference/cli.md#install), [`dbc info`](../reference/cli.md#info), [`dbc lock`](../reference/cli.md#lock) and [`dbc sync`](../reference/cli.md#sync) stop with an error that names the registry instead of resolving from the others. For example, while an unsigned registry, or one with a key that the registries publishing the driver do not share, cannot be reached, drivers without a source cannot be resolved anew. This does not apply to a lock entry that still satisfies the driver list, which is used without fetching every index, to a locked driver without a source that is resolved again, which only needs the registries with its locked signer, nor to drivers with a source and `dbc install` or `dbc info` with `--registry`, which only need their registry. [`dbc search`](../reference/cli.md#search) still lists the drivers of the registries it could reach.
 
 To take a driver from one registry only, set its [`source`](../reference/driver_list.md#source) in the driver list, or pass `--registry` to [`dbc add`](../reference/cli.md#add) or [`dbc install`](../reference/cli.md#install). A `name` in `[[registries]]` lets a source refer to the registry; it is also shown as the registry's `[name]` tag in `dbc search` output, taking precedence over the name the registry's index gives itself.
 
@@ -78,7 +84,7 @@ name = "my-registry"
 
 - The built-in registries are excluded when either the global `config.toml` or the project's `dbc.toml` sets `exclude_builtin_registries = true`. A project cannot bring them back with `false` once the global config excludes them; commands that read the project's `dbc.toml` then print a warning that its `false` has no effect.
 - Only the built-in registries are removed. Global and project `[[registries]]` entries stay, including an entry that names a built-in registry's URL.
-- dbc reports an error if no registry is left, for example when `exclude_builtin_registries = true` is set and neither file has a `[[registries]]` entry.
+- An empty registry list is valid. In a project with no registries, drivers must use [HTTP sources](../reference/driver_list.md#http-source). Commands that need a registry, such as `dbc search`, report an error.
 
 ### Which commands use which registries
 
@@ -86,7 +92,11 @@ name = "my-registry"
 - Project `dbc.toml` registries are used by the commands that manage or discover drivers for the current project — [`dbc add`](../reference/cli.md#add), [`dbc sync`](../reference/cli.md#sync), [`dbc search`](../reference/cli.md#search), [`dbc info`](../reference/cli.md#info), and [`dbc docs`](../reference/cli.md#docs) — which read `dbc.toml` from the current directory.
 - [`dbc install`](../reference/cli.md#install) installs into a user- or system-level [config level](../reference/config_level.md) rather than the project, so it uses only the global and built-in registries and does not read a project `dbc.toml`.
 
-Setting the [`DBC_BASE_URL`](../reference/environment_variables.md#dbc_base_url) environment variable overrides all registry configuration and points dbc at a single registry.
+To see the registries in use and where each is configured, run [`dbc registry list`](../reference/cli.md#registry) in the project directory. Add `--no-project` to see the ones `dbc install` uses.
+
+The [`DBC_BASE_URL`](../reference/environment_variables.md#dbc_base_url)
+override, deprecated in v0.4.0, uses a single registry in place of the
+configured and built-in registries.
 
 ## Mirrors
 
@@ -124,10 +134,11 @@ folder of your user configuration directory, for example
   refuses registry operations if the user config cannot be read or decoded,
   contains an invalid registry entry, or has an invalid replacement rule.
 - The mirror must serve the same bytes as the registry. Requests to a mirror are
-  sent without credentials and without the telemetry identifiers dbc normally
-  adds. Archive hashes and signatures are checked exactly as without a mirror,
-  so a mirror cannot change a driver unnoticed while signature verification is
-  on or the archive hash is pinned in `dbc.lock`.
+  sent without credentials and without the telemetry identifiers dbc adds to
+  requests to the built-in registries. Archive hashes and signatures are checked
+  exactly as without a mirror, so a mirror cannot change a driver unnoticed
+  while signature verification is on or the archive hash is pinned in
+  `dbc.lock`.
 - dbc does not fall back to the original URL when the mirror fails, and refuses
   any redirect to a URL that a rule replaces, whether it comes from the mirror
   or from a site that no rule replaces. Native Go clients also reject
@@ -142,5 +153,126 @@ folder of your user configuration directory, for example
   string, are not supported yet. If the mirror answers 401 or 403, dbc reports
   that the mirror refused access; logging in with `dbc auth login` does not
   help, because no credentials are sent to the mirror.
+
+## Signing keys
+
+{{ since_version('v0.4.0') }}
+
+Unless you pass `--skip-package-signature-check`, dbc checks the signature of
+the drivers it installs from a registry (except for registries declared
+unsigned, see below).
+Drivers from the default registries are signed by Columnar, whose public key is
+built into dbc. If you add a registry whose drivers are signed with another
+OpenPGP key, name that key with `signing_key`, in your user `config.toml` or in
+a project's `dbc.toml`.
+
+You can write the public key in the file itself. This example works as is: it
+configures the default public registry, at its own URL, with Columnar's key
+(the same key that is built into dbc). For your own registry, use the key of
+whoever signs its drivers.
+
+```toml
+[[registries]]
+url = "https://dbc-cdn.columnar.tech"
+signing_key = "columnar-release"
+
+[signing_keys.columnar-release]
+type = "openpgp"
+public_key = '''
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+mDMEaBUI6BYJKwYBBAHaRw8BAQdAh53LbNNOSjtg9fpT3pOy4M21CGZcxVAajlNz
+g7+hQPO0S0NvbHVtbmFyIFRlY2hub2xvZ2llcywgSW5jIChTaWduaW5nIEtleSBm
+b3IgQ29sdW1uYXIpIDxoZWxsb0Bjb2x1bW5hci50ZWNoPoiTBBMWCgA7FiEEq3dm
+6bNBKZ68f0XdgqvQozo8nkgFAmgVCOgCGwMFCwkIBwICIgIGFQoJCAsCBBYCAwEC
+HgcCF4AACgkQgqvQozo8nkgSrgD/Xrp9hgzXqo06UOyxNREWdcOtSkk4ztfCbfFx
+Vns0J9QA/0wdIk4u7s6VpTttG53KC3h2+rbv9pnBTkPu6kWqSp0EuDgEaBUI6BIK
+KwYBBAGXVQEFAQEHQHiCjDY7RXWnTBzut8b8raD95XO34Y630cI+uxvEOX5VAwEI
+B4h4BBgWCgAgFiEEq3dm6bNBKZ68f0XdgqvQozo8nkgFAmgVCOgCGwwACgkQgqvQ
+ozo8nkiwAQD+ISJowm+PCvEueTxWy2zbDmVO5CArdovL0wBgxAEqMDYBAIbQWYfd
+dBcEhefDXhP/ZcbdsjznfjBSZYzK4FFyPxkE
+=/096
+-----END PGP PUBLIC KEY BLOCK-----
+'''
+```
+
+Or keep the key in its own file, armored or binary. A relative path is relative
+to the file that contains it. In a project's `dbc.toml`, the path must be
+relative and stay inside the directory of `dbc.toml` (also through symbolic
+links); only your user `config.toml` can name a key file elsewhere:
+
+```toml
+[[registries]]
+url = "https://drivers.example.com"
+signing_key = "example"
+
+[signing_keys.example]
+type = "openpgp"
+public_key_file = "keys/example.asc"
+```
+
+- The key must be a single public key. Export only the key you trust, for
+  example with `gpg --export --armor <fingerprint> > keys/example.asc`; a
+  keyring with several keys is rejected.
+- `signing_key` refers to a key defined in the same file or to a built-in key.
+  User and project configs cannot reference each other's keys.
+  Built-in names are reserved in `[signing_keys]`.
+- Omit `signing_key` or set it to `"columnar"` to use the built-in Columnar key.
+- `signing_key = false` declares a registry whose drivers are not signed. dbc
+  installs them without a signature check, but still checks the archive hash
+  that the registry publishes. That hash comes from the same registry, so it
+  catches a damaged download but cannot tell who published the driver: use
+  this only for a registry you trust as a whole.
+- A project's `dbc.toml` cannot change how a registry from your user config or
+  a default registry is checked: declaring the same URL with another key, or
+  unsigned, is an error, also when the URL only adds a query or user
+  information. It can still add registries with their own keys or
+  unsigned, so review changes to its registries and signing keys like code.
+- In a project, keep the key inline or in a file committed next to `dbc.toml`,
+  so that everyone who uses the project has it.
+
+To see the keys defined by the project in the current directory, your user
+config and dbc, with the fingerprint of each key's primary key, run
+[`dbc signing-key list`](../reference/cli.md#signing-key). Add `--no-project` to see
+the ones `dbc install --signing-key` accepts.
+
+`dbc lock` records in `dbc.lock` which key each driver must be signed with, or
+that its registry is unsigned. If you later point a registry at a different key
+or make it unsigned, `dbc lock` and `dbc sync` fail before downloading any
+archives; `--skip-package-signature-check` does not bypass this check. If the
+change is intended, follow the command in the error. Use `dbc lock --upgrade-driver NAME --allow-signer-change NAME`
+for a driver whose lock entry would otherwise be reused. If the driver is
+already being resolved again, use `dbc lock --allow-signer-change NAME`. See
+[Lockfile](../guides/driver_list.md#lockfile) for details.
+
+Each unsigned registry counts as a signer of its own. To move a locked driver
+between unsigned registries, declare the destination as its `source` and
+approve the signer change.
+
+`dbc.lock` records the fingerprint of the primary key, so an updated
+certificate of the same key, for example with a new subkey or a revocation,
+keeps the pin valid; signatures are then verified with the updated
+certificate.
+
+### What a signing key does not cover
+
+- A key is trusted for every driver its registry serves, not for particular
+  driver names. If another registry lists the same driver under a different
+  signer, dbc stops instead of choosing one (see
+  [Priority and conflicts](#priority-and-conflicts)); use the driver's
+  `source` or `--registry` to choose. `dbc.lock` then pins each driver to the
+  registry it was resolved from.
+- The signature covers only the driver library. The manifest and the other
+  files in the archive, which are installed next to the library, are covered
+  only by the archive hash. Until `dbc.lock` records that hash, it is the hash
+  the registry publishes, or the hash of the archive as downloaded when the
+  registry publishes none; neither tells who made the archive.
+- The signature does not name the driver or its version, so a registry can
+  serve a library signed by its key under another name or version.
+- An expired key does not stop anything: a signature dated while the key was
+  valid can still verify after the key expires. A revocation takes effect only
+  once the certificate in your configuration includes it. If a key leaks,
+  update the configured certificate with the revocation, or replace or remove
+  the key.
 
 For Go library configuration and explicit registry overrides, see [Go Library](../guides/go_library.md).

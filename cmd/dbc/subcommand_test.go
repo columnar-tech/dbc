@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -35,6 +36,7 @@ import (
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/jsonschema"
+	"github.com/columnar-tech/dbc/internal/registryindex"
 	"github.com/go-faster/yaml"
 	"github.com/stretchr/testify/suite"
 )
@@ -64,14 +66,73 @@ func getTestDriverRegistry() ([]dbc.Driver, error) {
 	return drivers.Drivers, nil
 }
 
+func testIndex(drivers []dbc.Driver) dbc.Index { return registryindex.New(drivers, 1, nil) }
+
+// testIndexFetcher adapts synthetic registry responses to index snapshots.
+func testIndexFetcher(fetch func() ([]dbc.Driver, error)) func() (dbc.Index, error) {
+	return func() (dbc.Index, error) {
+		drivers, err := fetch()
+		if err != nil && len(drivers) == 0 {
+			return nil, err
+		}
+		return registryindex.New(drivers, 1, err), nil
+	}
+}
+
+func testSingleIndexFetcher(fetch func(dbc.Registry) ([]dbc.Driver, error)) func(dbc.Registry) (dbc.Index, error) {
+	return func(registry dbc.Registry) (dbc.Index, error) {
+		drivers, err := fetch(registry)
+		if err != nil {
+			return nil, err
+		}
+		return registryindex.New(drivers, 1, nil), nil
+	}
+}
+
 func testBaseModel() baseModel {
-	return withRegistries(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+	return withRegistries(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 }
 
 // withRegistries adds the test registry to a base model that lacks one.
 func withRegistries(base baseModel) baseModel {
 	base.getRegistries = func() ([]dbc.Registry, error) { return []dbc.Registry{testRegistry}, nil }
-	base.getRegistryIndex = func(dbc.Registry) ([]dbc.Driver, error) { return getTestDriverRegistry() }
+	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return getTestDriverRegistry() })
+	return base
+}
+
+// fetchedBaseModel serves the drivers of fetch from the test registry, both
+// as the merged index and as the index of that registry.
+func fetchedBaseModel(fetch func() ([]dbc.Driver, error)) baseModel {
+	return useDrivers(baseModel{downloadPkg: downloadTestPkg}, fetch)
+}
+
+// useDrivers serves the drivers of fetch from the registries of base, the
+// test registry unless base lists others: both as the merged index, which
+// search, info and install use, and as the index of each registry, which
+// add, lock and sync use. A failure of fetch is a failure of every registry.
+func useDrivers(base baseModel, fetch func() ([]dbc.Driver, error)) baseModel {
+	if base.getRegistries == nil {
+		base = withRegistries(base)
+	}
+	base.getDriverRegistry = testIndexFetcher(fetch)
+	base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return fetch() })
+	return base
+}
+
+// withUnavailableRegistry configures a registry at u after those of base,
+// whose index cannot be fetched: fetching it fails with err.
+func withUnavailableRegistry(base baseModel, u *url.URL, err error) baseModel {
+	registries, fetch := base.getRegistries, base.getRegistryIndex
+	base.getRegistries = func() ([]dbc.Registry, error) {
+		configured, cfgErr := registries()
+		return append(slices.Clone(configured), dbc.Registry{BaseURL: u}), cfgErr
+	}
+	base.getRegistryIndex = func(r dbc.Registry) (dbc.Index, error) {
+		if r.BaseURL.String() == u.String() {
+			return nil, err
+		}
+		return fetch(r)
+	}
 	return base
 }
 
@@ -118,7 +179,9 @@ func downloadTestPkg(pkg dbc.PkgInfo) (*os.File, error) {
 type SubcommandTestSuite struct {
 	suite.Suite
 
-	getDriverRegistryFn func() ([]dbc.Driver, error)
+	getDriverRegistryFn func() (dbc.Index, error)
+	listRegistriesFn    func() ([]dbc.Registry, error)
+	registryIndexFn     func(dbc.Registry) (dbc.Index, error)
 	openBrowserFn       func(string) error
 	tempdir             string
 
@@ -127,7 +190,12 @@ type SubcommandTestSuite struct {
 
 func (suite *SubcommandTestSuite) SetupSuite() {
 	suite.getDriverRegistryFn = getDriverRegistry
-	getDriverRegistry = getTestDriverRegistry
+	suite.listRegistriesFn = listRegistries
+	suite.registryIndexFn = getSingleRegistryIndex
+	test := testBaseModel()
+	getDriverRegistry = test.getDriverRegistry
+	listRegistries = test.getRegistries
+	getSingleRegistryIndex = test.getRegistryIndex
 	suite.openBrowserFn = openBrowserFunc
 
 	if suite.configLevel == config.ConfigUnknown {
@@ -143,6 +211,8 @@ func (suite *SubcommandTestSuite) SetupTest() {
 
 func (suite *SubcommandTestSuite) TearDownSuite() {
 	getDriverRegistry = suite.getDriverRegistryFn
+	listRegistries = suite.listRegistriesFn
+	getSingleRegistryIndex = suite.registryIndexFn
 	openBrowserFunc = suite.openBrowserFn
 }
 
@@ -219,6 +289,7 @@ func (suite *SubcommandTestSuite) runCmdErr(m tea.Model) string {
 	var err error
 	m, err = prog.Run()
 	prog.Wait()
+	printExitWarning(m)
 	suite.Require().NoError(err)
 	suite.Equal(1, m.(HasStatus).Status(), "The subcommand did not exit with a status of 1 as expected.")
 
@@ -257,6 +328,7 @@ func (suite *SubcommandTestSuite) runCmd(m tea.Model) string {
 	var err error
 	m, err = prog.Run()
 	prog.Wait()
+	printExitWarning(m)
 	suite.Require().NoError(err)
 	suite.Equal(0, m.(HasStatus).Status(), "The command exited with a non-zero status.")
 

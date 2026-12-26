@@ -112,7 +112,7 @@ func (suite *SubcommandTestSuite) TestDocsBrowserOpenError() {
 
 	m := DocsCmd{Driver: "test-driver-1"}.GetModelCustom(
 		baseModel{
-			getDriverRegistry: getTestDriverRegistry,
+			getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 			downloadPkg:       downloadTestPkg,
 		},
 		false,
@@ -148,7 +148,7 @@ func (suite *SubcommandTestSuite) TestDocsPartialRegistryFailure() {
 
 	// Should succeed if the requested driver is found in the available drivers
 	m := DocsCmd{Driver: "test-driver-1"}.GetModelCustom(
-		baseModel{getDriverRegistry: partialFailingRegistry, downloadPkg: downloadTestPkg},
+		baseModel{getDriverRegistry: testIndexFetcher(partialFailingRegistry), downloadPkg: downloadTestPkg},
 		false,
 		mockOpenBrowserSuccess,
 	)
@@ -172,7 +172,7 @@ func (suite *SubcommandTestSuite) TestDocsPartialRegistryFailureDriverNotFound()
 
 	// Should fail with enhanced error message if the requested driver is not found
 	m := DocsCmd{Driver: "nonexistent-driver"}.GetModelCustom(
-		baseModel{getDriverRegistry: partialFailingRegistry, downloadPkg: downloadTestPkg},
+		baseModel{getDriverRegistry: testIndexFetcher(partialFailingRegistry), downloadPkg: downloadTestPkg},
 		false,
 		mockOpenBrowserSuccess,
 	)
@@ -196,7 +196,7 @@ func (suite *SubcommandTestSuite) TestDocsCompleteRegistryFailure() {
 	lastOpenedURL = ""
 
 	m := DocsCmd{Driver: "test-driver-1"}.GetModelCustom(
-		baseModel{getDriverRegistry: completeFailingRegistry, downloadPkg: downloadTestPkg},
+		baseModel{getDriverRegistry: testIndexFetcher(completeFailingRegistry), downloadPkg: downloadTestPkg},
 		false,
 		mockOpenBrowserSuccess,
 	)

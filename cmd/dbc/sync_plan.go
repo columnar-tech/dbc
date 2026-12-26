@@ -15,6 +15,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -23,6 +24,9 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/internal/jsonschema"
+	"github.com/columnar-tech/dbc/internal/registryindex"
+	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
@@ -34,7 +38,9 @@ type plannedDriver struct {
 	// from the download.
 	Entry lockedDriver
 	// Package is the archive of the current target. Its ArchiveSHA256 is empty
-	// when the digest is only known after the download.
+	// when the digest is only known after the download. For dbc lock, its Path
+	// is nil when the locked version has no build for the current target (see
+	// hasHostPackage); only Driver and Version are set then.
 	Package dbc.PkgInfo
 	// ArchiveSize, when present in a lock entry, is checked against the archive
 	// bytes before the lock is saved or any driver is installed.
@@ -44,8 +50,29 @@ type plannedDriver struct {
 	LibrarySHA256 string
 	// Signer is the key the lock entry pins. Reuse checks, installs and the
 	// hash-measuring download of dbc lock all verify with it. It is never nil.
-	Signer *dbc.SigningKey
+	Signer packageSigner
+	// Unmeasured are the packages of declared platforms other than the
+	// current one whose hash the registry does not publish. Their archives
+	// are downloaded to measure it (see measureDeclared).
+	Unmeasured []dbc.PkgInfo
+	// http is set for a driver with an HTTP source: its archives are
+	// downloaded without registry credentials, and pending lists the
+	// artifacts whose hash is not known yet.
+	http *httpPlan
+
+	registryNotice string
+	// notices are the registry's notices about a driver resolved anew. A
+	// lock entry that is replayed has none: the replay does not consult
+	// the index for them.
+	notices      []jsonschema.Notice
+	pinMiss      error
+	signerChange *signerMismatchError
+	lockNotices  []string
 }
+
+// hasHostPackage reports whether the planned driver has an archive for the
+// current target. Only a planner with hostOptional plans drivers without one.
+func (pd *plannedDriver) hasHostPackage() bool { return pd.Package.Path != nil }
 
 // syncPlanner decides which version, registry and archive digest every driver
 // of a driver list needs, replaying a lock file where it still applies.
@@ -53,39 +80,75 @@ type syncPlanner struct {
 	target string
 	// registries lists the configured registries without fetching any index.
 	registries func() ([]dbc.Registry, error)
-	// index fetches the merged index of all registries. Its error may be a
-	// partial failure that is returned together with drivers.
-	index func() ([]dbc.Driver, error)
-	// registryIndex fetches the index of a single registry.
-	registryIndex func(dbc.Registry) ([]dbc.Driver, error)
+	// registryIndex fetches the index of a single registry. Every index of a
+	// plan is fetched with it, at most once per registry (see indexes).
+	registryIndex func(dbc.Registry) (dbc.Index, error)
+	// noRegistries, when set, is the error for a search of all registries
+	// when none is configured; without it the search finds no driver.
+	noRegistries error
 	// allowSourceChange lets a driver whose source in the driver list
 	// selects another registry than its lock entry be resolved again. Only
 	// dbc lock sets it; dbc sync stops instead.
-	allowSourceChange bool
+	allowSourceChange         bool
+	update                    lockUpdate
+	signerHintIncludesUpgrade bool
+	// projectSigningPolicy looks up a [signing_keys] definition of the
+	// project for an HTTP source (see dbc.Client.ProjectSigningPolicy).
+	projectSigningPolicy func(string) (dbc.SigningPolicy, error)
+	// hostOptional lets a selected version that has no build for the current
+	// target be planned without a host package; its lock entry then records
+	// only the targets whose archive hash the registry publishes. Only dbc
+	// lock sets it, since it installs nothing; dbc sync fails instead.
+	hostOptional bool
+	// platforms are the canonical targets that the driver list declares, or
+	// nil. Set by plan.
+	platforms []resolution.Target
 
-	// sourceIndexes holds the index of each registry that a driver source
-	// selected, by registry identity.
-	sourceIndexes map[string][]dbc.Driver
+	// indexes holds the index of each registry this plan fetched: for the
+	// merged index, for a driver source, to complete a lock entry, or for the
+	// signer of a driver resolved again. All drivers of a plan therefore see
+	// the same index of a registry.
+	indexes *registryIndexes
 
 	indexLoaded bool
-	drivers     []dbc.Driver
-	registryErr error
+	mergedIndex dbc.Index
 	indexErr    error
+	// signing keeps the keys of this plan: the signer checks of resolution,
+	// the replay of lock entries and the verification of every package use
+	// the same certificate of a registry.
+	signing *dbc.SigningOperation
 }
 
-// loadIndex fetches the merged index once. Like the other commands it only
-// fails when no registry delivered anything.
-func (p *syncPlanner) loadIndex() ([]dbc.Driver, error) {
+// registryIndexes returns the indexes of single registries of this plan.
+func (p *syncPlanner) registryIndexes() *registryIndexes {
+	if p.indexes == nil {
+		p.indexes = &registryIndexes{fetch: p.registryIndex}
+	}
+	return p.indexes
+}
+
+// loadIndex merges the indexes of all configured registries once, retaining
+// partial failures.
+func (p *syncPlanner) loadIndex() (dbc.Index, error) {
 	if !p.indexLoaded {
 		p.indexLoaded = true
-		drivers, err := p.index()
-		err = redactRegistryError(err, p.registries)
-		p.drivers, p.registryErr = drivers, err
-		if len(drivers) == 0 && err != nil {
-			p.indexErr = fmt.Errorf("error getting driver list: %w", err)
+		p.mergedIndex, p.indexErr = p.mergeAll()
+		if p.indexErr != nil {
+			p.indexErr = fmt.Errorf("error getting driver list: %w", redactRegistryError(p.indexErr, p.registries))
 		}
 	}
-	return p.drivers, p.indexErr
+	return p.mergedIndex, p.indexErr
+}
+
+func (p *syncPlanner) mergeAll() (dbc.Index, error) {
+	registries, err := p.registries()
+	if err != nil {
+		return nil, err
+	}
+	if len(registries) == 0 && p.noRegistries != nil {
+		return nil, p.noRegistries
+	}
+	return p.registryIndexes().merged(registries)
 }
 
 // lockSatisfies reports whether a locked version may still be used for spec.
@@ -99,10 +162,25 @@ func lockSatisfies(spec driverSpec, v *semver.Version) bool {
 // plan resolves every driver in name order. The returned warnings describe
 // lock file data that was ignored.
 func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriver, []string, error) {
+	if err := p.update.validate(list); err != nil {
+		return nil, nil, err
+	}
 	locked := map[string]lockedDriver{}
 	for _, d := range lock.V2.Drivers {
 		locked[d.Name] = d
 	}
+	platforms, err := list.targetPlatforms()
+	if err != nil {
+		return nil, nil, err
+	}
+	p.platforms = platforms
+	if platforms != nil && !p.hostOptional && !p.hostDeclared() {
+		return nil, nil, undeclaredHostError(p.target, platforms)
+	}
+	// A new or changed declaration resolves every driver again, keeping its
+	// locked source and version where they have a build for every declared
+	// platform. Without a declaration, lock entries are replayed as before.
+	platformsChanged := platforms != nil && !slices.Equal(platforms, lock.V2.Platforms)
 
 	var (
 		planned  []plannedDriver
@@ -110,6 +188,35 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 	)
 	for _, name := range slices.Sorted(maps.Keys(list.Drivers)) {
 		spec := list.Drivers[name].withPrerelease()
+		upgrade := p.update.upgrades(name)
+		if spec.isHTTP() {
+			var old *lockedDriver
+			if d, ok := locked[name]; ok {
+				old = &d
+			}
+			pd, err := p.planHTTP(name, spec, old, upgrade)
+			if err != nil {
+				return nil, nil, err
+			}
+			// A v1 library proof still applies to the same version and target.
+			if info, ok := lock.V1.lockinfo[name]; ok {
+				pinned := info.Version != nil && info.Version.String() == pd.Package.Version.String()
+				proof, warning := p.v1Proof(name, info, pinned)
+				if warning != "" {
+					warnings = append(warnings, warning)
+				}
+				if proof != "" && !pd.hasHostPackage() {
+					return nil, nil, fmt.Errorf("driver %s: the version 1 lock file records a driver library checksum for %s, but this platform is not in platforms of the driver list, so the checksum cannot be checked; "+
+						"delete the driver's entry from the lock file to lock it without the check", name, p.target)
+				}
+				pd.LibrarySHA256 = proof
+			}
+			if upgrade && old != nil {
+				pd.noteUpgrade(*old)
+			}
+			planned = append(planned, pd)
+			continue
+		}
 		var target *sourceTarget
 		if spec.Source != nil {
 			t, err := spec.Source.target(list.Registries)
@@ -120,34 +227,64 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 		}
 
 		var (
-			oldSigner lockedSigner
-			hadLock   bool
+			oldEntry     *lockedDriver
+			wouldKeepPin bool
+			// replaced is the lock entry that relock could not keep because
+			// its version has no build for the uncovered platforms.
+			replaced  *lockedDriver
+			uncovered []resolution.Target
 		)
 		if d, ok := locked[name]; ok {
 			v, err := semver.NewVersion(d.Version)
 			if err != nil {
 				return nil, nil, fmt.Errorf("driver %s: invalid locked version: %w", name, err)
 			}
-			sourceChanged := target != nil && target.identity != d.Source.URL
-			if sourceChanged && !p.allowSourceChange {
+			fromHTTP := d.Source.Type == lockSourceHTTP
+			sourceChanged := fromHTTP || (target != nil && target.identity != d.Source.URL)
+			switch {
+			case fromHTTP && target == nil:
+				// Only a source that the driver list names replaces the
+				// HTTP source; the registries are never searched for it.
+				return nil, nil, fmt.Errorf("driver %s: the lock file has it from an HTTP source, which the driver list no longer declares; "+
+					"restore the HTTP source, or set the driver's source to a registry and run `dbc lock`", name)
+			case sourceChanged && p.allowSourceChange:
+			case fromHTTP:
+				return nil, nil, fmt.Errorf("driver %s: the driver list takes it from %s, but the lock file has it from an HTTP source; "+
+					"run `dbc lock` to resolve it again from %s", name, target.identity, target.identity)
+			case sourceChanged:
 				return nil, nil, fmt.Errorf("driver %s: the driver list takes it from %s, but the lock file has it from %s; "+
 					"run `dbc lock` to resolve it again from %s", name, target.identity, d.Source.URL, target.identity)
 			}
-			if !sourceChanged && lockSatisfies(spec, v) {
-				pd, err := p.fromLock(name, d, v)
+			wouldKeepPin = !sourceChanged && lockSatisfies(spec, v)
+			if !upgrade && wouldKeepPin {
+				var (
+					pd   plannedDriver
+					kept = true
+					err  error
+				)
+				if platformsChanged {
+					pd, uncovered, err = p.relock(name, d, v)
+					kept = uncovered == nil
+				} else {
+					pd, err = p.fromLock(name, d, v)
+				}
 				if err != nil {
 					return nil, nil, err
 				}
-				planned = append(planned, pd)
-				continue
+				if kept {
+					planned = append(planned, pd)
+					continue
+				}
+				replaced = &d
 			}
 			// The driver is resolved again; its signer must not change silently.
-			oldSigner, hadLock = d.Signer, true
+			oldEntry = &d
 		}
 
 		var pin *semver.Version
 		var proof string
-		if info, ok := lock.V1.lockinfo[name]; ok {
+		info, hasV1 := lock.V1.lockinfo[name]
+		if hasV1 && !upgrade {
 			if info.Version != nil && lockSatisfies(spec, info.Version) {
 				pin = info.Version
 			}
@@ -158,15 +295,96 @@ func (p *syncPlanner) plan(list DriversList, lock parsedLockFile) ([]plannedDriv
 			}
 		}
 
-		pd, err := p.resolve(name, spec, pin, target)
+		// A driver resolved again stays with its recorded signer, unless the
+		// change is approved; a declared source already decides the registry.
+		var within *recordedSigner
+		if oldEntry != nil && target == nil && !slices.Contains(p.update.allowSigners, name) {
+			if s, ok := lockedRecordedSigner(*oldEntry); ok {
+				within = &s
+			}
+		}
+		pd, err := p.resolve(name, spec, pin, target, oldEntry, within)
 		if err != nil {
+			if within != nil {
+				err = withSignerChangeAdvice(err, name, *within, upgrade && wouldKeepPin || p.signerHintIncludesUpgrade)
+			}
 			return nil, nil, err
 		}
-		if hadLock && pd.Entry.Signer != oldSigner {
-			return nil, nil, signerChangedError(name, oldSigner)
+		if oldEntry != nil {
+			if err := p.acceptSignerChange(&pd, *oldEntry, target != nil, upgrade && wouldKeepPin); err != nil {
+				return nil, nil, err
+			}
+			if upgrade {
+				pd.noteUpgrade(*oldEntry)
+			}
+		}
+		if hasV1 && upgrade {
+			satisfies := info.Version != nil && lockSatisfies(spec, info.Version)
+			var warning string
+			proof, warning = p.v1Proof(name, info, satisfies)
+			if proof != "" && info.Version.String() != pd.Entry.Version {
+				warning = fmt.Sprintf("warning: driver %s: version %s was selected instead of version %s, ignoring the checksum in the lock file",
+					name, pd.Entry.Version, info.Version)
+				proof = ""
+			}
+			if warning != "" {
+				warnings = append(warnings, warning)
+			}
+		}
+		if replaced != nil && (pd.Entry.Version != replaced.Version || pd.Entry.Source.URL != replaced.Source.URL) {
+			warnings = append(warnings, fmt.Sprintf("warning: driver %s: version %s from %s in the lock file has no build for %s in platforms, so version %s from %s was selected instead",
+				name, replaced.Version, replaced.Source.URL, platformList(uncovered), pd.Entry.Version, pd.Entry.Source.URL))
+		}
+		if pd.pinMiss != nil {
+			// A proof is about the old version.
+			warning := fmt.Sprintf("warning: driver %s: version %s in the lock file does not cover all declared platforms, so version %s was selected instead", name, pin, pd.Package.Version)
+			if proof != "" {
+				warning += ", ignoring the checksum in the lock file"
+				proof = ""
+			}
+			warnings = append(warnings, warning)
+		}
+		if proof != "" && !pd.hasHostPackage() {
+			// The proof can only be checked against the archive of this target.
+			reason := fmt.Sprintf("version %s has no build for it", pd.Package.Version)
+			if p.platforms != nil && !p.hostDeclared() {
+				reason = "this platform is not in platforms of the driver list"
+			}
+			return nil, nil, fmt.Errorf("driver %s: the version 1 lock file records a driver library checksum for %s, but %s, so the checksum cannot be checked; "+
+				"run `dbc lock` on a machine of another platform, or delete the driver's entry from the lock file to lock it without the check", name, p.target, reason)
 		}
 		pd.LibrarySHA256 = proof
 		planned = append(planned, pd)
+	}
+	if err := p.update.checkApprovals(planned); err != nil {
+		return nil, nil, err
+	}
+	for _, pd := range planned {
+		if pd.registryNotice != "" && !slices.Contains(warnings, pd.registryNotice) {
+			warnings = append(warnings, pd.registryNotice)
+		}
+		warnings = append(warnings, noticeWarnings(pd.notices)...)
+	}
+	switch {
+	case !p.hostOptional:
+	case p.platforms != nil && !p.hostDeclared():
+		// dbc sync refuses an undeclared platform before looking at any
+		// lock entry, so one warning covers every driver.
+		warnings = append(warnings, fmt.Sprintf("warning: this platform (%s) is not in platforms of the driver list (%s), so dbc sync cannot install its drivers here",
+			p.target, platformList(p.platforms)))
+	default:
+		// Match the canonical host target used in the lock. With the host
+		// declared, every entry records it.
+		host, err := resolution.TargetFromPlatformTuple(p.target)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, pd := range planned {
+			if !slices.ContainsFunc(pd.Entry.Artifacts, func(a lockedArtifact) bool { return a.Target == host }) {
+				warnings = append(warnings, fmt.Sprintf("warning: driver %s %s has no build for this platform (%s); dbc sync will fail here",
+					pd.Name, pd.Package.Version, p.target))
+			}
+		}
 	}
 	return planned, warnings, nil
 }
@@ -177,11 +395,12 @@ func (p *syncPlanner) v1Proof(name string, info lockInfo, pinned bool) (proof, w
 	if info.Checksum == "" {
 		return "", ""
 	}
+	host, err := resolution.TargetFromPlatformTuple(p.target)
 	var reason string
 	switch {
 	case !pinned:
 		reason = "the locked version no longer satisfies the version constraint"
-	case info.Platform != p.target:
+	case err != nil || !host.MatchesPlatformTuple(info.Platform):
 		reason = fmt.Sprintf("it was not recorded for this platform (%s)", p.target)
 	default:
 		return info.Checksum, ""
@@ -193,55 +412,113 @@ func (p *syncPlanner) v1Proof(name string, info lockInfo, pinned bool) (proof, w
 	return "", fmt.Sprintf("warning: ignoring the checksum in the lock file for driver %s (recorded platform: %s): %s", name, recorded, reason)
 }
 
-// fromLock plans a driver whose locked version is still wanted.
-func (p *syncPlanner) fromLock(name string, d lockedDriver, v *semver.Version) (plannedDriver, error) {
-	target, err := resolution.TargetFromPlatformTuple(p.target)
-	if err != nil {
-		return plannedDriver{}, err
-	}
-	// Look up the pinned key before anything else: a pin that is not trusted
-	// fails here, before any index is fetched, archive is downloaded or lock
-	// file is written, and never falls back to another key or registry.
-	signer, err := trustedSigner(name, d.Signer)
-	if err != nil {
-		return plannedDriver{}, err
-	}
-	bound, err := p.bind(name, d.Source.URL)
-	if err != nil {
-		return plannedDriver{}, err
-	}
-	for _, a := range d.Artifacts {
-		if a.Target != target {
-			continue
-		}
-		u, err := bound.artifactURL(a)
-		if err != nil {
-			return plannedDriver{}, fmt.Errorf("driver %s: %w", name, err)
-		}
-		return plannedDriver{Name: name, Entry: d, ArchiveSize: a.Size, Signer: signer, Package: dbc.PkgInfo{
-			Driver:        dbc.Driver{Title: name, Path: name},
-			Version:       v,
-			PlatformTuple: p.target,
-			Path:          u,
-			ArchiveSHA256: strings.TrimPrefix(a.Hash, lockHashPrefix),
-		}}, nil
-	}
+// lockReplay is what the lock entry of a driver gives to install it on this
+// platform as recorded, without any index. Both the normal plan (fromLock,
+// relock) and dbc sync --locked (checkLockedReplay) start from it; they
+// differ only in what they do with its problems and a missing host artifact.
+type lockReplay struct {
+	entry  lockedDriver
+	bound  boundRegistry
+	signer packageSigner
+	// host is the artifact of the entry for this platform, or nil.
+	host *lockedArtifact
+	// pkg is the package of host, or, without host, the driver and version
+	// alone. It is only valid when err returns nil.
+	pkg dbc.PkgInfo
+	// trustErr is why the configuration does not accept the entry: its
+	// registry is not configured, or the registry selects another signer
+	// than the pinned one. The signer can only be checked once the registry
+	// is bound, since its configuration selects the key.
+	trustErr error
+	// artifactErr is why the location of host cannot be resolved. It needs
+	// the registry, so it is only checked once the registry is bound.
+	artifactErr error
+}
 
-	// The lock has no artifact for this target: add it from the bound registry.
-	if bound.HasQuery {
-		return plannedDriver{}, fmt.Errorf("the lock file has no artifact of driver %s for %s and its registry %s uses a query string, so it cannot be completed; "+
-			"delete the driver's entry from the lock file or change its version constraint to lock it again", name, p.target, d.Source.URL)
+// err returns the first problem of the replay, or nil.
+func (r lockReplay) err() error {
+	if r.trustErr != nil {
+		return r.trustErr
 	}
-	drivers, err := p.registryIndex(dbc.Registry{BaseURL: bound.BaseURL})
+	return r.artifactErr
+}
+
+// planned returns the planned driver of a replay without problems.
+func (r lockReplay) planned() plannedDriver {
+	pd := plannedDriver{Name: r.entry.Name, Entry: r.entry, Signer: r.signer, Package: r.pkg}
+	if r.host != nil {
+		pd.ArchiveSize = r.host.Size
+	}
+	return pd
+}
+
+// replayLock checks the lock entry d of version v against the configuration
+// and finds its artifact for this platform. It fetches nothing: the pinned
+// key is checked before any index is fetched, archive is downloaded or lock
+// file is written, and never falls back to another key or registry. Each
+// check runs whenever what it needs is there, and its problem is recorded in
+// the replay; the error is about this platform's target or a failure to
+// load the configured registries, which is not about this entry.
+func (p *syncPlanner) replayLock(name string, d lockedDriver, v *semver.Version) (lockReplay, error) {
+	host, err := resolution.TargetFromPlatformTuple(p.target)
+	if err != nil {
+		return lockReplay{}, err
+	}
+	r := lockReplay{entry: d, pkg: dbc.PkgInfo{Driver: dbc.Driver{Title: name, Path: name}, Version: v}}
+	if i := slices.IndexFunc(d.Artifacts, func(a lockedArtifact) bool { return a.Target == host }); i >= 0 {
+		r.host = &d.Artifacts[i]
+	}
+	r.bound, r.trustErr = p.bind(name, d.Source.URL)
+	// The registries could not be loaded at all: that is not a problem of
+	// this entry, and every other entry would report it again.
+	if cfgErr, ok := errors.AsType[*registryConfigError](r.trustErr); ok {
+		return lockReplay{}, cfgErr
+	}
+	if r.trustErr != nil {
+		return r, nil
+	}
+	r.signer, r.trustErr = p.trustedSigner(name, d, d.Source, r.bound.Registry.Signing, true)
+	if r.host != nil {
+		r.pkg, r.artifactErr = p.lockedPackage(name, r.bound, *r.host, v)
+	}
+	return r, nil
+}
+
+// fromLock plans a driver whose locked version is still wanted. Without an
+// artifact for this platform, it completes the entry from the index of its
+// registry.
+func (p *syncPlanner) fromLock(name string, d lockedDriver, v *semver.Version) (plannedDriver, error) {
+	r, err := p.replayLock(name, d, v)
+	if err != nil {
+		return plannedDriver{}, err
+	}
+	if err := r.err(); err != nil {
+		return plannedDriver{}, err
+	}
+	// The lock has no artifact for this target. A platform that the driver
+	// list does not declare is not added: only dbc lock gets here.
+	if r.host != nil || (p.platforms != nil && !p.hostDeclared()) {
+		return r.planned(), nil
+	}
+	bound, signer := r.bound, r.signer
+	// Add it from the bound registry.
+	if bound.HasQuery {
+		return plannedDriver{}, queryCompletionError(name, p.target, d.Source.URL)
+	}
+	drivers, err := registryDrivers(p.registryIndexes().get(bound.Registry))
 	if err != nil {
 		return plannedDriver{}, fmt.Errorf("could not fetch the index of registry %s to complete the lock entry of driver %s: %w",
 			d.Source.URL, name, redactRegistryError(err, p.registries, bound.BaseURL))
 	}
-	drv, err := findDriver(name, drivers)
+	drv, err := findLockedVersionDriver(name, v, drivers)
 	if err != nil {
 		return plannedDriver{}, err
 	}
-	pkg, err := withExactVersion(drv, v).GetPackage(v, p.target, true)
+	if p.hostOptional && hostBuildMissing(drv, v, p.target) {
+		// Nothing to add: the entry is kept as it is.
+		return r.planned(), nil
+	}
+	pkg, err := drv.GetPackage(v, p.target, true)
 	if err != nil {
 		return plannedDriver{}, fmt.Errorf("could not complete the lock entry of driver %s: %w", name, redactRegistryError(err, p.registries, bound.BaseURL))
 	}
@@ -250,67 +527,189 @@ func (p *syncPlanner) fromLock(name string, d lockedDriver, v *semver.Version) (
 		return plannedDriver{}, fmt.Errorf("driver %s: %w", name, redactRegistryError(err, p.registries, bound.BaseURL))
 	}
 	d.Artifacts = append(slices.Clone(d.Artifacts), art)
-	return plannedDriver{Name: name, Entry: d, Package: pkg, Signer: signer}, nil
+	// The index was fetched to complete the entry anyway, so it can tell
+	// whether the locked version is yanked. The lock keeps the version.
+	return plannedDriver{Name: name, Entry: d, Package: pkg, Signer: signer,
+		notices: lockedVersionNotices(name, drv, v, p.registries)}, nil
 }
 
-// signerFor returns the key that packages of a driver from the registry with
-// the given identity must verify with. Only the built-in Columnar key exists
-// for now; this is the one place that would choose a key per registry.
-//
-// TODO: choose the key from the registry configuration: the key named by the
-// registry's signing_key, the Columnar key when it is omitted, and no key when
-// it is false, which the lock file records as an explicit unsigned signer
-// type. Until then every registry requires the Columnar key, and --no-verify
-// only skips the verification of one run without changing the pin.
-func (p *syncPlanner) signerFor(name, registryIdentity string) (*dbc.SigningKey, error) {
-	key, err := dbc.ColumnarSigningKey()
+// undeclaredHostError reports that the current platform is not among the
+// declared platforms, so dbc sync cannot install the drivers here.
+func undeclaredHostError(host string, platforms []resolution.Target) error {
+	return fmt.Errorf("this platform (%s) is not in platforms of the driver list (%s), so its drivers cannot be installed here; add it to platforms",
+		host, platformList(platforms))
+}
+
+// lockedPackage returns the package of the current target that the locked
+// artifact a of version v records, bound to its registry.
+func (p *syncPlanner) lockedPackage(name string, bound boundRegistry, a lockedArtifact, v *semver.Version) (dbc.PkgInfo, error) {
+	u, err := bound.artifactURL(a)
 	if err != nil {
-		return nil, fmt.Errorf("driver %s: could not load the signing key: %w", name, err)
+		return dbc.PkgInfo{}, fmt.Errorf("driver %s: %w", name, err)
 	}
-	return key, nil
+	return dbc.PkgInfo{
+		Driver:        dbc.Driver{Title: name, Path: name},
+		Version:       v,
+		PlatformTuple: p.target,
+		Path:          u,
+		ArchiveSHA256: strings.TrimPrefix(a.Hash, lockHashPrefix),
+	}, nil
 }
 
-// trustedSigner returns the trusted key that a lock entry pins. Only the
-// built-in Columnar key is trusted for now.
-func trustedSigner(name string, sig lockedSigner) (*dbc.SigningKey, error) {
-	if sig.Type == lockSignerOpenPGP {
-		key, err := dbc.ColumnarSigningKey()
-		if err != nil {
-			return nil, fmt.Errorf("driver %s: could not load the signing key: %w", name, err)
-		}
-		if key.Fingerprint() == sig.Fingerprint {
-			return key, nil
+// relock keeps all recorded artifacts and adds missing declared targets
+// from the locked version and registry. It replays complete entries
+// without fetching an index. Uncovered targets trigger re-resolution.
+// If completion needs an index, a query string or missing driver is an error.
+func (p *syncPlanner) relock(name string, d lockedDriver, v *semver.Version) (pd plannedDriver, uncovered []resolution.Target, err error) {
+	var missing []resolution.Target
+	for _, t := range p.platforms {
+		if !slices.ContainsFunc(d.Artifacts, func(a lockedArtifact) bool { return a.Target == t }) {
+			missing = append(missing, t)
 		}
 	}
-	return nil, fmt.Errorf("driver %s: the lock file pins the signing key %s, which is not trusted by this version of dbc; %s",
-		name, sig.Fingerprint, signerChangeHint)
+	if missing == nil {
+		pd, err := p.fromLock(name, d, v)
+		return pd, nil, err
+	}
+	// As in fromLock, check the pinned key before any index is fetched. The
+	// artifact for this platform is only used once the others are found.
+	r, err := p.replayLock(name, d, v)
+	if err != nil {
+		return plannedDriver{}, nil, err
+	}
+	if r.trustErr != nil {
+		return plannedDriver{}, nil, r.trustErr
+	}
+	bound, signer := r.bound, r.signer
+	if bound.HasQuery {
+		return plannedDriver{}, nil, queryCompletionError(name, platformList(missing), d.Source.URL)
+	}
+	drivers, err := registryDrivers(p.registryIndexes().get(bound.Registry))
+	if err != nil {
+		return plannedDriver{}, nil, fmt.Errorf("could not fetch the index of registry %s to lock driver %s for the platforms of the driver list: %w",
+			d.Source.URL, name, redactRegistryError(err, p.registries, bound.BaseURL))
+	}
+	drv, err := findLockedVersionDriver(name, v, drivers)
+	if err != nil {
+		return plannedDriver{}, nil, err
+	}
+	if uncovered := uncoveredPlatforms(drv, v, missing); uncovered != nil {
+		return plannedDriver{}, uncovered, nil
+	}
+
+	current := dbc.PkgInfo{Driver: dbc.Driver{Title: name, Path: name}, Version: v}
+	var size *int64
+	if p.hostDeclared() {
+		if r.host != nil {
+			if r.artifactErr != nil {
+				return plannedDriver{}, nil, r.artifactErr
+			}
+			current, size = r.pkg, r.host.Size
+		} else {
+			host, err := resolution.TargetFromPlatformTuple(p.target)
+			if err != nil {
+				return plannedDriver{}, nil, err
+			}
+			entry, err := platformPackage(drv, v, host)
+			if err != nil {
+				return plannedDriver{}, nil, err
+			}
+			current, err = drv.GetPackage(v, entry.Platform, true)
+			if err != nil {
+				return plannedDriver{}, nil, fmt.Errorf("driver %s: %w", name, redactRegistryError(err, p.registries, bound.BaseURL))
+			}
+		}
+	}
+	artifacts, unmeasured, err := p.declaredArtifacts(drv, current, d.Artifacts, artifactPins{})
+	if err != nil {
+		return plannedDriver{}, nil, fmt.Errorf("driver %s: %w", name, redactRegistryError(err, p.registries, bound.BaseURL))
+	}
+	d.Artifacts = artifacts
+	return plannedDriver{Name: name, Entry: d, Package: current, ArchiveSize: size, Signer: signer, Unmeasured: unmeasured,
+		notices: lockedVersionNotices(name, drv, v, p.registries)}, nil, nil
 }
 
-// signerChangeHint tells how to accept a change of the pinned signing key
-// without editing the lock file by hand.
+// queryCompletionError reports that a lock entry has no artifact for targets
+// and cannot be completed, since its registry URL has a query string.
+func queryCompletionError(name, targets, source string) error {
+	return fmt.Errorf("the lock file has no artifact of driver %s for %s and its registry %s uses a query string, so it cannot be completed; "+
+		"delete the driver's entry from the lock file or change its version constraint to lock it again", name, targets, source)
+}
+
+// packageSigner is how the packages of a driver are verified: with key, or
+// not at all when the registry is declared unsigned.
+type packageSigner struct {
+	key      *dbc.SigningKey
+	unsigned bool
+}
+
+// locked returns the lock file spelling of the signer.
+func (s packageSigner) locked() lockedSigner {
+	if s.unsigned {
+		return lockedSigner{Type: lockSignerNone}
+	}
+	return lockedSigner{Type: lockSignerOpenPGP, Fingerprint: s.key.Fingerprint()}
+}
+
+// signerFor returns how the packages of a driver must be verified under the
+// signing policy of its source, as the configuration says: the key it
+// names, the Columnar key when it names none, or no key when it is declared
+// unsigned. A key that cannot be loaded, such as a missing public_key_file,
+// is an error rather than a fallback to another key.
 //
-// TODO: suggest `dbc lock --upgrade-driver <name>` once it exists, so that
-// the other drivers keep their locked versions.
-const signerChangeHint = "if the change of key is intended, remove the lock file and run `dbc lock` to create it again, " +
-	"which may also select newer versions of the other drivers"
-
-// signerChangedError reports that resolving a driver again would replace the
-// signing key that its lock entry pins.
-func signerChangedError(name string, locked lockedSigner) error {
-	return fmt.Errorf("driver %s: the lock file pins the signing key %s, but its packages would now be verified with a different key; %s",
-		name, locked.Fingerprint, signerChangeHint)
+// The key of each definition is read once per plan (see signingOperation), so
+// that wherever one sync or lock checks a signer or a signature it uses the
+// same certificate, even when the key is read from a file that changes
+// meanwhile. This does not make dbc lock verify more: it still records a
+// published archive hash without downloading the archive.
+func (p *syncPlanner) signerFor(name string, policy dbc.SigningPolicy) (packageSigner, error) {
+	signer, err := policySigner(p.signingOperation(), policy)
+	if err != nil {
+		return packageSigner{}, fmt.Errorf("driver %s: could not load the signing key of its source: %w", name, err)
+	}
+	return signer, nil
 }
 
-// lockedSignerOf returns the lock file spelling of the policy for key.
-func lockedSignerOf(key *dbc.SigningKey) lockedSigner {
-	return lockedSigner{Type: lockSignerOpenPGP, Fingerprint: key.Fingerprint()}
+// signingOperation returns the keys of this plan.
+func (p *syncPlanner) signingOperation() *dbc.SigningOperation {
+	if p.signing == nil {
+		p.signing = &dbc.SigningOperation{}
+	}
+	return p.signing
 }
 
-// bind finds the one configured registry with the given identity.
+// trustedSigner returns how the packages of a driver locked with sig must be
+// verified. The policy of its bound source decides which key is trusted; the
+// lock only says which one was chosen. A pin that the configuration no longer
+// selects is an error, also with --skip-package-signature-check, and never
+// falls back to another key or registry.
+func (p *syncPlanner) trustedSigner(name string, old lockedDriver, source lockedSource, policy dbc.SigningPolicy, needsUpgrade bool) (packageSigner, error) {
+	signer, err := p.signerFor(name, policy)
+	if err != nil {
+		return packageSigner{}, err
+	}
+	if signer.locked() != old.Signer {
+		return packageSigner{}, &signerMismatchError{
+			name: name, old: old, candidate: lockedDriver{Source: source, Signer: signer.locked()},
+			replay: true, needsUpgrade: needsUpgrade, includeUpgrade: p.signerHintIncludesUpgrade,
+		}
+	}
+	return signer, nil
+}
+
+// registryConfigError is a failure to load the configured registries. It
+// is not about any lock entry.
+type registryConfigError struct{ err error }
+
+func (e *registryConfigError) Error() string { return e.err.Error() }
+func (e *registryConfigError) Unwrap() error { return e.err }
+
+// bind finds the one configured registry with the given identity. A failure
+// to load the configured registries is a *registryConfigError.
 func (p *syncPlanner) bind(name, identity string) (boundRegistry, error) {
 	registries, err := p.registries()
 	if err != nil {
-		return boundRegistry{}, redactURLSecrets(err, registrySecrets(registries))
+		return boundRegistry{}, &registryConfigError{redactURLSecrets(err, registrySecrets(registries))}
 	}
 	bound, err := bindLockedRegistry(identity, registries)
 	if err != nil {
@@ -319,40 +718,78 @@ func (p *syncPlanner) bind(name, identity string) (boundRegistry, error) {
 	return bound, nil
 }
 
-// withExactVersion returns d with only the versions spelled as v, so that
-// GetPackage, which ignores build metadata, picks the package of exactly v:
-// installs check the package against that spelling. Versions without a
-// value are kept for GetPackage to report.
-func withExactVersion(d dbc.Driver, v *semver.Version) dbc.Driver {
-	exact := d.PkgInfo[:0:0]
-	for _, info := range d.PkgInfo {
-		if info.Version == nil || info.Version.String() == v.String() {
-			exact = append(exact, info)
+// findLockedVersionDriver checks exact records across all entries of the
+// bound registry. Other spellings with the same precedence can still coexist
+// when completing a v2 lock. The driver without the exact version is returned
+// so the existing missing-build path can handle that case.
+func findLockedVersionDriver(name string, version *semver.Version, drivers []dbc.Driver) (dbc.Driver, error) {
+	first, err := findDriver(name, drivers)
+	if err != nil {
+		return dbc.Driver{}, err
+	}
+	var match dbc.Driver
+	for _, driver := range drivers {
+		if driver.Path != name {
+			continue
+		}
+		for _, record := range driver.AllVersions() {
+			if !resolution.SameVersion(record.Version, version) {
+				continue
+			}
+			if match.Path != "" {
+				return dbc.Driver{}, fmt.Errorf("driver %s lists more than one record for locked version %s", name, version)
+			}
+			match = driver
 		}
 	}
-	d.PkgInfo = exact
-	return d
+	if match.Path != "" {
+		return match, nil
+	}
+	return first, nil
 }
 
-// selectProjectPackage looks up the host artifact for the pinned or newest eligible version.
-func selectProjectPackage(driver *dbc.Driver, spec driverSpec, pin *semver.Version, platform string) (dbc.PkgInfo, error) {
-	version := pin
-	if version == nil {
-		var err error
-		version, err = driver.GetLatestVersionAnyPlatform(spec.Version, spec.Prerelease == "allow")
-		if err != nil {
-			return dbc.PkgInfo{}, err
+// hostDeclared reports whether the current target is one of the declared
+// platforms.
+func (p *syncPlanner) hostDeclared() bool {
+	host, err := resolution.TargetFromPlatformTuple(p.target)
+	return err == nil && slices.Contains(p.platforms, host)
+}
+
+// hostBuildMissing reports whether d lists packages for exactly v, but none
+// matching the requested target. This lets dbc lock proceed without a
+// host package for a listed version. Missing versions, nil versions, and
+// matching entries without packages are left to the package lookup.
+func hostBuildMissing(d dbc.Driver, v *semver.Version, platform string) bool {
+	target, err := resolution.TargetFromPlatformTuple(platform)
+	if err != nil {
+		return false
+	}
+	listed := false
+	for _, info := range d.AllVersions() {
+		if info.Version == nil {
+			return false
+		}
+		// Match the full version, as GetPackage does. Sync checks the
+		// package manifest against the full version recorded in the lock.
+		if !resolution.SameVersion(info.Version, v) {
+			continue
+		}
+		if len(info.Packages) == 0 {
+			return false
+		}
+		listed = true
+		for _, pkg := range info.Packages {
+			if target.MatchesPlatformTuple(pkg.Platform) {
+				return false
+			}
 		}
 	}
-	return withExactVersion(*driver, version).GetPackage(version, platform, true)
+	return listed
 }
 
 // sourceIndex fetches the index of the registry that target selects, once
 // per registry. Unlike the merged index, any failure is an error.
-func (p *syncPlanner) sourceIndex(name string, target sourceTarget) ([]dbc.Driver, error) {
-	if drivers, ok := p.sourceIndexes[target.identity]; ok {
-		return drivers, nil
-	}
+func (p *syncPlanner) sourceIndex(name string, target sourceTarget) (dbc.Index, error) {
 	registries, err := p.registries()
 	if err != nil {
 		return nil, redactURLSecrets(err, registrySecrets(registries))
@@ -361,52 +798,117 @@ func (p *syncPlanner) sourceIndex(name string, target sourceTarget) ([]dbc.Drive
 	if err != nil {
 		return nil, fmt.Errorf("driver %s: %w", name, err)
 	}
-	drivers, err := p.registryIndex(reg)
+	drivers, err := p.registryIndexes().get(reg)
 	if err != nil {
 		return nil, fmt.Errorf("could not fetch the index of registry %s, which driver %s is taken from: %w",
 			target.identity, name, redactRegistryError(err, p.registries, reg.BaseURL))
 	}
-	if p.sourceIndexes == nil {
-		p.sourceIndexes = map[string][]dbc.Driver{}
-	}
-	p.sourceIndexes[target.identity] = drivers
 	return drivers, nil
+}
+
+// signerIndex fetches the indexes of the registries with the recorded signer
+// of a driver resolved again, leaving out every other registry before any
+// index is fetched. Another signer's registry that lists the same driver,
+// even with a newer version, or whose index cannot be fetched, therefore
+// neither stops the resolution nor is selected. Within the signer,
+// dbc.SelectRegistry still checks that the candidates have the same
+// certificate and selects as usual.
+func (p *syncPlanner) signerIndex(want recordedSigner) (dbc.Index, error) {
+	registries, err := p.registries()
+	if err != nil {
+		return nil, redactURLSecrets(err, registrySecrets(registries))
+	}
+	if len(registries) == 0 {
+		return nil, errNoRegistries
+	}
+	scoped, err := recordedSignerRegistries(p.signingOperation(), registries, want)
+	if err != nil {
+		return nil, redactRegistryError(err, p.registries)
+	}
+	index, err := p.registryIndexes().merged(scoped)
+	if err != nil {
+		return nil, fmt.Errorf("error getting driver list: %w", redactRegistryError(err, p.registries))
+	}
+	return index, nil
 }
 
 // resolve picks the package for a driver, keeping pin (a version from a v1
 // lock file) when it is set. A driver with a source is resolved from that
-// registry only; any other driver from the merged registries.
-func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version, target *sourceTarget) (plannedDriver, error) {
+// registry only; one with a recorded signer (within) from the registries
+// with that signer; any other driver from the merged registries.
+func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version, target *sourceTarget, old *lockedDriver, within *recordedSigner) (plannedDriver, error) {
 	var (
-		drivers []dbc.Driver
-		err     error
+		index dbc.Index
+		err   error
 	)
-	if target != nil {
-		drivers, err = p.sourceIndex(name, *target)
-	} else {
-		drivers, err = p.loadIndex()
+	switch {
+	case target != nil:
+		index, err = p.sourceIndex(name, *target)
+	case within != nil:
+		index, err = p.signerIndex(*within)
+	default:
+		index, err = p.loadIndex()
+	}
+	if target == nil && errors.Is(err, errNoRegistries) {
+		return plannedDriver{}, fmt.Errorf("driver %s has no source, so it needs a registry: %w", name, err)
 	}
 	if err != nil {
 		return plannedDriver{}, err
 	}
-	pkg, err := dbc.ResolvePackage(drivers, name, func(candidate *dbc.Driver) (dbc.PkgInfo, error) {
-		return selectProjectPackage(candidate, spec, pin, p.target)
-	})
-	drv := pkg.Driver
+	req := registryRequest(name, spec.Version, spec.Prerelease == "allow", targetTuples(p.platforms))
+	op := p.signingOperation()
+	var selected dbc.Selection
+	var pinMiss error
+	if pin != nil {
+		exact := dbc.Request{Name: name, Exact: pin, Targets: req.Targets}
+		selected, err = dbc.SelectRegistry(op, index, exact)
+		if errors.Is(err, resolution.ErrExactVersionMissing) {
+			err = fmt.Errorf("driver %s: version %s recorded in the version 1 lock file was not found in the available registry indexes (%w); "+
+				"restore the registry configuration or the original release, or run `dbc lock --upgrade-driver %s` to resolve again", name, pin, err, shellQuote(name))
+			return plannedDriver{}, wrapWithRegistryContext(redactRegistryError(err, p.registries),
+				redactRegistryError(registryindex.Failures(index), p.registries))
+		}
+		if p.platforms != nil && errors.Is(err, resolution.ErrRequiredTargets) {
+			pinMiss = err
+			selected, err = dbc.SelectRegistry(op, index, req)
+			if errors.Is(err, dbc.ErrPackageMiss) {
+				err = fmt.Errorf("could not keep the locked version (%v); resolving again: %w", pinMiss, err)
+			}
+		}
+	} else {
+		selected, err = dbc.SelectRegistry(op, index, req)
+	}
+	if err != nil {
+		err = projectYankHint(projectSelectionError(req, err), selected, name)
+		switch {
+		case target != nil && errors.Is(err, dbc.ErrPackageMiss) && !selected.Found():
+			return plannedDriver{}, fmt.Errorf("driver %s is not in %s (%s), which the driver list takes it from", name, target.source, target.identity)
+		case target != nil:
+			return plannedDriver{}, fmt.Errorf("driver %s from %s: %w", name, target.source, redactRegistryError(err, p.registries))
+		case isSelectionError(err):
+			return plannedDriver{}, fmt.Errorf("%w\n%s", redactRegistryError(err, p.registries), sourceHint)
+		case !selected.Found():
+			return plannedDriver{}, wrapWithRegistryContext(redactRegistryError(err, p.registries), redactRegistryError(registryindex.Failures(index), p.registries))
+		}
+		return plannedDriver{}, redactRegistryError(err, p.registries)
+	}
+
+	drv := selected.Driver()
 	var sourceURL *url.URL
 	if drv.Registry != nil {
 		sourceURL = drv.Registry.BaseURL
 	}
-	if err != nil {
-		switch {
-		case target != nil && drv.Path == "":
-			return plannedDriver{}, fmt.Errorf("driver %s is not in %s (%s), which the driver list takes it from", name, target.source, target.identity)
-		case target != nil:
-			return plannedDriver{}, fmt.Errorf("driver %s from %s: %w", name, target.source, redactRegistryError(err, p.registries, sourceURL))
-		case drv.Path == "":
-			return plannedDriver{}, wrapWithRegistryContext(err, p.registryErr)
+	// Without the host package, take the yank status from the selected
+	// record, which was read from the index.
+	record := selected.VersionInfo()
+	pkg := dbc.PkgInfo{Driver: drv, Version: record.Version, Yanked: record.Yanked, YankReason: record.YankReason}
+	skipHost := p.platforms != nil && !p.hostDeclared() ||
+		p.platforms == nil && p.hostOptional && hostBuildMissing(drv, pkg.Version, p.target)
+	if !skipHost {
+		pkg, err = selected.Package(p.target)
+		if err != nil {
+			return plannedDriver{}, redactRegistryError(err, p.registries, sourceURL)
 		}
-		return plannedDriver{}, redactRegistryError(err, p.registries, sourceURL)
 	}
 
 	identity, err := canonicalRegistryIdentity(sourceURL)
@@ -414,25 +916,52 @@ func (p *syncPlanner) resolve(name string, spec driverSpec, pin *semver.Version,
 		return plannedDriver{}, fmt.Errorf("driver %s: %w", name, err)
 	}
 	// The next sync binds the entry by this identity, so it must name exactly
-	// one configured registry.
-	if _, err := p.bind(name, identity); err != nil {
-		return plannedDriver{}, err
-	}
-	signer, err := p.signerFor(name, identity)
+	// one configured registry, whose configuration also selects the key.
+	bound, err := p.bind(name, identity)
 	if err != nil {
 		return plannedDriver{}, err
 	}
-	artifacts, err := p.lockArtifacts(drv, pkg)
+	// A new resolution has to fetch the index first to learn which
+	// registry the driver comes from; a key that cannot be loaded still
+	// fails before any archive is downloaded or lock file written.
+	signer, err := p.signerFor(name, bound.Registry.Signing)
+	if err != nil {
+		return plannedDriver{}, err
+	}
+	source := lockedSource{Type: lockSourceRegistry, URL: identity}
+	pins := pinsFor(old, source, pkg.Version.String())
+	var (
+		artifacts  []lockedArtifact
+		unmeasured []dbc.PkgInfo
+	)
+	if p.platforms != nil {
+		artifacts, unmeasured, err = p.declaredArtifacts(drv, pkg, nil, pins)
+	} else {
+		artifacts, err = p.lockArtifacts(drv, pkg, pins)
+	}
 	if err != nil {
 		return plannedDriver{}, fmt.Errorf("driver %s: %w", name, redactRegistryError(err, p.registries, sourceURL))
 	}
-	return plannedDriver{Name: name, Package: pkg, Signer: signer, Entry: lockedDriver{
-		Name:      name,
-		Version:   pkg.Version.String(),
-		Signer:    lockedSignerOf(signer),
-		Source:    lockedSource{Type: lockSourceRegistry, URL: identity},
-		Artifacts: artifacts,
-	}}, nil
+	var size *int64
+	if pkg.Path != nil {
+		host, err := resolution.TargetFromPlatformTuple(pkg.PlatformTuple)
+		if err != nil {
+			return plannedDriver{}, err
+		}
+		if i := slices.IndexFunc(artifacts, func(a lockedArtifact) bool { return a.Target == host }); i >= 0 {
+			pkg.ArchiveSHA256 = strings.TrimPrefix(artifacts[i].Hash, lockHashPrefix)
+			size = artifacts[i].Size
+		}
+	}
+	return plannedDriver{Name: name, Package: pkg, ArchiveSize: size, Signer: signer, Unmeasured: unmeasured,
+		registryNotice: registryWarning(selected, p.registries), notices: selectedNotices(name, selected, p.registries),
+		pinMiss: pinMiss, Entry: lockedDriver{
+			Name:      name,
+			Version:   pkg.Version.String(),
+			Signer:    signer.locked(),
+			Source:    source,
+			Artifacts: artifacts,
+		}}, nil
 }
 
 // publishedHash returns the lock file spelling of the registry's archive hash,
@@ -444,170 +973,18 @@ func publishedHash(pkg dbc.PkgInfo) string {
 	return lockHashPrefix + pkg.ArchiveSHA256
 }
 
-// redactedError is an error whose text no longer shows URL secrets while it
-// still unwraps to the original error.
-type redactedError struct {
-	msg string
-	err error
-}
-
-func (e redactedError) Error() string { return e.msg }
-func (e redactedError) Unwrap() error { return e.err }
-
-// urlPrefixLen returns the length of an "http://" or "https://" prefix of s
-// (ignoring case), or 0.
-func urlPrefixLen(s string) int {
-	for _, prefix := range []string{"https://", "http://"} {
-		if len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix) {
-			return len(prefix)
-		}
-	}
-	return 0
-}
-
-// diagnosticURLEnd returns where the URL that starts at s[start:] (after its
-// scheme) ends. A quote just before the URL makes the matching quote the end.
-// Once a query or fragment starts, everything is part of the URL: up to the
-// closing quote, or otherwise up to the next whitespace, so that quotes and
-// brackets inside a secret cannot end it early. Punctuation that closes the
-// sentence is left outside.
-func diagnosticURLEnd(s string, start int, quote byte) int {
-	const trailing = ".,:;)]}'\""
-	j := start
-	for ; j < len(s); j++ {
-		c := s[j]
-		if c == '?' || c == '#' {
-			queryStart := j
-			if quote != 0 {
-				for ; j < len(s) && (s[j] != quote || s[j-1] == '\\'); j++ {
-				}
-				return j
-			}
-			for ; j < len(s) && s[j] != ' ' && s[j] != '\t' && s[j] != '\n' && s[j] != '\r'; j++ {
-			}
-			for j > queryStart && strings.IndexByte(trailing, s[j-1]) >= 0 {
-				j--
-			}
-			return j
-		}
-		if quote != 0 {
-			if c == quote {
-				return j
-			}
-		} else if strings.IndexByte(" \t\n\r\"'()<>", c) >= 0 {
-			break
-		}
-	}
-	if quote == 0 {
-		for j > start && strings.IndexByte(".,:;", s[j-1]) >= 0 {
-			j--
-		}
-	}
-	return j
-}
-
-// stripURLSecrets keeps only scheme, host and path of a URL string. It works
-// on the text rather than on parsed values, so no encoding of the userinfo or
-// the query can slip through.
-func stripURLSecrets(raw string) string {
-	schemeEnd := strings.Index(raw, "://") + len("://")
-	scheme, rest := raw[:schemeEnd], raw[schemeEnd:]
-	if i := strings.IndexAny(rest, "?#"); i >= 0 {
-		rest = rest[:i]
-	}
-	authorityEnd := strings.Index(rest, "/")
-	if authorityEnd < 0 {
-		authorityEnd = len(rest)
-	}
-	if at := strings.LastIndex(rest[:authorityEnd], "@"); at >= 0 {
-		rest = rest[at+1:]
-	}
-	return scheme + rest
-}
-
 // registrySecrets lists the values in the configured registry URLs that must
-// never be shown: userinfo and query values, in raw and escaped spellings.
-// minRedactableSecretLen is the shortest secret replaced in place; a
-// diagnostic containing a shorter one is hidden entirely.
-const minRedactableSecretLen = 4
-
+// never be shown; see registryurl.Secrets.
 func registrySecrets(registries []dbc.Registry) []string {
-	seen := map[string]bool{}
-	var secrets []string
-	add := func(v string) {
-		for _, form := range []string{v, url.QueryEscape(v), url.PathEscape(v)} {
-			if form != "" && !seen[form] {
-				seen[form] = true
-				secrets = append(secrets, form)
-			}
-		}
-	}
+	urls := make([]*url.URL, 0, len(registries))
 	for _, r := range registries {
-		if r.BaseURL == nil {
-			continue
-		}
-		if u := r.BaseURL.User; u != nil {
-			add(u.Username())
-			if password, ok := u.Password(); ok {
-				add(password)
-			}
-		}
-		for _, values := range r.BaseURL.Query() {
-			for _, v := range values {
-				add(v)
-			}
-		}
-		for pair := range strings.SplitSeq(r.BaseURL.RawQuery, "&") {
-			if _, v, ok := strings.Cut(pair, "="); ok {
-				add(v)
-			}
-		}
+		urls = append(urls, r.BaseURL)
 	}
-	// Longer secrets first, so one that contains another is replaced whole.
-	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
-	return secrets
+	return registryurl.Secrets(urls)
 }
 
-// redactURLSecrets removes the credentials from the text of err in two
-// layers. Every URL loses its userinfo, query and fragment, whatever their
-// encoding. Then every value in secrets is replaced by "REDACTED", for text
-// that is not part of a URL. The result still unwraps to err.
+// redactURLSecrets removes the credentials from the text of err; see
+// registryurl.RedactError.
 func redactURLSecrets(err error, secrets []string) error {
-	if err == nil {
-		return nil
-	}
-	text := err.Error()
-	var b strings.Builder
-	for i := 0; i < len(text); {
-		n := urlPrefixLen(text[i:])
-		if n == 0 {
-			b.WriteByte(text[i])
-			i++
-			continue
-		}
-		var quote byte
-		if i > 0 && (text[i-1] == '"' || text[i-1] == '\'') {
-			quote = text[i-1]
-		}
-		end := diagnosticURLEnd(text, i+n, quote)
-		b.WriteString(stripURLSecrets(text[i:end]))
-		i = end
-	}
-	msg := b.String()
-	for _, secret := range secrets {
-		if len(secret) < minRedactableSecretLen {
-			// Replacing a short value inside arbitrary text could mangle
-			// the message without reliably hiding the secret, so hide the
-			// whole diagnostic instead.
-			if strings.Contains(msg, secret) {
-				return redactedError{msg: "registry request failed; details are hidden because they may contain credentials", err: err}
-			}
-			continue
-		}
-		msg = strings.ReplaceAll(msg, secret, "REDACTED")
-	}
-	if msg == text {
-		return err
-	}
-	return redactedError{msg: msg, err: err}
+	return registryurl.RedactError(err, secrets)
 }

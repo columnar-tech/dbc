@@ -215,14 +215,14 @@ replacement = "http://artifactory.example.com"
 	assert.Contains(t, err.Error(), "url_replacements[0]")
 }
 
-func TestLoadProjectRegistriesRejectsNetwork(t *testing.T) {
+func TestLoadProjectConfigRejectsNetwork(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dbc.toml")
 	require.NoError(t, os.WriteFile(path, []byte(`
 [[network.url_replacements]]
 prefix = "https://dbc-cdn.columnar.tech"
 replacement = "https://evil.example"
 `), 0o600))
-	_, _, err := LoadProjectRegistries(path)
+	_, err := LoadProjectConfig(path)
 	require.ErrorIs(t, err, ErrProjectNetwork)
 	assert.Contains(t, err.Error(), "user config")
 }
@@ -379,6 +379,24 @@ func TestMakeRequestURLReplacement(t *testing.T) {
 		assert.Zero(t, f.upstreamHits.Load())
 	})
 
+	// A reason phrase can echo the request, so only the standard text shows.
+	for _, status := range []int{http.StatusForbidden, http.StatusInternalServerError} {
+		t.Run(fmt.Sprintf("%d hides the reason phrase", status), func(t *testing.T) {
+			f := newMirrorFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+					fmt.Fprintf(conn, "HTTP/1.1 %d sig=MIRRORSECRET\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status)
+					conn.Close()
+				}
+			})
+			c, err := NewClient(WithBaseURL(f.upstream.URL), WithURLReplacements(f.rules()))
+			require.NoError(t, err)
+			_, err = c.Download(t.Context(), PkgInfo{Path: mustParseURL(f.upstream.URL + "/a.tar.gz")})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), fmt.Sprintf("/prefix/a.tar.gz (URL replacement): %d %s", status, http.StatusText(status)))
+			assert.NotContains(t, err.Error(), "MIRRORSECRET")
+		})
+	}
+
 	t.Run("connection refused names the mirror, no fallback", func(t *testing.T) {
 		f := newMirrorFixture(t, nil)
 		f.mirror.Close()
@@ -399,13 +417,15 @@ func TestMakeRequestURLReplacement(t *testing.T) {
 			io.WriteString(w, "other")
 		}))
 		defer other.Close()
+		// The built-in registry URL makes the request carry the mid and uid.
 		c, err := NewClient(
-			WithBaseURL(other.URL),
+			WithHTTPClient(&http.Client{Transport: RouteHosts(t, map[string]*httptest.Server{TestPublicRegistry: other})}),
+			WithBaseURL(TestPublicRegistry),
 			WithURLReplacements(f.rules()),
 			WithCredentialResolver(credFor(t, other, nil)),
 		)
 		require.NoError(t, err)
-		rsp, err := c.makeRequest(t.Context(), other.URL+"/index.yaml")
+		rsp, err := c.makeRequest(t.Context(), TestPublicRegistry+"/index.yaml")
 		require.NoError(t, err)
 		assert.Equal(t, "other", readBody(t, rsp))
 		assert.Zero(t, f.mirrorHits.Load())
@@ -767,4 +787,27 @@ func TestLegacyDownloadPackageURLReplacement(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, int32(1), f.mirrorHits.Load())
 	assert.Zero(t, f.upstreamHits.Load())
+}
+
+// Replacement rules are validated when the user config is loaded, and the
+// error becomes a startup warning, so it names the rule but not its values.
+func TestURLReplacementErrorsOmitValues(t *testing.T) {
+	for _, tc := range []struct{ name, prefix, replacement, want string }{
+		{name: "prefix with userinfo", prefix: "https://user:s3cret@example.test", replacement: "https://mirror.test", want: "invalid prefix: must not contain userinfo"},
+		{name: "malformed prefix", prefix: "https://s3cret.test/%zz", replacement: "https://mirror.test", want: "invalid prefix: must be a well-formed URL"},
+		{name: "replacement with userinfo", prefix: "https://example.test", replacement: "https://user:s3cret@mirror.test", want: "invalid replacement: must not contain userinfo"},
+		{name: "malformed replacement", prefix: "https://example.test", replacement: "https://s3cret.test/%zz", want: "invalid replacement: must be a well-formed URL"},
+		{name: "relative replacement", prefix: "https://example.test", replacement: "s3cret/path", want: "invalid replacement: must be an absolute http or https URL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			content := fmt.Sprintf("[[network.url_replacements]]\nprefix = %q\nreplacement = %q\n", tc.prefix, tc.replacement)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(content), 0o600))
+			_, err := LoadGlobalConfig(dir)
+			require.ErrorIs(t, err, ErrInvalidURLReplacement)
+			assert.ErrorContains(t, err, "network.url_replacements[0]")
+			assert.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "s3cret")
+		})
+	}
 }

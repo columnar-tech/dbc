@@ -20,6 +20,7 @@ function _dbc {
         subcommand)
             _values "dbc command" \
                 'install[Install a driver]' \
+                'upgrade[Upgrade installed drivers]' \
                 'uninstall[Uninstall a driver]' \
                 'list[List all currently installed drivers]' \
                 'init[Create new driver list]' \
@@ -30,6 +31,8 @@ function _dbc {
                 'info[Get detailed information about a specific driver]' \
                 'docs[Open driver documentation in a web browser]' \
                 'remove[Remove a driver from the driver list]' \
+                'registry[Show the configured driver registries]' \
+                'signing-key[Show the configured signing keys]' \
                 'completion[Generate shell completions]' \
                 'auth[Authenticate with a driver registry]'
         ;;
@@ -37,6 +40,9 @@ function _dbc {
             case $line[1] in
                 install)
                     _dbc_install_completions
+                ;;
+                upgrade)
+                    _dbc_upgrade_completions
                 ;;
                 uninstall)
                     _dbc_uninstall_completions
@@ -68,6 +74,12 @@ function _dbc {
                 remove)
                     _dbc_remove_completions
                 ;;
+                registry)
+                    _dbc_registry_completions
+                ;;
+                signing-key)
+                    _dbc_signing_key_completions
+                ;;
                 completion)
                     _dbc_completion_completions
                 ;;
@@ -83,13 +95,28 @@ function _dbc_install_completions {
     _arguments \
         '(--help)-h[Help]' \
         '(-h)--help[Help]' \
-        '--no-verify[do not verify the driver after installation]' \
+        '(--signing-key --no-signing-key)--skip-package-signature-check[skip package signature verification]' \
+        '(--no-signing-key --skip-package-signature-check)--signing-key[verify a local or URL archive with a named signing key from the user config]:key name: ' \
+        '(--signing-key --skip-package-signature-check)--no-signing-key[treat a local or URL archive as unsigned]' \
         '--json[Print output as JSON instead of plaintext]' \
         '--json-stream-progress[Stream progress events as JSON lines (implies --json)]' \
         '--pre[Allow implicit installation of pre-release versions]' \
         '(-l)--level[installation level]: :(user system)' \
         '(--level)-l[installation level]: :(user system)' \
         ':driver name: '
+}
+
+function _dbc_upgrade_completions {
+    _arguments \
+        '(--help)-h[Help]' \
+        '(-h)--help[Help]' \
+        '(*)--all[Consider all drivers at the install level]' \
+        '(-l)--level[installation level]: :(user system)' \
+        '(--level)-l[installation level]: :(user system)' \
+        '(-y --yes)'{-y,--yes}'[Apply the plan without confirmation]' \
+        '--dry-run[Show the plan without downloading or installing packages]' \
+        '--json[Print the plan and results as JSON]' \
+        '(--all)*:driver name: '
 }
 
 function _dbc_uninstall_completions {
@@ -136,7 +163,8 @@ function _dbc_sync_completions {
         '(--level)-l[installation level]: :(user system)' \
         '(-p)--path[driver list to add to]: :_files -g \*.toml' \
         '(--path)-p[driver list to add to]: :_files -g \*.toml' \
-        '--no-verify[do not verify the driver after installation]' \
+        '--skip-package-signature-check[skip package signature verification]' \
+        '--locked[install what the lock file records without updating it]' \
         '--json[Print output as JSON instead of plaintext]' \
         '--json-stream-progress[Stream progress events as JSON lines (implies --json)]'
 }
@@ -147,7 +175,6 @@ function _dbc_lock_completions {
         '(-h)--help[Help]' \
         '(-p)--path[driver list to lock]: :_files -g \*.toml' \
         '(--path)-p[driver list to lock]: :_files -g \*.toml' \
-        '--no-verify[do not verify the driver signature]' \
         '--json[Print output as JSON instead of plaintext]'
 }
 
@@ -192,6 +219,62 @@ function _dbc_completion_completions {
         '(--help)-h[Help]' \
         '(-h)--help[Help]' \
         ':shell type:(bash zsh fish)'
+}
+
+function _dbc_registry_completions {
+    local line state
+
+    _arguments -C \
+        '(--help)-h[Help]' \
+        '(-h)--help[Help]' \
+        "1: :->registry_subcommand" \
+        "*::arg:->registry_args"
+
+    case $state in
+        registry_subcommand)
+            _values "registry subcommand" \
+                'list[List the driver registries in use]'
+        ;;
+        registry_args)
+            case $line[1] in
+                list)
+                    _arguments \
+                        '(--help)-h[Help]' \
+                        '(-h)--help[Help]' \
+                        '--json[Print output as JSON instead of plaintext]' \
+                        '--no-project[Skip dbc.toml and list the registries used by dbc install]'
+                ;;
+            esac
+        ;;
+    esac
+}
+
+function _dbc_signing_key_completions {
+    local line state
+
+    _arguments -C \
+        '(--help)-h[Help]' \
+        '(-h)--help[Help]' \
+        "1: :->signing_key_subcommand" \
+        "*::arg:->signing_key_args"
+
+    case $state in
+        signing_key_subcommand)
+            _values "signing-key subcommand" \
+                'list[List the signing keys that can be referred to by name]'
+        ;;
+        signing_key_args)
+            case $line[1] in
+                list)
+                    _arguments \
+                        '(--help)-h[Help]' \
+                        '(-h)--help[Help]' \
+                        '--json[Print output as JSON instead of plaintext]' \
+                        '--no-project[Skip dbc.toml and list the keys accepted by dbc install --signing-key]'
+                ;;
+            esac
+        ;;
+    esac
 }
 
 function _dbc_auth_completions {

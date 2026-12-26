@@ -20,10 +20,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/internal/fslock"
-	"github.com/pelletier/go-toml/v2"
+	"github.com/columnar-tech/dbc/internal/registryindex"
+	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
 // elevationHint names the privilege-escalation mechanism for the host platform.
@@ -57,12 +61,90 @@ func wrapWithRegistryContext(err, registryErr error) error {
 	return err
 }
 
+// registryDrivers is used by listing commands, which can show entries even
+// when some registries fail, and by exact lock replay of a bound registry.
+func registryDrivers(index dbc.Index, err error) ([]dbc.Driver, error) {
+	if err != nil {
+		return nil, err
+	}
+	return registryindex.Entries(index), registryindex.Failures(index)
+}
+
+func registryRequest(name string, constraint *semver.Constraints, prerelease bool, targets []string) dbc.Request {
+	req := dbc.Request{Name: name, AllowPrerelease: prerelease, Targets: targets}
+	if constraint != nil {
+		req.Constraint = constraint.String()
+		req.AllowPrerelease = constraint.IncludePrerelease
+	}
+	return req
+}
+
+func projectSelectionError(req dbc.Request, err error) error {
+	if errors.Is(err, resolution.ErrRequiredTargets) {
+		return fmt.Errorf("no version of driver %s that the driver list allows has a build for every platform in platforms (%s): %w",
+			req.Name, strings.Join(req.Targets, ", "), err)
+	}
+	return err
+}
+
+// projectYankHint adds to err how to use a yanked version through the
+// driver list.
+func projectYankHint(err error, selected dbc.Selection, name string) error {
+	return withYankHint(err, selected, func(version string) string {
+		return fmt.Sprintf("to use it anyway, set version = \"=%s\" for driver %s in the driver list", version, name)
+	})
+}
+
+// withYankHint adds to err, a miss of dbc.SelectRegistry because every
+// matching version is yanked, how to request the newest of them anyway, as
+// hint words it for that version.
+func withYankHint(err error, selected dbc.Selection, hint func(version string) string) error {
+	yanked := selected.NewestYanked()
+	if yanked == nil || !errors.Is(err, resolution.ErrYankedFiltered) {
+		return err
+	}
+	// A version constraint does not accept build metadata.
+	if bare, metadataErr := yanked.SetMetadata(""); metadataErr == nil {
+		yanked = &bare
+	}
+	return fmt.Errorf("%w; %s", err, hint(yanked.String()))
+}
+
+// selectionFailure describes the error err of dbc.SelectRegistry for driver
+// name, as dbc install and dbc info report it, where index is what selected
+// came from.
+func selectionFailure(err error, selected dbc.Selection, index dbc.Index, name string, configured func() ([]dbc.Registry, error)) error {
+	switch {
+	case isSelectionError(err):
+		return fmt.Errorf("%w\n%s", redactRegistryError(err, configured), registryHint)
+	case errors.Is(err, dbc.ErrPackageMiss) && !selected.Found():
+		return wrapWithRegistryContext(fmt.Errorf("could not find driver: %w", err), redactRegistryError(registryindex.Failures(index), configured))
+	case errors.Is(err, resolution.ErrPrereleaseFiltered):
+		return fmt.Errorf("%w; use --pre to allow pre-release versions", err)
+	}
+	return withYankHint(redactRegistryError(err, configured), selected, func(version string) string {
+		return "to use it anyway, request it exactly: " + shellQuote(name+"="+version)
+	})
+}
+
+func registryWarning(selected dbc.Selection, configured func() ([]dbc.Registry, error)) string {
+	if warning := selected.Warning(); warning != "" {
+		return "warning: " + redactRegistryError(errors.New(warning), configured).Error()
+	}
+	return ""
+}
+
 func defaultBaseModel() baseModel {
 	return baseModel{
-		getDriverRegistry: getDriverRegistry,
-		downloadPkg:       downloadPkg,
-		getRegistries:     configuredRegistries,
-		getRegistryIndex:  fetchRegistryIndex,
+		getDriverRegistry:    getDriverRegistry,
+		downloadPkg:          downloadPkg,
+		getRegistries:        listRegistries,
+		getBuiltinRegistries: configuredBuiltinRegistries,
+		getRegistryIndex:     getSingleRegistryIndex,
+
+		downloadHTTP:         downloadHTTPPkg,
+		fetchHTTP:            fetchHTTPFile,
+		projectSigningPolicy: projectSigningPolicy,
 	}
 }
 
@@ -81,9 +163,27 @@ func openAndDecodeDriverList(path string) (DriversList, error) {
 	}
 	defer f.Close()
 
-	var list DriversList
-	if err := toml.NewDecoder(f).Decode(&list); err != nil {
-		return DriversList{}, err
+	return decodeDriverList(f, p)
+}
+
+func isShellSafe(s string) bool {
+	if s == "" {
+		return false
 	}
-	return list, nil
+	for _, r := range s {
+		switch {
+		case 'a' <= r && r <= 'z', 'A' <= r && r <= 'Z', '0' <= r && r <= '9':
+		case r == '_', r == '.', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func shellQuote(s string) string {
+	if isShellSafe(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

@@ -16,6 +16,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/columnar-tech/dbc"
+	"github.com/columnar-tech/dbc/internal/jsonschema"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,10 +39,12 @@ const (
 
 // twoRegistries serves the test index from two registries. The first, which
 // has priority, has only version 1.0.0 of test-driver-1; the second has all
-// versions. merged counts fetches of the merged index.
+// versions. merged counts fetches of the merged index, and fetched those of
+// each registry on its own, by URL.
 type twoRegistries struct {
 	first, second dbc.Registry
 	merged        int
+	fetched       map[string]int
 	failSecond    bool
 }
 
@@ -68,7 +72,7 @@ func (r *twoRegistries) index(reg *dbc.Registry, onlyFirstVersion bool) ([]dbc.D
 func (r *twoRegistries) base() baseModel {
 	return baseModel{
 		downloadPkg: downloadTestPkg,
-		getDriverRegistry: func() ([]dbc.Driver, error) {
+		getDriverRegistry: testIndexFetcher(func() ([]dbc.Driver, error) {
 			r.merged++
 			first, err := r.index(&r.first, true)
 			if err != nil {
@@ -79,9 +83,13 @@ func (r *twoRegistries) base() baseModel {
 				return nil, err
 			}
 			return append(first, second...), nil
-		},
+		}),
 		getRegistries: func() ([]dbc.Registry, error) { return []dbc.Registry{r.first, r.second}, nil },
-		getRegistryIndex: func(reg dbc.Registry) ([]dbc.Driver, error) {
+		getRegistryIndex: testSingleIndexFetcher(func(reg dbc.Registry) ([]dbc.Driver, error) {
+			if r.fetched == nil {
+				r.fetched = map[string]int{}
+			}
+			r.fetched[reg.BaseURL.String()]++
 			switch reg.BaseURL.String() {
 			case firstRegistryURL:
 				return r.index(&r.first, true)
@@ -92,7 +100,7 @@ func (r *twoRegistries) base() baseModel {
 				return r.index(&r.second, false)
 			}
 			return nil, errors.New("unexpected registry " + reg.BaseURL.String())
-		},
+		}),
 	}
 }
 
@@ -119,7 +127,7 @@ func (suite *SubcommandTestSuite) TestSyncResolvesFromTheSourceRegistryOnly() {
 			lock := suite.readV2Lock()
 			suite.Require().Len(lock.Drivers, 1)
 			suite.Equal(secondRegistryURL, lock.Drivers[0].Source.URL)
-			suite.Zero(regs.merged, "a driver with a source must not use the merged index")
+			suite.Zero(regs.fetched[firstRegistryURL], "a driver with a source must not search other registries")
 			suite.Require().NoError(os.Remove(suite.lockPath()))
 		})
 	}
@@ -144,7 +152,7 @@ func (suite *SubcommandTestSuite) TestSyncSourceIndexFailureIsAnError() {
 	out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(regs.base()))
 	suite.Contains(out, "could not fetch the index of registry "+secondRegistryURL)
 	suite.Contains(out, "second registry is down")
-	suite.Zero(regs.merged)
+	suite.Zero(regs.fetched[firstRegistryURL])
 }
 
 func (suite *SubcommandTestSuite) TestSyncStopsWhenTheSourceNoLongerMatchesTheLock() {
@@ -180,13 +188,15 @@ func (suite *SubcommandTestSuite) TestSyncRejectsInvalidSources() {
 	for name, tc := range map[string]struct{ list, want string }{
 		"name and url":  {secondByName + "[drivers.test-driver-1]\nsource = { type = 'registry', name = 'second', url = '" + secondRegistryURL + "' }\n", "either name or url, not both"},
 		"neither":       {"[drivers.test-driver-1]\nsource = { type = 'registry' }\n", "must have name or url"},
-		"unknown type":  {"[drivers.test-driver-1]\nsource = { type = 'http', url = 'https://x.example.com' }\n", `source type "http" is not supported`},
-		"no type":       {"[drivers.test-driver-1]\nsource = { url = '" + secondRegistryURL + "' }\n", `source type "" is not supported`},
+		"unknown type":  {"[drivers.test-driver-1]\nsource = { type = 'packslip', url = 'https://x.example.com' }\n", `source type "packslip" is not supported by this version of dbc, which supports type = "registry" and type = "http"; a newer version of dbc may be required`},
+		"no type":       {"[drivers.test-driver-1]\nsource = { url = '" + secondRegistryURL + "' }\n", `source type is required`},
 		"unknown name":  {"[drivers.test-driver-1]\nsource = { type = 'registry', name = 'second' }\n", `registry "second", which [[registries]] in the same file does not declare`},
 		"empty name":    {secondByName + "[drivers.test-driver-1]\nsource = { type = 'registry', name = '' }\n", `registry "", which`},
 		"query in url":  {"[drivers.test-driver-1]\nsource = { type = 'registry', url = '" + query + "' }\n", "must not contain user information, a query or a fragment"},
 		"user in url":   {"[drivers.test-driver-1]\nsource = { type = 'registry', url = 'https://u:p@second.example.com' }\n", "must not contain user information"},
 		"fragment":      {"[drivers.test-driver-1]\nsource = { type = 'registry', url = 'https://second.example.com#' }\n", "a fragment"},
+		"signing key":   {"[drivers.test-driver-1]\nsource = { type = 'registry', url = '" + secondRegistryURL + "', signing_key = false }\n", "signing_key is not supported by a registry source"},
+		"checksum url":  {"[drivers.test-driver-1]\nsource = { type = 'registry', url = '" + secondRegistryURL + "', checksum_url = '' }\n", "checksum_url is only supported by an HTTP source"},
 		"not a url":     {"[drivers.test-driver-1]\nsource = { type = 'registry', url = 'second' }\n", "absolute http or https URL"},
 		"not in config": {"[drivers.test-driver-1]\nsource = { type = 'registry', url = 'https://third.example.com' }\n", "registry https://third.example.com (https://third.example.com) is not among the configured registries"},
 	} {
@@ -222,7 +232,7 @@ func (suite *SubcommandTestSuite) TestAddRecordsAndKeepsTheSource() {
 	data, err := os.ReadFile(listPath)
 	suite.Require().NoError(err)
 	suite.Contains(string(data), "[drivers.test-driver-1]\nsource = {type = 'registry', name = 'second'}\n")
-	suite.Zero(regs.merged)
+	suite.Zero(regs.fetched[firstRegistryURL])
 
 	// A version constraint that only the second registry satisfies shows
 	// that the kept source is also used to resolve.
@@ -391,12 +401,12 @@ func (suite *SubcommandTestSuite) TestAddDetectsAConcurrentChangeOfTheSourceRegi
 	listPath := suite.writeList(both("first", "second"))
 	base := regs.base()
 	fetch := base.getRegistryIndex
-	base.getRegistryIndex = func(reg dbc.Registry) ([]dbc.Driver, error) {
+	base.getRegistryIndex = testSingleIndexFetcher(func(reg dbc.Registry) ([]dbc.Driver, error) {
 		// Another process swaps the names meanwhile; the registry URLs and
 		// their order stay the same.
 		suite.writeList(both("second", "first"))
-		return fetch(reg)
-	}
+		return registryDrivers(fetch(reg))
+	})
 	out := suite.runCmdErr(AddCmd{Path: listPath, Driver: []string{"test-driver-1"}, Registry: "second"}.GetModelCustom(base))
 	suite.Contains(out, "the registry that driver test-driver-1 is taken from changed")
 	data, err := os.ReadFile(listPath)
@@ -421,7 +431,63 @@ func (suite *SubcommandTestSuite) TestInstallFromARegistryReplacesTheSameVersion
 	suite.Equal([]string{firstRegistryURL, secondRegistryURL}, downloads)
 	suite.driverIsInstalledWithVersion("test-driver-1", "1.0.0", true)
 
-	// Without --registry an installed version is still kept.
+	// Without --registry, the first registry is selected. The installed
+	// package came from the second, so it is installed again to record
+	// where it comes from; after that it is kept.
 	suite.runCmd(InstallCmd{Driver: "test-driver-1=1.0.0", Level: suite.configLevel}.GetModelCustom(base))
-	suite.Len(downloads, 2)
+	suite.Equal([]string{firstRegistryURL, secondRegistryURL, firstRegistryURL}, downloads)
+	suite.Contains(suite.runCmd(InstallCmd{Driver: "test-driver-1=1.0.0", Level: suite.configLevel}.GetModelCustom(base)), "already installed")
+	suite.Len(downloads, 3)
+}
+
+// TestIsSelectionError covers the hint for an error that only an explicit
+// registry avoids. signer_conflict_test.go tests these errors end to end.
+func TestIsSelectionError(t *testing.T) {
+	conflict := &dbc.SignerConflictError{Name: "x"}
+	assert.True(t, isSelectionError(fmt.Errorf("wrapped: %w", conflict)))
+	assert.True(t, isSelectionError(fmt.Errorf("wrapped: %w", dbc.ErrIncompleteIndex)))
+	assert.False(t, isSelectionError(dbc.ErrPackageMiss))
+	assert.False(t, isSelectionError(errors.New("driver `x` not found")))
+}
+
+// TestNormalizeRegistryURL pins what dbc add's check for a concurrent change
+// of a registry treats as the same URL.
+func TestNormalizeRegistryURL(t *testing.T) {
+	assert.Equal(t, normalizeRegistryURL("https://r.example.com/m"), normalizeRegistryURL("HTTPS://R.example.com:443/m/#frag"))
+	assert.Equal(t, normalizeRegistryURL("https://r.example.com/m"), normalizeRegistryURL("https://r.example.com/%6d"))
+	assert.Equal(t, normalizeRegistryURL("https://r.example.com/a%3Ab"), normalizeRegistryURL("https://r.example.com/a%3ab"))
+	// A reserved character keeps its spelling.
+	assert.NotEqual(t, normalizeRegistryURL("https://r.example.com/a%3Ab"), normalizeRegistryURL("https://r.example.com/a:b"))
+	for _, other := range []string{"https://r.example.com:8443/m", "https://r.example.com/m?tenant=a", "https://u@r.example.com/m", "http://r.example.com/m"} {
+		assert.NotEqual(t, normalizeRegistryURL("https://r.example.com/m"), normalizeRegistryURL(other), other)
+	}
+}
+
+// dbc info takes --registry as dbc install does, and shows the version that
+// registry gives.
+func (suite *SubcommandTestSuite) TestInfoFromARegistry() {
+	regs := newTwoRegistries()
+	saved := globalRegistryConfig
+	suite.T().Cleanup(func() { globalRegistryConfig = saved })
+	globalRegistryConfig = &dbc.GlobalConfig{Registries: []dbc.RegistryEntry{{URL: secondRegistryURL, Name: "second"}}}
+
+	for _, registry := range []string{"second", secondRegistryURL} {
+		out := suite.runCmd(InfoCmd{Driver: "test-driver-1", Json: true, Registry: registry}.GetModelCustom(regs.base()))
+		info := payloadOf[jsonschema.DriverInfo](suite, out, "driver.info")
+		suite.Equal("1.1.0", info.Version)
+		suite.Equal(secondRegistryURL, info.RegistryURL)
+	}
+	out := suite.runCmd(InfoCmd{Driver: "test-driver-1", Json: true, Registry: firstRegistryURL}.GetModelCustom(regs.base()))
+	suite.Equal(firstRegistryURL, payloadOf[jsonschema.DriverInfo](suite, out, "driver.info").RegistryURL)
+	suite.Zero(regs.merged)
+
+	out = suite.runCmdErr(InfoCmd{Driver: "test-driver-3", Registry: firstRegistryURL}.GetModelCustom(regs.base()))
+	suite.Contains(out, "driver `test-driver-3` is not in registry "+firstRegistryURL)
+
+	out = suite.runCmdErr(InfoCmd{Driver: "test-driver-1", Registry: "first"}.GetModelCustom(regs.base()))
+	suite.Contains(out, "a name refers to the user config")
+
+	regs.failSecond = true
+	out = suite.runCmdErr(InfoCmd{Driver: "test-driver-1", Registry: "second"}.GetModelCustom(regs.base()))
+	suite.Contains(out, "second registry is down")
 }

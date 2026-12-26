@@ -88,6 +88,28 @@ To allow the pre-release in this case, either:
 - Add `prerelease = 'allow'`
 - Change the constraint to reference the pre-release: `version = '>=0.1.1-beta.1'`
 
+## Platforms
+
+{{ since_version('v0.4.0') }}
+
+Use the optional top-level `platforms` key to list the [platforms](supported_platforms.md) your project must support.
+
+```toml
+platforms = ["linux_amd64", "macos_arm64", "macos_amd64"]
+```
+
+When selecting a version, `dbc add`, `dbc lock` and `dbc sync` choose the newest allowed release with a build for every listed platform. When checking a registry candidate, dbc reports missing platform coverage as an error. If dbc needs a package for a listed platform and the selected release lists more than one, it reports an error instead of choosing an older release.
+
+`dbc.lock` records an archive for each listed platform. If the registry publishes no hash for an archive, dbc downloads it to compute the hash. `dbc sync` requires the current platform to be listed. When the list changes, dbc keeps the recorded archives and fills missing platforms from the locked version and registry. If that version lacks a required build, dbc resolves the driver again and warns if the version or registry changes. If the locked registry uses a query string or no longer lists the driver, adding a missing archive fails.
+
+The listed platforms are the minimum set required in the lockfile. While a
+driver stays at the same version and source, dbc keeps recorded artifacts
+outside that set when it does not replace them. Adding a platform back can
+reuse its pinned archive hash. The current platform must still be listed
+to run `dbc sync`.
+
+Omit `platforms` to select versions without a platform requirement. An empty list is an error.
+
 ## Registries
 
 {{ since_version('v0.4.0') }}
@@ -108,7 +130,7 @@ version = '>=1.0.0'
 
 ### `url`
 
-Required. The base URL of the registry. Must be an `http` or `https` URL with a host.
+Required. The base URL of the registry. Must be an `http` or `https` URL with a host, whose path has no empty, `.` or `..` segments and no escaped `/` (`%2F`).
 
 ### `name`
 
@@ -121,7 +143,7 @@ Optional. A short name for the registry, which must be unique within the driver 
 Optional, per driver. The only registry the driver is resolved from, as an inline table with `type = "registry"` and exactly one of:
 
 - `name`: the `name` of a `[[registries]]` entry in the same driver list. A driver list cannot refer to a name from the user `config.toml`.
-- `url`: the URL of a configured registry (from the driver list, the user `config.toml` or the built-in registries), without user information, query or fragment. A trailing `/` and the case of the scheme and host do not matter.
+- `url`: the URL of a configured registry (from the driver list, the user `config.toml` or the built-in registries), without user information, query or fragment. A trailing `/`, the case of the scheme and host, and the default port of the scheme do not matter.
 
 ```toml
 [[registries]]
@@ -137,10 +159,90 @@ source = { type = "registry", url = "https://dbc-cdn.columnar.tech" }
 
 dbc does not fall back to another registry when the selected registry does not have the driver, has no matching version or cannot be reached; each of these is an error. The source must select exactly one configured registry: registries that differ only in user information or query cannot be told apart in `dbc.lock`, so a source that matches more than one of them is an error. [`dbc add --registry`](cli.md#add) records a source.
 
-`dbc.lock` records the registry a driver was resolved from. If the source then selects another registry, `dbc sync` stops and [`dbc lock`](cli.md#lock) resolves the driver again from the new registry. Naming the same registry another way (by name instead of URL, for example) keeps the lock entry.
+`dbc.lock` records the source a driver was resolved from. See [Lockfile](../guides/driver_list.md#lockfile) for when dbc keeps it and how to move a driver to another registry or to an [HTTP source](#http-source). Naming the same registry another way (by name instead of URL, for example) keeps the lock entry.
+
+### HTTP source
+
+{{ since_version('v0.4.0') }}
+
+Use `type = "http"` to download a dbc package archive (`.tar.gz` with a
+`MANIFEST`) directly. A URL template does not tell dbc which versions are
+available. Set `version` to a full semantic version, such as `"1.2.0"` or
+`"=1.2.0"`. An omitted version, a prefix such as `"1.2"`, or a range such as
+`">=1.2.0"` is a configuration error before any download.
+
+In the URL, `{version}` expands to the full version without the optional `=`,
+including any prerelease or build metadata. For example, `"1.2.0-beta.1"`
+expands to `1.2.0-beta.1`. For tags with a leading `v`, write `v{version}` in
+the URL. At installation, the archive's `MANIFEST` version must match the
+requested version.
+
+```toml
+[drivers.example]
+version = "1.2.0"
+
+[drivers.example.source]
+type = "http"
+url = "https://example.com/releases/download/v{version}/example_{os}_{arch}_v{version}.tar.gz"
+checksum_url = "https://example.com/releases/download/v{version}/SHA256SUMS"
+signing_key = false
+```
+
+- `url`: required. An HTTP(S) URL without user information, a query, or a
+  fragment. Its path can contain `{version}`, `{os}`, and `{arch}`. The OS and
+  architecture use dbc's [platform spellings](supported_platforms.md), such as
+  `linux` and `amd64`. HTTP sources reject musl and architecture variant
+  targets, such as `linux_amd64_musl` and `linux_amd64_v3`, because the URL
+  cannot tell them from the plain target.
+- `checksum_url`: optional. An HTTP(S) URL with the same rules and variables
+  as `url`. It must use HTTPS when `url` does. Use GNU `sha256sum` lines
+  (`<hash>  <filename>` or `<hash> *<filename>`); dbc matches the filename to
+  the last segment of the archive URL. A file that serves a single archive may
+  contain just its SHA-256 hash.
+- `signing_key`: a name from `[signing_keys]` in the same `dbc.toml` or a
+  built-in key name. Omit it or use `"columnar"` for the built-in Columnar
+  key. Use `false` for an unsigned package.
+
+Unknown source keys are errors. `dbc lock` and `dbc sync` record archives for
+the [listed platforms](#platforms), or for the current platform if
+`platforms` is omitted.
+
+For archives without a recorded hash, dbc reads the hash from `checksum_url`
+if set. Otherwise, it pins the first download by recording its SHA-256 hash
+and size. dbc extracts archives during installation or to check an applicable
+v1 library checksum for the current platform. For signed packages, `dbc sync`
+verifies the driver library's signature during installation and reuse unless
+you pass `--skip-package-signature-check`. dbc warns when a new hash comes from
+a plain HTTP URL declared in the driver list.
+
+Archive and checksum downloads use no registry credentials.
+[URL replacements](../concepts/driver_registry.md#mirrors) from the user
+`config.toml` apply. Replacements and redirects from HTTPS to HTTP are
+rejected.
 
 ### `exclude_builtin_registries`
 
 Optional. When `true`, dbc's built-in registries are not used; the registries configured in this file and in the global `config.toml` still are. When omitted or `false`, the built-in registries are used unless the global `config.toml` sets `exclude_builtin_registries = true`, which a driver list cannot override. dbc warns when a driver list sets `false` while the global `config.toml` excludes the built-in registries.
 
 See [Configuring registries](../concepts/driver_registry.md#configuring-registries) for the full priority order across project, global, and built-in registries.
+
+## Unknown keys
+
+{{ since_version('v0.4.0') }}
+
+dbc rejects unknown keys at any level of `dbc.toml`. In this example, line 2 uses `versions` instead of `version`.
+
+```toml
+[drivers.mysql]
+versions = "1.0.0"
+```
+
+Running `dbc sync` in `/project` produces this error.
+
+```text
+Error: /project/dbc.toml: unknown key at line 2, column 1; check the spelling, or a newer version of dbc may be required to support it
+```
+
+The error shows the line and column of each unknown key. It omits key names and values because either could contain sensitive information.
+
+Earlier versions of dbc ignored unknown keys. When upgrading, correct any misspellings and remove unsupported keys.

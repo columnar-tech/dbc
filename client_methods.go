@@ -22,13 +22,15 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/config"
+	"github.com/columnar-tech/dbc/internal/download"
+	"github.com/columnar-tech/dbc/internal/registryindex"
+	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/go-faster/yaml"
 )
 
@@ -48,18 +50,12 @@ func (c *Client) makeRequest(ctx context.Context, u string) (*http.Response, err
 	}
 
 	c.setup()
-	// A redirect must not reach an origin that a rule replaces either.
-	hc := c.router.guardRedirects(c.httpClient, false)
+	hc := registryClient(c.httpClient, c.router, uri, c.mid, c.uid.String())
 
 	cred, err := c.getCredential(uri)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("failed to read credentials: %w", err)
 	}
-
-	q := uri.Query()
-	q.Add("mid", c.mid)
-	q.Add("uid", c.uid.String())
-	uri.RawQuery = q.Encode()
 
 	buildReq := func(token string) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri.String(), nil)
@@ -159,25 +155,69 @@ func (c *Client) getDriverListFromIndex(ctx context.Context, index *Registry) ([
 	return result, nil
 }
 
-// Search searches for drivers matching the given pattern across all registries.
-func (c *Client) Search(ctx context.Context, pattern string) ([]Driver, error) {
-	var (
-		allDrivers []Driver
-		errs       []error
-	)
-
+// FetchIndex fetches the complete indexes in configured registry order.
+// A partial fetch returns a snapshot for SelectRegistry to check. A failure
+// of every configured registry returns an error.
+func (c *Client) FetchIndex(ctx context.Context) (Index, error) {
+	registries := make([]Registry, len(c.registries))
 	for i := range c.registries {
-		drivers, err := c.getDriverListFromIndex(ctx, &c.registries[i])
+		registries[i] = copyRegistryMetadata(&c.registries[i].Registry)
+	}
+	index := c.fetchIndexes(ctx, registries)
+	if registryindex.Succeeded(index) == 0 && registryindex.Failures(index) != nil {
+		return nil, registryindex.Failures(index)
+	}
+	return index, nil
+}
+
+// FetchRegistryIndex fetches only the configured registry at endpoint. It
+// fails when no configured registry or more than one has that endpoint, for
+// example when WithRegistries lists it twice with different signing policies.
+func (c *Client) FetchRegistryIndex(ctx context.Context, endpoint *url.URL) (Index, error) {
+	var matches []Registry
+	if endpoint != nil {
+		for i := range c.registries {
+			if registryURLKey(c.registries[i].Registry.BaseURL) == registryURLKey(endpoint) {
+				matches = append(matches, copyRegistryMetadata(&c.registries[i].Registry))
+			}
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return nil, errors.New("registry is not configured")
+	case 1:
+	default:
+		return nil, fmt.Errorf("registry is ambiguous: it matches %d configured registries", len(matches))
+	}
+	index := c.fetchIndexes(ctx, matches)
+	if err := registryindex.Failures(index); err != nil {
+		return nil, err
+	}
+	return index, nil
+}
+
+func (c *Client) fetchIndexes(ctx context.Context, registries []Registry) Index {
+	var allDrivers []Driver
+	var errs []error
+	succeeded := 0
+	for i := range registries {
+		registry := &registries[i]
+		drivers, err := c.getDriverListFromIndex(ctx, registry)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("registry %s: %w", c.registries[i].BaseURL, err))
+			errs = append(errs, &RegistryIndexError{Registry: registry, Err: err})
 			continue
 		}
-		c.registries[i].Drivers = drivers
+		succeeded++
+		registry.Drivers = drivers
 		allDrivers = append(allDrivers, drivers...)
 	}
-	// One joined error per failed registry.
-	totalErr := errors.Join(errs...)
+	return registryindex.New(allDrivers, succeeded, errors.Join(errs...))
+}
 
+// Search searches for drivers matching the given pattern across all registries.
+func (c *Client) Search(ctx context.Context, pattern string) ([]Driver, error) {
+	index := c.fetchIndexes(ctx, c.Registries())
+	allDrivers, totalErr := registryindex.Entries(index), registryindex.Failures(index)
 	if pattern == "" {
 		return allDrivers, totalErr
 	}
@@ -194,72 +234,38 @@ func (c *Client) Search(ctx context.Context, pattern string) ([]Driver, error) {
 	return filtered, totalErr
 }
 
-func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo) (*os.File, error) {
-	if pkg.Path == nil {
-		return nil, fmt.Errorf("cannot download package for %s: no url set", pkg.Driver.Title)
-	}
-
-	location := pkg.Path.String()
-	rsp, err := c.makeRequest(ctx, location)
-	if err != nil {
-		return nil, fmt.Errorf("failed to download driver: %w", err)
-	}
-
-	if rsp.StatusCode != http.StatusOK {
-		rsp.Body.Close()
-		return nil, fmt.Errorf("failed to download driver %s: %s", location, rsp.Status)
-	}
-	defer rsp.Body.Close()
-
-	// Name the file after the escaped URL path only: a query (for example a
-	// registry token) must not end up in the file name, and decoding could
-	// turn %5C into a Windows path separator.
-	fname := path.Base(pkg.Path.EscapedPath())
-	tmpdir, err := os.MkdirTemp(os.TempDir(), "adbc-drivers-*")
-	if err != nil {
-		return nil, fmt.Errorf("failed to create temp dir: %w", err)
-	}
-
-	var output *os.File
-	defer func() {
-		if output == nil {
-			os.RemoveAll(tmpdir)
-		}
-	}()
-
-	output, err = os.Create(path.Join(tmpdir, fname))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create temp file to download to: %w", err)
-	}
-
-	if _, err = io.Copy(output, rsp.Body); err != nil {
-		output.Close()
-		output = nil
-		return nil, fmt.Errorf("failed to write driver file: %w", err)
-	}
-
-	return output, nil
+// downloadPackage saves the archive of pkg to a file in a private temporary
+// directory, as saveArchive does, with the client's credentials.
+func (c *Client) downloadPackage(ctx context.Context, pkg PkgInfo, limit int64) (*os.File, error) {
+	get := func(u string) (*http.Response, error) { return c.makeRequest(ctx, u) }
+	return saveArchive(pkg, get, limit, nil)
 }
 
 // Download fetches the tarball for pkg and returns its contents as an
 // io.ReadCloser. The caller is responsible for closing the returned body.
 // Auth credentials are resolved and injected automatically, including token
-// refresh on 401.
+// refresh on 401. Unlike Install, which refuses to save an archive over its
+// download limit, Download does not bound the stream; a caller that saves it
+// should limit how much it reads.
+//
+// Errors name the package by host and path only. When the server answers
+// with a status other than 200, the error gives the status code and its
+// standard text, but not the reason phrase or the body of the response; 401
+// and 403 are reported as authorization errors such as ErrUnauthorized. When
+// the request fails, the details are redacted, or hidden altogether, where
+// they may contain credentials; errors.As still finds the cause.
 func (c *Client) Download(ctx context.Context, pkg PkgInfo) (io.ReadCloser, error) {
 	if pkg.Path == nil {
 		return nil, fmt.Errorf("cannot download package for %s: no url set", pkg.Driver.Title)
 	}
 	rsp, err := c.makeRequest(ctx, pkg.Path.String())
 	if err != nil {
-		return nil, fmt.Errorf("failed to download %s: %w", pkg.Path, err)
+		err = fmt.Errorf("failed to download %s: %w", pkg.location(), err)
+		return nil, registryurl.RedactError(err, pkg.requestSecrets(err))
 	}
 	if rsp.StatusCode != http.StatusOK {
-		defer rsp.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(rsp.Body, 1024))
-		if len(body) > 0 {
-			return nil, fmt.Errorf("failed to download %s: %s: %s", pkg.Path, rsp.Status, body)
-		}
-		return nil, fmt.Errorf("failed to download %s: %s", pkg.Path, rsp.Status)
+		rsp.Body.Close()
+		return nil, fmt.Errorf("failed to download %s: %s", pkg.location(), statusText(rsp.StatusCode))
 	}
 	return rsp.Body, nil
 }
@@ -267,50 +273,73 @@ func (c *Client) Download(ctx context.Context, pkg PkgInfo) (io.ReadCloser, erro
 // InstallOption configures Client.Install.
 type InstallOption func(*installOptions)
 
-type installOptions struct{ allowUnsigned bool }
+type installOptions struct{ skipPackageSignatureCheck bool }
 
-// AllowUnsigned makes Client.Install skip signature verification, like the
-// CLI's --no-verify. Use it only for drivers from a trusted private registry.
-func AllowUnsigned() InstallOption {
-	return func(o *installOptions) { o.allowUnsigned = true }
+// SkipPackageSignatureCheck makes Client.Install skip package signature
+// verification, like the CLI's --skip-package-signature-check: an unsigned
+// package, or one whose signature does not verify, is installed. Use it only
+// for drivers from a trusted private registry.
+func SkipPackageSignatureCheck() InstallOption {
+	return func(o *installOptions) { o.skipPackageSignatureCheck = true }
 }
 
 // Install installs a driver with the given name to the specified
-// configuration, verifying its signature with VerifyPackageSignature (which
-// checks the driver library's Columnar signature) unless
-// AllowUnsigned is given. When the registry publishes a SHA-256 for the
-// package, the downloaded archive must match it even with AllowUnsigned.
-// Verification runs on the staged package before it is
-// published, so a driver that fails it leaves any existing install in place.
+// configuration, verifying the driver library's signature with the key that
+// the registry of the selected package uses (the Columnar key unless the
+// registry's Signing says otherwise) unless SkipPackageSignatureCheck is
+// given or the registry is Unsigned. When the registry publishes a SHA-256
+// for the package, the downloaded archive must match it even with
+// SkipPackageSignatureCheck. Verification runs on the staged package before
+// it is published, so a driver that fails it leaves any existing install in
+// place. An archive larger than 512 MiB is refused. Errors from downloading
+// the archive are reported as by PkgInfo.DownloadPackage: their details may
+// be redacted or hidden where they may contain credentials.
 func (c *Client) Install(ctx context.Context, cfg config.Config, driverName string, opts ...InstallOption) (*config.Manifest, error) {
 	var o installOptions
 	for _, opt := range opts {
 		opt(&o)
 	}
 
-	drivers, err := c.Search(ctx, driverName)
-	// Only fail if the driver wasn't found in any registry; partial registry errors
-	// are acceptable as long as we can still locate the target driver.
-	if err != nil && len(drivers) == 0 {
+	index, err := c.FetchIndex(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("failed to search for driver %s: %w", driverName, err)
 	}
-
-	pkg, err := ResolvePackage(drivers, driverName, func(d *Driver) (PkgInfo, error) { return d.GetLatestPackage(config.PlatformTuple(), false) })
+	// Keep signer selection and package verification in the same operation.
+	var signing SigningOperation
+	platform := config.PlatformTuple()
+	selected, err := SelectRegistry(&signing, index, Request{Name: driverName, Targets: []string{platform}})
+	if err != nil {
+		if !selected.Found() && errors.Is(err, ErrPackageMiss) {
+			err = errors.Join(err, copyIndexFailures(registryindex.Failures(index)))
+		}
+		return nil, fmt.Errorf("failed to get package for driver %s: %w", driverName, err)
+	}
+	pkg, err := selected.Package(platform)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get package for driver %s: %w", driverName, err)
 	}
 
-	f, err := c.downloadPackage(ctx, pkg)
+	installOpts := config.InstallPackageOptions{ExpectedArchiveSHA256: pkg.ArchiveSHA256, ExpectedVersion: pkg.Version}
+	// The key is selected before the download, so a key that cannot be
+	// loaded fails without fetching the package. When the check is skipped,
+	// the key only names the expected signer in the install receipt.
+	key, keyErr := signing.registryKey(pkg.Driver.Registry)
+	if !o.skipPackageSignatureCheck {
+		if keyErr != nil {
+			return nil, fmt.Errorf("driver %s: could not load the signing key of its registry: %w", driverName, keyErr)
+		}
+		if key != nil {
+			installOpts.SignatureVerifier = key.VerifyPackage
+		}
+	}
+	installOpts.InstallationRequest = registryInstallationRequest(pkg.Driver.Registry, key, keyErr)
+
+	f, err := c.downloadPackage(ctx, pkg, download.MaxArchiveBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download driver %s: %w", driverName, err)
 	}
 	defer os.RemoveAll(filepath.Dir(f.Name()))
 
-	installOpts := config.InstallPackageOptions{ExpectedArchiveSHA256: pkg.ArchiveSHA256, ExpectedVersion: pkg.Version}
-	if !o.allowUnsigned {
-		// VerifyPackageSignature checks the driver library's Columnar signature.
-		installOpts.SignatureVerifier = VerifyPackageSignature
-	}
 	manifest, err := config.InstallPackage(ctx, cfg, driverName, f, installOpts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to install driver %s: %w", driverName, err)
@@ -333,4 +362,126 @@ func (c *Client) Uninstall(cfg config.Config, driverName string) error {
 	}
 
 	return nil
+}
+
+// OpenAnonymous opens u with a GET request that carries no registry
+// credentials and no telemetry identifiers, for a file that a driver source
+// other than a registry names, such as an HTTP URL template source in
+// dbc.toml. u must be an absolute http or https URL without user
+// information, query or fragment. The client's URL replacements apply as for
+// a registry, but a URL replacement or redirect never turns an HTTPS request
+// into an HTTP one, and a redirect never reaches an origin that a rule
+// replaces. In Wasm, the browser's fetch follows redirects internally, so
+// these redirect checks cannot be applied there. A status other than 200 OK
+// is an error. Errors name u, never a URL that a replacement or redirect led
+// to, and unwrap to the cause. The caller closes the returned body. The
+// returned length is the length that the response declares, such as its
+// Content-Length, or -1 when it is unknown; the body may still be longer or
+// shorter.
+func (c *Client) OpenAnonymous(ctx context.Context, u *url.URL) (io.ReadCloser, int64, error) {
+	if u == nil || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) ||
+		u.Host == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, -1, errors.New("open: an absolute http or https URL without user information, query or fragment is required")
+	}
+	where := u.Host + u.EscapedPath()
+	eff, replaced, err := c.router.route(u)
+	if err != nil {
+		return nil, -1, &openError{where: where, err: err}
+	}
+	if !replaced {
+		eff = u
+	}
+	if strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(eff.Scheme, "https") {
+		// newURLRouter rejects such rules; keep the guarantee here as well.
+		return nil, -1, &openError{where: where, err: errors.New("refusing to replace an https URL by an http one")}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, eff.String(), nil)
+	if err != nil {
+		return nil, -1, &openError{where: where, err: err}
+	}
+	resp, err := c.router.guardRedirects(noDowngrade(c.httpClient), replaced).Do(req)
+	if err != nil {
+		return nil, -1, &openError{where: where, err: err}
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, -1, &openError{where: where, status: resp.StatusCode}
+	}
+	return resp.Body, resp.ContentLength, nil
+}
+
+// openError is a failure of OpenAnonymous. Its text names the requested
+// location only: the *url.Error of net/http names the URL it last tried,
+// which a redirect may have chosen, with a query that may hold a token.
+type openError struct {
+	where  string
+	status int
+	err    error
+}
+
+func (e *openError) Error() string {
+	if e.err == nil {
+		return fmt.Sprintf("request to %s: %d %s", e.where, e.status, http.StatusText(e.status))
+	}
+	cause := e.err
+	if urlErr, ok := errors.AsType[*url.Error](cause); ok {
+		cause = urlErr.Err
+	}
+	return fmt.Sprintf("request to %s: %v", e.where, cause)
+}
+
+func (e *openError) Unwrap() error { return e.err }
+
+// noDowngrade returns a copy of hc that also refuses HTTPS to HTTP redirects,
+// whatever the redirect policy of hc, which may come from WithHTTPClient. The
+// scheme of the previous request is read before that policy runs, since the
+// policy may change the request it is given and the requests before it.
+func noDowngrade(hc *http.Client) *http.Client {
+	guarded := *hc
+	guarded.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		secure := strings.EqualFold(via[len(via)-1].URL.Scheme, "https")
+		downgraded := func() bool { return secure && !strings.EqualFold(req.URL.Scheme, "https") }
+		if downgraded() {
+			return errors.New("refusing HTTPS to HTTP redirect")
+		}
+		if hc.CheckRedirect == nil {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		}
+		if err := hc.CheckRedirect(req, via); err != nil {
+			// Includes http.ErrUseLastResponse, which must reach net/http
+			// unwrapped.
+			return err
+		}
+		if downgraded() {
+			return errors.New("refusing HTTPS to HTTP redirect")
+		}
+		return nil
+	}
+	return &guarded
+}
+
+// registryInstallationRequest returns the request that Install records for a
+// driver selected from registry, whose signing key resolved to key or failed
+// with keyErr. It is nil when the registry is not known. An expected signer
+// that could not be resolved is left out.
+func registryInstallationRequest(registry *Registry, key *SigningKey, keyErr error) *config.InstallationRequest {
+	if registry == nil {
+		return nil
+	}
+	source, err := config.NewRegistryInstallationSource(registry.BaseURL)
+	if err != nil {
+		return nil
+	}
+	request := &config.InstallationRequest{ManagedBy: config.ManagedByInstall, Source: source}
+	switch {
+	case keyErr != nil:
+	case key == nil:
+		request.Signer = &config.InstallationSigner{Type: config.InstallationSignerNone}
+	default:
+		request.Signer = &config.InstallationSigner{Type: config.InstallationSignerOpenPGP, Fingerprint: key.Fingerprint()}
+	}
+	return request
 }

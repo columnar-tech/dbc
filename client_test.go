@@ -46,7 +46,10 @@ func TestNewClientWithRegistries(t *testing.T) {
 	regs := []dbc.Registry{{BaseURL: u}}
 	c, err := dbc.NewClient(dbc.WithRegistries(regs))
 	require.NoError(t, err)
-	assert.Equal(t, regs, c.Registries())
+	policy, err := (*dbc.GlobalConfig)(nil).SigningPolicy("columnar")
+	require.NoError(t, err)
+	assert.Equal(t, []dbc.Registry{{BaseURL: u, Signing: policy}}, c.Registries())
+	assert.Zero(t, regs[0].Signing)
 }
 
 func TestNewClientWithBaseURL(t *testing.T) {
@@ -55,6 +58,20 @@ func TestNewClientWithBaseURL(t *testing.T) {
 	regs := c.Registries()
 	require.Len(t, regs, 1)
 	assert.Equal(t, "https://custom.example.com", regs[0].BaseURL.String())
+}
+
+func TestNewClientWithInvalidBaseURL(t *testing.T) {
+	for _, raw := range []string{
+		"https://user:private-password@example.test/%zz?token=private-token",
+		"/relative?token=private-token",
+		"ftp://user:private-password@example.test/?token=private-token",
+		"https:///no-host?token=private-token",
+	} {
+		_, err := dbc.NewClient(dbc.WithBaseURL(raw))
+		require.ErrorContains(t, err, "invalid registry base URL")
+		assert.NotContains(t, err.Error(), "private-password")
+		assert.NotContains(t, err.Error(), "private-token")
+	}
 }
 
 func TestNewClientWithUserAgent(t *testing.T) {
@@ -115,4 +132,79 @@ func TestNewClientUserAgentSuffixAppliesToCustomUserAgent(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "custom-agent/1.0 my-tool/2.0", c.UserAgent())
 	}
+}
+
+func TestClientConfiguredRegistries(t *testing.T) {
+	defaults, err := dbc.NewClient()
+	require.NoError(t, err)
+	require.Len(t, defaults.Registries(), 2)
+	first, second := defaults.Registries()[0], defaults.Registries()[1]
+
+	type entry struct {
+		url    string
+		name   string
+		origin dbc.RegistryOrigin
+	}
+	builtin := func(r dbc.Registry) entry { return entry{r.BaseURL.String(), r.Name, dbc.RegistryOriginBuiltin} }
+	for _, tc := range []struct {
+		name string
+		opts []dbc.Option
+		want []entry
+	}{
+		{name: "defaults", want: []entry{builtin(first), builtin(second)}},
+		{name: "resolution order and user override", opts: []dbc.Option{
+			dbc.WithProjectConfig(&dbc.ProjectConfig{Registries: []dbc.RegistryEntry{
+				{URL: "https://project.example", Name: "Project"},
+			}}),
+			dbc.WithGlobalConfig(&dbc.GlobalConfig{Registries: []dbc.RegistryEntry{
+				{URL: first.BaseURL.String(), Name: "User"},
+			}}),
+		}, want: []entry{
+			{"https://project.example", "Project", dbc.RegistryOriginProject},
+			{first.BaseURL.String(), "User", dbc.RegistryOriginUser},
+			builtin(second),
+		}},
+		{name: "excluded with matching configured URL", opts: []dbc.Option{dbc.WithGlobalConfig(&dbc.GlobalConfig{
+			Registries: []dbc.RegistryEntry{{URL: first.BaseURL.String()}}, ExcludeBuiltinRegistries: true,
+		})}, want: []entry{{first.BaseURL.String(), "", dbc.RegistryOriginUser}}},
+		{name: "excluded by project", opts: []dbc.Option{dbc.WithProjectConfig(&dbc.ProjectConfig{
+			ExcludeBuiltinRegistries: true,
+		})}},
+		{name: "matching base URL override", opts: []dbc.Option{dbc.WithBaseURL(first.BaseURL.String())},
+			want: []entry{{first.BaseURL.String(), "", dbc.RegistryOriginExplicit}}},
+		{name: "explicit registry", opts: []dbc.Option{dbc.WithRegistries([]dbc.Registry{first})},
+			want: []entry{{first.BaseURL.String(), first.Name, dbc.RegistryOriginExplicit}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := dbc.NewClient(tc.opts...)
+			require.NoError(t, err)
+			configured := client.ConfiguredRegistries()
+			plain := client.Registries()
+			require.Len(t, plain, len(configured))
+			var got []entry
+			for i, r := range configured {
+				assert.Equal(t, plain[i], r.Registry)
+				got = append(got, entry{r.Registry.BaseURL.String(), r.Registry.Name, r.Origin})
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestClientConfiguredRegistriesReturnsCopies(t *testing.T) {
+	client, err := dbc.NewClient(dbc.WithRegistries([]dbc.Registry{{
+		Name: "Explicit", BaseURL: &url.URL{Scheme: "https", Host: "example.com"},
+		Drivers: []dbc.Driver{{Path: "original"}},
+	}}))
+	require.NoError(t, err)
+	snapshot := client.ConfiguredRegistries()
+	snapshot[0].Origin = dbc.RegistryOriginBuiltin
+	snapshot[0].Registry.Name = "Changed"
+	snapshot[0].Registry.BaseURL.Host = "changed.example.com"
+	snapshot[0].Registry.Drivers[0].Path = "changed"
+	got := client.ConfiguredRegistries()[0]
+	assert.Equal(t, dbc.RegistryOriginExplicit, got.Origin)
+	assert.Equal(t, "Explicit", got.Registry.Name)
+	assert.Equal(t, "example.com", got.Registry.BaseURL.Host)
+	assert.Equal(t, "original", got.Registry.Drivers[0].Path)
 }

@@ -22,29 +22,27 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/internal"
+	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/google/uuid"
 )
 
 type clientConfig struct {
 	httpClient *http.Client
-	// registries holds the current registry list as options are applied.
-	// WithRegistries overwrites this; WithGlobalConfig/WithProjectRegistries
-	// consult it as the "defaults" slice in the merge, which means callers
-	// who pass WithRegistries retain full control over that baseline.
-	registries            []Registry
-	userAgent             string
-	userAgentSuffix       string
-	baseURL               string
-	credentialResolver    func(*url.URL) (*auth.Credential, error)
-	globalConfig          *GlobalConfig
-	projectRegistries     []RegistryEntry
-	projectExcludeBuiltin bool
+	// registries holds the explicit registry list passed by WithRegistries.
+	registries         []Registry
+	userAgent          string
+	userAgentSuffix    string
+	baseURL            string
+	credentialResolver func(*url.URL) (*auth.Credential, error)
+	globalConfig       *GlobalConfig
+	project            *ProjectConfig
 	// explicitRegistries tracks whether the caller passed WithRegistries.
 	// When true, registry-config options (global/project) are ignored so
 	// the caller's explicit registry set is used as-is.
@@ -60,13 +58,18 @@ type Option func(*clientConfig)
 // Client is a dbc client for searching registries and managing ADBC drivers.
 type Client struct {
 	httpClient         *http.Client
-	registries         []Registry
+	registries         []ConfiguredRegistry
 	userAgent          string
 	mid                string
 	uid                uuid.UUID
 	setupOnce          sync.Once
 	credentialResolver func(*url.URL) (*auth.Credential, error)
 	router             *urlRouter
+	// hasProject is set when WithProjectConfig gave a project configuration.
+	hasProject bool
+	// projectSigning holds the policies of the [signing_keys] definitions of
+	// the project configuration, by name.
+	projectSigning map[string]SigningPolicy
 }
 
 type redirectOrigin struct {
@@ -116,10 +119,6 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 // NewClient creates a new driver registry client with the given options.
 func NewClient(opts ...Option) (*Client, error) {
 	cfg := &clientConfig{
-		registries: []Registry{
-			{BaseURL: mustParseURL("https://dbc-cdn.columnar.tech")},
-			{BaseURL: mustParseURL("https://" + auth.DefaultOauthURI())},
-		},
 		userAgent: fmt.Sprintf("dbc-cli/%s (%s; %s)", Version, runtime.GOOS, runtime.GOARCH),
 	}
 
@@ -157,31 +156,79 @@ func NewClient(opts ...Option) (*Client, error) {
 		}
 	}
 
-	if cfg.baseURL != "" {
-		cfg.registries = []Registry{{BaseURL: mustParseURL(cfg.baseURL)}}
-	} else if cfg.explicitRegistries {
-		// WithRegistries was passed — use the caller's list verbatim and
-		// do not merge with global/project configuration.
-	} else if cfg.globalConfig != nil || cfg.projectRegistries != nil || cfg.projectExcludeBuiltin {
-		if err := validateRegistryEntries(cfg.projectRegistries); err != nil {
+	// The project's signing key definitions also serve sources other than
+	// registries, so they are parsed even when the registries are replaced;
+	// its registry entries are only merged when no override is given. Its
+	// registries use the same policies as ProjectSigningPolicy returns.
+	var projectSigning map[string]SigningPolicy
+	if cfg.project != nil {
+		projectSigning, err = signingPoliciesFromDefinitions(cfg.project.SigningKeys, cfg.project.Path, true)
+		if err != nil {
 			return nil, err
 		}
-		var globalRegs []RegistryEntry
+	}
+
+	var registries []ConfiguredRegistry
+	if cfg.baseURL != "" {
+		baseURL, err := registryurl.Parse(cfg.baseURL)
+		if err != nil {
+			return nil, errors.New("invalid registry base URL: expected an absolute HTTP or HTTPS URL with a host")
+		}
+		registries = []ConfiguredRegistry{{Registry: Registry{BaseURL: baseURL}, Origin: RegistryOriginExplicit}}
+	} else if cfg.explicitRegistries {
+		// Explicit registries take precedence over global and project entries.
+		for _, r := range cfg.registries {
+			registries = append(registries, ConfiguredRegistry{Registry: r, Origin: RegistryOriginExplicit})
+		}
+	} else {
 		// A project can exclude the built-in registries but cannot bring
 		// back ones that the global config excludes.
-		excludeBuiltin := cfg.projectExcludeBuiltin
-		if cfg.globalConfig != nil {
-			if err := validateRegistryEntries(cfg.globalConfig.Registries); err != nil {
+		var projectRegs []Registry
+		var excludeBuiltin bool
+		if cfg.project != nil {
+			projectRegs, err = registriesFromEntries(cfg.project.Registries, projectSigning)
+			if err != nil {
 				return nil, err
 			}
-			globalRegs = cfg.globalConfig.Registries
-			excludeBuiltin = excludeBuiltin || cfg.globalConfig.ExcludeBuiltinRegistries
+			excludeBuiltin = cfg.project.ExcludeBuiltinRegistries
 		}
-		merged := mergeRegistries(cfg.projectRegistries, globalRegs, excludeBuiltin, cfg.registries)
-		if len(merged) == 0 {
-			return nil, fmt.Errorf("registry configuration produced an empty registry list; exclude_builtin_registries requires at least one [[registries]] entry")
+		var globalRegs []Registry
+		var globalExclude bool
+		if cfg.globalConfig != nil {
+			globalRegs, err = parseRegistryConfig(cfg.globalConfig.Registries, cfg.globalConfig.SigningKeys, cfg.globalConfig.Path, false)
+			if err != nil {
+				return nil, err
+			}
+			globalExclude = cfg.globalConfig.ExcludeBuiltinRegistries
 		}
-		cfg.registries = merged
+		var defaults []Registry
+		if !globalExclude {
+			signing, err := defaultSigningKey.policy()
+			if err != nil {
+				return nil, err
+			}
+			for _, base := range builtinRegistryURLs() {
+				defaults = append(defaults, Registry{BaseURL: base, Signing: signing})
+			}
+		}
+		if err := checkProjectRedeclarations(projectRegs, globalRegs, globalExclude, defaults); err != nil {
+			return nil, err
+		}
+		// The merge may leave no registries: a project can take every driver
+		// from another source, such as an HTTP source.
+		registries = mergeRegistries(projectRegs, globalRegs, excludeBuiltin || globalExclude, defaults)
+	}
+
+	for i := range registries {
+		r := &registries[i].Registry
+		policy, err := r.Signing.effectivePolicy()
+		if err != nil {
+			return nil, fmt.Errorf("registry %s: %w", registryurl.ForMessage(r.BaseURL), err)
+		}
+		if err := policy.validate(); err != nil {
+			return nil, fmt.Errorf("registry %s: %w", registryurl.ForMessage(r.BaseURL), err)
+		}
+		r.Signing = policy
 	}
 
 	credResolver := cfg.credentialResolver
@@ -191,10 +238,12 @@ func NewClient(opts ...Option) (*Client, error) {
 
 	return &Client{
 		httpClient:         httpClient,
-		registries:         cfg.registries,
+		registries:         registries,
 		userAgent:          cfg.userAgent,
 		credentialResolver: credResolver,
 		router:             router,
+		hasProject:         cfg.project != nil,
+		projectSigning:     projectSigning,
 	}, nil
 }
 
@@ -227,13 +276,61 @@ func (c *Client) setup() {
 
 func (c *Client) HTTPClient() *http.Client { return c.httpClient }
 
-// Registries returns the list of driver registries configured for this client.
-func (c *Client) Registries() []Registry { return c.registries }
+// Registries returns the effective driver registries, including their
+// effective signing policies.
+func (c *Client) Registries() []Registry {
+	if c.registries == nil {
+		return nil
+	}
+	registries := make([]Registry, len(c.registries))
+	for i, entry := range c.registries {
+		registries[i] = entry.Registry
+	}
+	return registries
+}
+
+// ConfiguredRegistries returns the effective registries and their origins in
+// resolution order without fetching indexes. Signing policies include any
+// defaults applied by NewClient. The returned slice, URL values,
+// and Drivers slices are copies. Nested data within caller-supplied Driver
+// values, such as their Registry pointers, remains shared.
+func (c *Client) ConfiguredRegistries() []ConfiguredRegistry {
+	registries := slices.Clone(c.registries)
+	for i := range registries {
+		r := &registries[i].Registry
+		drivers := r.Drivers
+		*r = copyRegistryMetadata(r)
+		r.Drivers = slices.Clone(drivers)
+	}
+	return registries
+}
+
+// ProjectSigningPolicy looks up a named key in the project configuration
+// (see WithProjectConfig) or among built-in keys. It requires a project
+// configuration and works even when WithBaseURL or WithRegistries replaces
+// the project's registries. It does not read key files.
+// The project's registries that name the same definition share the policy,
+// so within one SigningOperation the first key read from that definition
+// serves both.
+func (c *Client) ProjectSigningPolicy(name string) (SigningPolicy, error) {
+	if !c.hasProject {
+		return SigningPolicy{}, fmt.Errorf("signing_key %q cannot be looked up without a project configuration", name)
+	}
+	policy, ok, err := lookupSigningPolicy(name, c.projectSigning)
+	if !ok {
+		return SigningPolicy{}, fmt.Errorf("signing_key %q is not defined in [signing_keys] of the project or among built-in keys", name)
+	}
+	return policy, err
+}
 
 // UserAgent returns the user agent string used by this client.
 func (c *Client) UserAgent() string { return c.userAgent }
 
-// WithHTTPClient sets the HTTP client to use for requests.
+// WithHTTPClient sets the HTTP client to use for requests. For registry
+// requests in native Go builds, dbc refuses HTTPS-to-HTTP redirects. When a
+// redirect crosses origins, dbc removes the Referer header and any
+// Authorization value carried over from the original request. A custom
+// redirect policy can supply different credentials for the destination.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(cfg *clientConfig) { cfg.httpClient = hc }
 }
@@ -246,8 +343,11 @@ func WithCredentialResolver(resolver func(*url.URL) (*auth.Credential, error)) O
 }
 
 // WithRegistries sets the driver registries to use. When passed, this takes
-// precedence over any WithGlobalConfig / WithProjectRegistries options: the
-// caller's explicit list is used as-is, not merged with configuration files.
+// precedence over the registries of any WithGlobalConfig / WithProjectConfig
+// options. NewClient fills in default signing policies in its copy of the list.
+// Set Registry.Signing to verify a registry's packages with a key other than
+// the Columnar key; NewClient rejects an invalid policy such as
+// SignWith(nil).
 func WithRegistries(r []Registry) Option {
 	return func(cfg *clientConfig) {
 		cfg.registries = append([]Registry(nil), r...)
@@ -255,7 +355,10 @@ func WithRegistries(r []Registry) Option {
 	}
 }
 
-// WithBaseURL sets the base URL for the driver registry.
+// WithBaseURL replaces the registry list with a single registry.
+// An empty URL leaves the list unchanged.
+//
+// Deprecated: Use WithRegistries with a single Registry instead.
 func WithBaseURL(u string) Option {
 	return func(cfg *clientConfig) { cfg.baseURL = u }
 }

@@ -16,6 +16,7 @@ package jsonschema_test
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/columnar-tech/dbc/internal/jsonschema"
@@ -110,7 +111,7 @@ func TestInstallStatus(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := roundTrip(t, tc.in)
-			if got != tc.in {
+			if !reflect.DeepEqual(got, tc.in) {
 				t.Errorf("round-trip mismatch:\n want %+v\n  got %+v", tc.in, got)
 			}
 		})
@@ -427,10 +428,10 @@ func TestSyncStatus(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if len(got.Installed) != 1 || got.Installed[0] != v.Installed[0] {
+	if len(got.Installed) != 1 || !reflect.DeepEqual(got.Installed[0], v.Installed[0]) {
 		t.Errorf("Installed mismatch")
 	}
-	if len(got.Skipped) != 1 || got.Skipped[0] != v.Skipped[0] {
+	if len(got.Skipped) != 1 || !reflect.DeepEqual(got.Skipped[0], v.Skipped[0]) {
 		t.Errorf("Skipped mismatch")
 	}
 	if len(got.Errors) != 1 || got.Errors[0] != v.Errors[0] {
@@ -642,10 +643,51 @@ func TestErrorResponse_OmitemptyAbsent(t *testing.T) {
 	}
 }
 
+func TestLockValidationErrorResponse(t *testing.T) {
+	v := jsonschema.LockValidationErrorResponse{
+		ErrorResponse: jsonschema.ErrorResponse{Code: "lock_validation_failed", Message: "msg"},
+		Mismatches:    []string{"driver a is in the driver list but not in the lock file"},
+		Trust:         []string{},
+	}
+	got := roundTrip(t, v)
+	if !reflect.DeepEqual(got, v) {
+		t.Errorf("round-trip mismatch:\n want %+v\n  got %+v", v, got)
+	}
+
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"code":       `"lock_validation_failed"`,
+		"message":    `"msg"`,
+		"mismatches": `["driver a is in the driver list but not in the lock file"]`,
+		"trust":      `[]`,
+	}
+	if len(m) != len(want) {
+		t.Errorf("keys = %v, want the fields of ErrorResponse and both lists at the top level", m)
+	}
+	for k, v := range want {
+		if string(m[k]) != v {
+			t.Errorf("%s = %s, want %s", k, m[k], v)
+		}
+	}
+
+	// A reader of ErrorResponse still reads the code and message.
+	var plain jsonschema.ErrorResponse
+	if err := json.Unmarshal(b, &plain); err != nil || plain != v.ErrorResponse {
+		t.Errorf("as ErrorResponse: %+v, %v", plain, err)
+	}
+}
+
 func TestSyncedDriver(t *testing.T) {
 	v := jsonschema.SyncedDriver{Name: "snowflake", Version: "1.0.0"}
 	got := roundTrip(t, v)
-	if got != v {
+	if !reflect.DeepEqual(got, v) {
 		t.Errorf("round-trip mismatch:\n want %+v\n  got %+v", v, got)
 	}
 }
@@ -671,7 +713,7 @@ func TestLockStatus(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if got.LockFilePath != v.LockFilePath || len(got.Drivers) != 1 || got.Drivers[0] != v.Drivers[0] {
+	if got.LockFilePath != v.LockFilePath || len(got.Drivers) != 1 || !reflect.DeepEqual(got.Drivers[0], v.Drivers[0]) {
 		t.Errorf("round trip mismatch: %+v", got)
 	}
 }

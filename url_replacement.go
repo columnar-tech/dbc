@@ -81,7 +81,8 @@ func parseReplacementURL(raw string) (*url.URL, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, err
+		// A *url.Error repeats the input, which can hold credentials.
+		return nil, errors.New("must be a well-formed URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
@@ -106,11 +107,11 @@ func newURLRouter(rules []URLReplacement) (*urlRouter, error) {
 	for i, rule := range rules {
 		p, err := parseReplacementURL(rule.Prefix)
 		if err != nil {
-			return nil, fmt.Errorf("%w: network.url_replacements[%d]: invalid prefix %q: %w", ErrInvalidURLReplacement, i, rule.Prefix, err)
+			return nil, fmt.Errorf("%w: network.url_replacements[%d]: invalid prefix: %w", ErrInvalidURLReplacement, i, err)
 		}
 		repl, err := parseReplacementURL(rule.Replacement)
 		if err != nil {
-			return nil, fmt.Errorf("%w: network.url_replacements[%d]: invalid replacement %q: %w", ErrInvalidURLReplacement, i, rule.Replacement, err)
+			return nil, fmt.Errorf("%w: network.url_replacements[%d]: invalid replacement: %w", ErrInvalidURLReplacement, i, err)
 		}
 		if strings.EqualFold(p.Scheme, "https") && strings.EqualFold(repl.Scheme, "http") {
 			return nil, fmt.Errorf("%w: network.url_replacements[%d]: an https prefix must not be replaced by an http URL", ErrInvalidURLReplacement, i)
@@ -161,6 +162,8 @@ func (r *urlRouter) route(u *url.URL) (eff *url.URL, replaced bool, err error) {
 // anonymousGet performs a GET for a replaced request. It sends no credentials
 // and no query, never falls back to the original URL, and reports every
 // failure (including non-200 statuses) naming the effective host and path.
+// A status is reported by its code and standard text, without the server's
+// reason phrase.
 // canonicalPath decides the Accept header, as for unreplaced requests. A
 // redirect that leads back to a URL some rule replaces is refused, so a mirror
 // cannot send the request to the site it stands in for.
@@ -182,10 +185,10 @@ func anonymousGet(ctx context.Context, hc *http.Client, r *urlRouter, eff *url.U
 		return resp, nil
 	case http.StatusUnauthorized, http.StatusForbidden:
 		resp.Body.Close()
-		return nil, fmt.Errorf("request to %s (URL replacement): %s: %w", where, resp.Status, ErrURLReplacementUnauthorized)
+		return nil, fmt.Errorf("request to %s (URL replacement): %s: %w", where, statusText(resp.StatusCode), ErrURLReplacementUnauthorized)
 	}
 	resp.Body.Close()
-	return nil, fmt.Errorf("request to %s (URL replacement): %s", where, resp.Status)
+	return nil, fmt.Errorf("request to %s (URL replacement): %s", where, statusText(resp.StatusCode))
 }
 
 // guardRedirects returns hc itself when r is nil. Otherwise it returns a copy

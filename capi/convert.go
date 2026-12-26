@@ -17,6 +17,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -55,17 +56,16 @@ func clientConfig(keys, values []string) (api.ClientConfig, error) {
 	var cfg api.ClientConfig
 	var cred api.Credential
 	type registryOption struct {
-		registry api.Registry
-		urlSet   bool
-		nameSet  bool
+		registry     api.Registry
+		urlSet       bool
+		nameSet      bool
+		signingField string
 	}
 	var registries map[int]registryOption
 	registryCount := -1
 	for i, key := range keys {
 		value := values[i]
 		switch key {
-		case optBaseURL:
-			cfg.BaseURL = value
 		case optUserAgentSuffix:
 			cfg.UserAgentSuffix = value
 		case optRegistryCount:
@@ -97,20 +97,40 @@ func clientConfig(keys, values []string) (api.ClientConfig, error) {
 			}
 			number, field, ok := strings.Cut(suffix, ".")
 			index, err := strconv.Atoi(number)
-			if !ok || err != nil || index < 0 || strconv.Itoa(index) != number || (field != "url" && field != "name") {
+			if !ok || err != nil || index < 0 || strconv.Itoa(index) != number {
 				return api.ClientConfig{}, fmt.Errorf("dbc: invalid registry option %q", key)
 			}
 			entry := registries[index]
-			if field == "url" {
+			switch field {
+			case "url":
 				if entry.urlSet {
 					return api.ClientConfig{}, fmt.Errorf("dbc: duplicate client option %q", key)
 				}
 				entry.registry.URL, entry.urlSet = value, true
-			} else {
+			case "name":
 				if entry.nameSet {
 					return api.ClientConfig{}, fmt.Errorf("dbc: duplicate client option %q", key)
 				}
 				entry.registry.Name, entry.nameSet = value, true
+			case "openpgp_public_key", "unsigned":
+				switch entry.signingField {
+				case field:
+					return api.ClientConfig{}, fmt.Errorf("dbc: duplicate client option %q", key)
+				case "":
+				default:
+					return api.ClientConfig{}, fmt.Errorf("dbc: registry.%d.openpgp_public_key and registry.%d.unsigned are mutually exclusive", index, index)
+				}
+				entry.signingField = field
+				if field == "openpgp_public_key" {
+					entry.registry.SigningKey = openPGPSigningKeyOption(value)
+				} else {
+					if value != "true" {
+						return api.ClientConfig{}, fmt.Errorf("dbc: client option %q must be the string \"true\"", key)
+					}
+					entry.registry.SigningKey = json.RawMessage("false")
+				}
+			default:
+				return api.ClientConfig{}, fmt.Errorf("dbc: unknown client option %q", key)
 			}
 			if registries == nil {
 				registries = make(map[int]registryOption)
@@ -137,13 +157,22 @@ func clientConfig(keys, values []string) (api.ClientConfig, error) {
 	return cfg, nil
 }
 
+// openPGPSigningKeyOption wraps the key in the JSON form of api.Registry.SigningKey.
+func openPGPSigningKeyOption(value string) json.RawMessage {
+	data, _ := json.Marshal(struct {
+		Type      string `json:"type"`
+		PublicKey string `json:"publicKey"`
+	}{Type: "openpgp", PublicKey: value})
+	return data
+}
+
 // installOptions maps dbc_install_flags onto api.InstallOptions, rejecting
 // bits this version doesn't define so callers can't silently get defaults.
 func installOptions(flags int32) (api.InstallOptions, error) {
-	if unknown := flags &^ installAllowUnsigned; unknown != 0 {
+	if unknown := flags &^ installSkipPackageSignatureCheck; unknown != 0 {
 		return api.InstallOptions{}, fmt.Errorf("dbc: unknown install flags %#x", unknown)
 	}
-	return api.InstallOptions{AllowUnsigned: flags&installAllowUnsigned != 0}, nil
+	return api.InstallOptions{SkipPackageSignatureCheck: flags&installSkipPackageSignatureCheck != 0}, nil
 }
 
 // licenseOptions maps dbc_license_flags to the force option.

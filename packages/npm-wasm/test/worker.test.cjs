@@ -67,7 +67,7 @@ async function main() {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
 
-  const dbc = await loadDbc({ worker: true, baseURL: base, platform: "linux_amd64" });
+  const dbc = await loadDbc({ worker: true, registries: [{ url: base }], platform: "linux_amd64" });
 
   const search = await dbc.search("");
   assert(search.drivers.length > 0, "search returned no drivers");
@@ -161,7 +161,7 @@ async function main() {
   try {
     await loadDbc({
       worker: true,
-      baseURL: base,
+      registries: [{ url: base }],
       platform: "linux_amd64",
       credential: { registryURL: "http://\u0000", authURI: "http://example.test", token: "t" },
     });

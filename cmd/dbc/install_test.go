@@ -20,9 +20,11 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -229,7 +231,9 @@ func TestConflictIsInInstallRoot(t *testing.T) {
 }
 
 func (suite *SubcommandTestSuite) TestInstallSameVersionOnSecondaryRootSkipsDownload() {
+	primary := filepath.Join(suite.tempdir, "primary")
 	secondary := filepath.Join(suite.tempdir, "secondary")
+	suite.Require().NoError(os.Mkdir(primary, 0o755))
 	suite.Require().NoError(os.MkdirAll(secondary, 0o755))
 	suite.T().Setenv("ADBC_DRIVER_PATH", secondary)
 
@@ -237,10 +241,10 @@ func (suite *SubcommandTestSuite) TestInstallSameVersionOnSecondaryRootSkipsDown
 		GetModelCustom(testBaseModel())
 	suite.runCmd(oldInstall)
 
-	suite.T().Setenv("ADBC_DRIVER_PATH", suite.tempdir+string(os.PathListSeparator)+secondary)
+	suite.T().Setenv("ADBC_DRIVER_PATH", primary+string(os.PathListSeparator)+secondary)
 	downloads := 0
 	base := baseModel{
-		getDriverRegistry: getTestDriverRegistry,
+		getDriverRegistry: testIndexFetcher(getTestDriverRegistry),
 		downloadPkg: func(pkg dbc.PkgInfo) (*os.File, error) {
 			downloads++
 			return downloadTestPkg(pkg)
@@ -252,6 +256,7 @@ func (suite *SubcommandTestSuite) TestInstallSameVersionOnSecondaryRootSkipsDown
 
 	suite.Contains(out, "already installed")
 	suite.Zero(downloads, "same-version install on a secondary root should skip before download")
+	suite.NoFileExists(filepath.Join(primary, "test-driver-1.toml"))
 	active, err := config.GetDriver(config.Get()[config.ConfigEnv], "test-driver-1")
 	suite.Require().NoError(err)
 	activeLibrary := active.Driver.Shared.Get(config.PlatformTuple())
@@ -260,6 +265,35 @@ func (suite *SubcommandTestSuite) TestInstallSameVersionOnSecondaryRootSkipsDown
 	suite.False(filepath.IsAbs(relativeActiveLibrary) || relativeActiveLibrary == ".." ||
 		strings.HasPrefix(relativeActiveLibrary, ".."+string(os.PathSeparator)),
 		"same-version install should keep using the secondary root: %s", activeLibrary)
+}
+
+func (suite *SubcommandTestSuite) TestInstallSameVersionRepairsBrokenPrimaryRegistration() {
+	primary := filepath.Join(suite.tempdir, "primary")
+	secondary := filepath.Join(suite.tempdir, "secondary")
+	suite.Require().NoError(os.Mkdir(primary, 0o755))
+	suite.Require().NoError(os.Mkdir(secondary, 0o755))
+
+	install := InstallCmd{Driver: "test-driver-1=1.0.0", Level: config.ConfigEnv}
+	suite.T().Setenv("ADBC_DRIVER_PATH", secondary)
+	suite.runCmd(install.GetModelCustom(testBaseModel()))
+	secondaryManifest := filepath.Join(secondary, "test-driver-1.toml")
+	original, err := os.ReadFile(secondaryManifest)
+	suite.Require().NoError(err)
+
+	suite.T().Setenv("ADBC_DRIVER_PATH", primary+string(os.PathListSeparator)+secondary)
+	suite.Require().NoError(os.WriteFile(filepath.Join(primary, "test-driver-1.toml"), []byte("version = \"1.0.0\"\n"), 0o644))
+	out := suite.runCmd(install.GetModelCustom(testBaseModel()))
+	suite.Contains(out, "Installed test-driver-1 1.0.0")
+
+	cfg := config.Config{Level: config.ConfigEnv, Location: primary}
+	request, err := config.ReadInstallationRequest(suite.T().Context(), cfg, "test-driver-1")
+	suite.Require().NoError(err)
+	suite.Equal(config.InstallationRequestRecorded, request.Status)
+	suite.Require().NotNil(request.Version)
+	suite.Equal("1.0.0", request.Version.String())
+	unchanged, err := os.ReadFile(secondaryManifest)
+	suite.Require().NoError(err)
+	suite.Equal(original, unchanged)
 }
 
 func (suite *SubcommandTestSuite) TestInstallVenv() {
@@ -317,7 +351,7 @@ func (suite *SubcommandTestSuite) TestInstallCondaPrefix() {
 }
 
 func (suite *SubcommandTestSuite) TestInstallRejectsManifestOnlyDriverEvenWithSharedPath() {
-	m := InstallCmd{Driver: "test-driver-manifest-only", Level: suite.configLevel, NoVerify: true}.
+	m := InstallCmd{Driver: "test-driver-manifest-only", Level: suite.configLevel, SkipPackageSignatureCheck: true}.
 		GetModelCustom(testBaseModel())
 
 	output := suite.runCmdErr(m)
@@ -347,9 +381,9 @@ func (suite *SubcommandTestSuite) TestInstallDriverNoSignature() {
 	suite.Require().NoError(err)
 	downloads := 0
 	base := baseModel{
-		getDriverRegistry: func() ([]dbc.Driver, error) {
+		getDriverRegistry: testIndexFetcher(func() ([]dbc.Driver, error) {
 			return client.Search(context.Background(), "")
-		},
+		}),
 		downloadPkg: func(pkg dbc.PkgInfo) (*os.File, error) {
 			downloads++
 			return downloadTestPkg(pkg)
@@ -358,18 +392,35 @@ func (suite *SubcommandTestSuite) TestInstallDriverNoSignature() {
 
 	// Note: The UI output (first parameter) serves as documentation but isn't verified
 	// by validateOutput due to tea.WithoutRenderer() mode. Manual verification needed.
-	m = InstallCmd{Driver: "test-driver-no-sig", NoVerify: true}.
+	m = InstallCmd{Driver: "test-driver-no-sig", SkipPackageSignatureCheck: true}.
 		GetModelCustom(base)
 	suite.validateOutput("\r[✓] searching\r\n[✓] downloading\r\n[✓] installing\r\n[-] verifying signature\r\n",
 		"\nInstalled test-driver-no-sig 1.1.0 to "+suite.tempdir, suite.runCmd(m))
 	suite.Equal(1, downloads)
 
+	// Without the flag, the package that was installed unverified is
+	// installed again to verify it, which fails, and the installed driver
+	// stays.
+	// These installs use the default level, not the suite's.
+	installedLibrary := func() string {
+		driver, err := config.GetDriver(config.Default(), "test-driver-no-sig")
+		suite.Require().NoError(err)
+		return driver.Driver.Shared.Get(config.PlatformTuple())
+	}
+	before := installedLibrary()
 	downloads = 0
 	m = InstallCmd{Driver: "test-driver-no-sig"}.GetModelCustom(base)
-	out = suite.runCmd(m)
-	suite.Contains(out, "already installed")
-	suite.NotContains(out, "signature")
-	suite.Zero(downloads, "same-version install should not download or reverify the package")
+	out = suite.runCmdErr(m)
+	suite.Contains(out, "signature file 'test-driver-1-not-valid.so.sig' for driver is missing")
+	suite.Equal(1, downloads, "an unverified install is not kept by an install that verifies")
+	suite.Equal(before, installedLibrary(), "the driver installed before stays")
+	suite.FileExists(before)
+
+	// The same install with the flag again keeps it.
+	downloads = 0
+	m = InstallCmd{Driver: "test-driver-no-sig", SkipPackageSignatureCheck: true}.GetModelCustom(base)
+	suite.Contains(suite.runCmd(m), "already installed")
+	suite.Zero(downloads, "the same unverified install keeps the installed package")
 }
 
 func (suite *SubcommandTestSuite) TestInstallGitignoreDefaultBehavior() {
@@ -503,7 +554,7 @@ func (suite *SubcommandTestSuite) TestInstallLocalPackageNoSignature() {
 	suite.assertPersistentDriverLockFile("test-driver-no-sig")
 	suite.NoDirExists(filepath.Join(suite.tempdir, "test-driver-no-sig"))
 
-	m = InstallCmd{Driver: packagePath, NoVerify: true}.
+	m = InstallCmd{Driver: packagePath, SkipPackageSignatureCheck: true}.
 		GetModelCustom(testBaseModel())
 	suite.validateOutput("Installing from local package: "+packagePath+"\r\n\r\n\r"+
 		"[✓] installing\r\n[-] verifying signature\r\n",
@@ -511,9 +562,25 @@ func (suite *SubcommandTestSuite) TestInstallLocalPackageNoSignature() {
 }
 
 func (suite *SubcommandTestSuite) TestInstallLocalPackageFixUpName() {
+	suite.installLocalPackageNamed("test-driver-1_" + config.PlatformTuple() + "_v1.0.0.tgz")
+}
+
+// TestInstallLocalPackageFixUpAliasName checks that another spelling of the
+// host platform in the file name also gives the driver ID.
+func (suite *SubcommandTestSuite) TestInstallLocalPackageFixUpAliasName() {
+	suite.installLocalPackageNamed("test-driver-1_" + hostTupleAlias(suite.T()) + "_v1.0.0.tar.gz")
+}
+
+// TestInstallLocalPackageFixUpRegistryName checks the name that registries
+// give archives by default, with a hyphen before the version.
+func (suite *SubcommandTestSuite) TestInstallLocalPackageFixUpRegistryName() {
+	suite.installLocalPackageNamed("test-driver-1_" + config.PlatformTuple() + "-1.0.0.tar.gz")
+}
+
+func (suite *SubcommandTestSuite) installLocalPackageNamed(name string) {
 	origPackagePath, err := filepath.Abs(filepath.Join("testdata", "test-driver-1.tar.gz"))
 	suite.Require().NoError(err)
-	packagePath := filepath.Join(suite.tempdir, "test-driver-1_"+config.PlatformTuple()+"_v1.0.0.tgz")
+	packagePath := filepath.Join(suite.tempdir, name)
 	suite.Require().NoError(os.Symlink(origPackagePath, packagePath))
 	m := InstallCmd{Driver: packagePath, Level: suite.configLevel}.
 		GetModelCustom(testBaseModel())
@@ -544,7 +611,7 @@ func (suite *SubcommandTestSuite) TestInstallWithoutPreOnlyPrereleaseDriver() {
 
 	suite.Contains(out, "driver `test-driver-only-pre` not found")
 	suite.Contains(out, "but prerelease versions filtered out")
-	suite.Contains(out, "try: dbc install --pre test-driver-only-pre")
+	suite.Contains(out, "use --pre to allow pre-release versions")
 	suite.driverIsNotInstalled("test-driver-only-pre")
 }
 
@@ -560,7 +627,7 @@ func (suite *SubcommandTestSuite) TestInstallWithoutPreWhenPrereleaseAlreadyInst
 
 	suite.Contains(out, "already installed")
 	suite.Contains(out, "0.9.0-alpha.1")
-	suite.Contains(out, "dbc install --pre test-driver-only-pre")
+	suite.Contains(out, "use --pre to update it")
 }
 
 func (suite *SubcommandTestSuite) TestInstallExplicitPrereleaseWithoutPreFlag() {
@@ -574,46 +641,42 @@ func (suite *SubcommandTestSuite) TestInstallExplicitPrereleaseWithoutPreFlag() 
 	suite.driverIsInstalled("test-driver-only-pre", false)
 }
 
+// TestInstallPartialRegistryFailure pins that a failed registry with the
+// same signer does not stop dbc install, while a failure that cannot be
+// attributed to a registry with a known signer does, unless --registry
+// chooses a reachable registry.
 func (suite *SubcommandTestSuite) TestInstallPartialRegistryFailure() {
-	// Test that install command handles partial registry failure gracefully
-	// (one registry succeeds, another fails - returns both drivers and error)
-	partialFailingRegistry := func() ([]dbc.Driver, error) {
-		// Get drivers from the test registry (simulating one successful registry)
-		drivers, _ := getTestDriverRegistry()
-		// But also return an error (simulating another registry that failed)
-		return drivers, fmt.Errorf("registry https://secondary-registry.example.com: failed to fetch driver registry: network error")
+	base := func(registryErr error) baseModel {
+		return withRegistries(baseModel{
+			getDriverRegistry: testIndexFetcher(func() ([]dbc.Driver, error) {
+				drivers, _ := getTestDriverRegistry()
+				return drivers, registryErr
+			}),
+			downloadPkg: downloadTestPkg,
+		})
 	}
+	failedRegistry := &dbc.RegistryIndexError{Registry: &dbc.Registry{BaseURL: must(url.Parse("https://secondary-registry.example.com"))}, Err: errors.New("network error")}
 
-	// Should succeed if the requested driver is found in the available drivers
-	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.
-		GetModelCustom(baseModel{getDriverRegistry: partialFailingRegistry, downloadPkg: downloadTestPkg})
-	out := suite.runCmd(m)
+	out := suite.runCmdErr(InstallCmd{Driver: "nonexistent-driver", Level: suite.configLevel}.GetModelCustom(base(failedRegistry)))
+	suite.Contains(out, "could not find driver")
+	suite.Contains(out, "Note: Some driver registries were unavailable")
+	suite.Contains(out, "registry https://secondary-registry.example.com: network error")
 
-	// Should install successfully without printing the registry error
+	unattributed := errors.New("registry unavailable: network error")
+	out = suite.runCmdErr(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(base(unattributed)))
+	suite.Contains(out, dbc.ErrIncompleteIndex.Error())
+	suite.Contains(out, "network error")
+	suite.Contains(out, "pass --registry")
+	suite.driverIsNotInstalled("test-driver-1")
+
+	out = suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(base(failedRegistry)))
 	suite.Contains(out, "Installed test-driver-1 1.1.0")
 	suite.driverIsInstalled("test-driver-1", true)
-}
 
-func (suite *SubcommandTestSuite) TestInstallPartialRegistryFailureDriverNotFound() {
-	// Test that install command shows registry errors when the requested driver is not found
-	partialFailingRegistry := func() ([]dbc.Driver, error) {
-		// Get drivers from the test registry (simulating one successful registry)
-		drivers, _ := getTestDriverRegistry()
-		// But also return an error (simulating another registry that failed)
-		return drivers, fmt.Errorf("registry https://secondary-registry.example.com: failed to fetch driver registry: network error")
-	}
-
-	// Should fail with enhanced error message if the requested driver is not found
-	m := InstallCmd{Driver: "nonexistent-driver", Level: suite.configLevel}.
-		GetModelCustom(baseModel{getDriverRegistry: partialFailingRegistry, downloadPkg: downloadTestPkg})
-	out := suite.runCmdErr(m)
-
-	// Should show the driver not found error AND the registry error
-	suite.Contains(out, "could not find driver")
-	suite.Contains(out, "nonexistent-driver")
-	suite.Contains(out, "Note: Some driver registries were unavailable")
-	suite.Contains(out, "failed to fetch driver registry")
-	suite.Contains(out, "network error")
+	// --registry installs again from the chosen registry.
+	out = suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, Registry: testRegistry.BaseURL.String()}.GetModelCustom(base(unattributed)))
+	suite.Contains(out, "Installed test-driver-1 1.1.0")
+	suite.driverIsInstalled("test-driver-1", true)
 }
 
 func (suite *SubcommandTestSuite) TestInstallCompleteRegistryFailure() {
@@ -623,7 +686,7 @@ func (suite *SubcommandTestSuite) TestInstallCompleteRegistryFailure() {
 	}
 
 	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.
-		GetModelCustom(baseModel{getDriverRegistry: completeFailingRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(completeFailingRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmdErr(m)
 
 	suite.Contains(out, "connection timeout")
@@ -652,7 +715,7 @@ func (suite *SubcommandTestSuite) TestInstallDriverWithSubdirectories() {
 	suite.Require().NoError(f.Close())
 
 	// Should fail
-	m := InstallCmd{Driver: packagePath, NoVerify: true}.
+	m := InstallCmd{Driver: packagePath, SkipPackageSignatureCheck: true}.
 		GetModelCustom(testBaseModel())
 	out := suite.runCmdErr(m)
 
@@ -662,7 +725,7 @@ func (suite *SubcommandTestSuite) TestInstallDriverWithSubdirectories() {
 
 func (suite *SubcommandTestSuite) TestInstallJSON() {
 	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, Json: true}.
-		GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -684,7 +747,7 @@ func (suite *SubcommandTestSuite) TestInstallJSON() {
 
 func (suite *SubcommandTestSuite) TestInstall_ChecksumInStatus() {
 	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, Json: true}.
-		GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -705,7 +768,7 @@ func (suite *SubcommandTestSuite) TestInstall_ChecksumInStatus() {
 
 func (suite *SubcommandTestSuite) TestInstall_InsecureNoChecksumFlag() {
 	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, Json: true, InsecureNoChecksum: true}.
-		GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -725,7 +788,7 @@ func (suite *SubcommandTestSuite) TestInstall_InsecureNoChecksumFlag() {
 
 func (suite *SubcommandTestSuite) TestInstall_JSONProgressStream() {
 	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, JsonStreamProgress: true}.
-		GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmd(m)
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -755,17 +818,36 @@ func (suite *SubcommandTestSuite) TestInstall_JSONProgressStream() {
 	suite.True(hasDownloadStart, "expected download.start event")
 }
 
-func (suite *SubcommandTestSuite) TestInstall_NoVerifyJSONProgressKeepsVerificationEventsOrdered() {
-	m := InstallCmd{Driver: "test-driver-no-sig", Level: suite.configLevel, NoVerify: true, JsonStreamProgress: true}.
+// Without a signature check, the JSON progress has no verify.start or
+// verify.complete event, and the result says that the signature was not
+// verified.
+func (suite *SubcommandTestSuite) TestInstall_SkipSignatureCheckJSONHasNoVerificationEvents() {
+	m := InstallCmd{Driver: "test-driver-no-sig", Level: suite.configLevel, SkipPackageSignatureCheck: true, JsonStreamProgress: true}.
+		GetModelCustom(testBaseModel())
+	out := suite.runCmd(m)
+
+	suite.NotContains(out, `"event":"verify.start"`)
+	suite.NotContains(out, `"event":"verify.complete"`)
+	extractIndex := strings.Index(out, `"event":"extract.complete"`)
+	manifestIndex := strings.Index(out, `"event":"manifest.create"`)
+	suite.Require().GreaterOrEqual(extractIndex, 0, "expected extract.complete progress event")
+	suite.Less(extractIndex, manifestIndex, "progress events should stay ordered")
+	suite.Contains(out, `"kind":"install.status"`)
+	suite.Contains(out, `"signature_verified":false`)
+}
+
+// With a signature check, verify.start comes before verify.complete, and the
+// result says that the signature was verified.
+func (suite *SubcommandTestSuite) TestInstall_JSONReportsVerifiedSignature() {
+	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, JsonStreamProgress: true}.
 		GetModelCustom(testBaseModel())
 	out := suite.runCmd(m)
 
 	startIndex := strings.Index(out, `"event":"verify.start"`)
 	completeIndex := strings.Index(out, `"event":"verify.complete"`)
 	suite.Require().GreaterOrEqual(startIndex, 0, "expected verify.start progress event")
-	suite.Require().GreaterOrEqual(completeIndex, 0, "expected verify.complete progress event")
 	suite.Less(startIndex, completeIndex, "verification progress events should stay ordered")
-	suite.Contains(out, `"kind":"install.status"`)
+	suite.Contains(out, `"signature_verified":true`)
 }
 
 func (suite *SubcommandTestSuite) TestInstallVerificationPhaseIsReportedBeforeVerifierCompletes() {
@@ -875,25 +957,32 @@ func (suite *SubcommandTestSuite) TestInstallVerificationPhaseIsReportedBeforeVe
 // the checksum computation fails, the model exits with status 1, and
 // FinalOutput() must not emit an install.status success envelope.
 func (suite *SubcommandTestSuite) TestInstallJSON_AlreadyInstalledChecksumFailure() {
-	// First install the driver normally.
+	if suite.configLevel != config.ConfigEnv {
+		suite.T().Skip("a driver outside the install location needs ADBC_DRIVER_PATH")
+	}
+	// First install the driver to another directory of ADBC_DRIVER_PATH,
+	// which an install leaves in place without checking a receipt.
+	secondary := filepath.Join(suite.tempdir, "secondary")
+	suite.Require().NoError(os.MkdirAll(secondary, 0o755))
+	suite.T().Setenv("ADBC_DRIVER_PATH", secondary)
 	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.
-		GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	suite.runCmd(m)
 
 	// Locate and delete the shared library so checksum() will fail.
-	cfg := config.Get()[suite.configLevel]
-	driver, err := config.GetDriver(cfg, "test-driver-1")
+	driver, err := config.GetDriver(config.Get()[suite.configLevel], "test-driver-1")
 	suite.Require().NoError(err)
 	sharedPath := driver.Driver.Shared.Get(config.PlatformTuple())
 	suite.Require().NotEmpty(sharedPath, "shared library path should not be empty")
 	suite.Require().NoError(os.Remove(sharedPath))
+	suite.T().Setenv("ADBC_DRIVER_PATH", suite.tempdir+string(os.PathListSeparator)+secondary)
 
 	// Reinstall with --json. The already-installed path fires, but checksum
 	// fails because the file is gone. runCmdErr now appends FinalOutput() so
 	// the JSON error envelope is captured through the shared harness path,
 	// matching how main.go emits it.
 	m2 := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, Json: true}.
-		GetModelCustom(baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg})
+		GetModelCustom(baseModel{getDriverRegistry: testIndexFetcher(getTestDriverRegistry), downloadPkg: downloadTestPkg})
 	out := suite.runCmdErr(m2)
 
 	// The combined output must contain the structured error envelope.
@@ -940,4 +1029,99 @@ func (m *installStateObservedModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *installStateObservedModel) View() tea.View {
 	return m.model.View()
+}
+
+// registryWithSigning returns a driver registry whose drivers come from a
+// registry with the given signing policy.
+func registryWithSigning(policy dbc.SigningPolicy) func() ([]dbc.Driver, error) {
+	return func() ([]dbc.Driver, error) {
+		drivers, err := getTestDriverRegistry()
+		if err != nil {
+			return nil, err
+		}
+		registry := testRegistry
+		registry.Signing = policy
+		for i := range drivers {
+			drivers[i].Registry = &registry
+		}
+		return drivers, nil
+	}
+}
+
+func (suite *SubcommandTestSuite) TestInstallUsesTheKeyOfTheRegistry() {
+	t := suite.T()
+	other, err := dbc.NewOpenPGPSigningKey([]byte(armoredTestKey(t, "other")))
+	suite.Require().NoError(err)
+
+	// test-driver-1 is signed with the Columnar key, so another key that its
+	// registry selects rejects it.
+	m := InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.
+		GetModelCustom(withRegistries(baseModel{getDriverRegistry: testIndexFetcher(registryWithSigning(dbc.SignWith(other))), downloadPkg: downloadTestPkg}))
+	out := suite.runCmdErr(m)
+	suite.Contains(out, "signature verification failed")
+	suite.driverIsNotInstalled("test-driver-1")
+}
+
+func (suite *SubcommandTestSuite) TestInstallFromUnsignedRegistry() {
+	// With the Columnar key, a package without a signature needs --skip-package-signature-check.
+	m := InstallCmd{Driver: "test-driver-no-sig", Level: suite.configLevel}.
+		GetModelCustom(withRegistries(baseModel{getDriverRegistry: testIndexFetcher(registryWithSigning(dbc.SigningPolicy{})), downloadPkg: downloadTestPkg}))
+	suite.Contains(suite.runCmdErr(m), "signature file")
+	suite.driverIsNotInstalled("test-driver-no-sig")
+
+	// The same package installs without --skip-package-signature-check when its registry is
+	// declared unsigned.
+	m = InstallCmd{Driver: "test-driver-no-sig", Level: suite.configLevel}.
+		GetModelCustom(withRegistries(baseModel{getDriverRegistry: testIndexFetcher(registryWithSigning(dbc.Unsigned())), downloadPkg: downloadTestPkg}))
+	suite.Contains(suite.runCmd(m), "Installed test-driver-no-sig")
+	suite.driverIsInstalled("test-driver-no-sig", false)
+}
+
+func (suite *SubcommandTestSuite) TestInstallSigningKeyFailsBeforeDownload() {
+	t := suite.T()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dbc.toml")
+	suite.Require().NoError(os.WriteFile(path, []byte(
+		"exclude_builtin_registries = true\n[signing_keys.acme]\ntype = 'openpgp'\npublic_key_file = 'missing.asc'\n"+
+			"[[registries]]\nurl = '"+testRegistry.BaseURL.String()+"'\nsigning_key = 'acme'\n"), 0o600))
+	project, err := dbc.LoadProjectConfig(path)
+	suite.Require().NoError(err)
+	client, err := dbc.NewClient(dbc.WithProjectConfig(project))
+	suite.Require().NoError(err)
+
+	var downloads int
+	base := withRegistries(baseModel{
+		getDriverRegistry: testIndexFetcher(registryWithSigning(client.Registries()[0].Signing)),
+		downloadPkg: func(pkg dbc.PkgInfo) (*os.File, error) {
+			downloads++
+			return downloadTestPkg(pkg)
+		},
+	})
+	out := suite.runCmdErr(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel}.GetModelCustom(base))
+	suite.Contains(out, "could not load the signing key of its registry")
+	suite.Contains(out, "missing.asc")
+	suite.Zero(downloads)
+	suite.driverIsNotInstalled("test-driver-1")
+
+	// --skip-package-signature-check does not need the key.
+	suite.runCmd(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, SkipPackageSignatureCheck: true}.GetModelCustom(base))
+	suite.Equal(1, downloads)
+}
+
+// A failed archive request of a registry install shows no credentials of the
+// registry or of the package URL, neither in text nor in JSON output.
+func (suite *SubcommandTestSuite) TestInstallArchiveRequestErrorHidesURLSecrets() {
+	registry := dbc.Registry{BaseURL: must(url.Parse("https://registry.test/r?token=REGSECRETTOKEN"))}
+	cause := errors.New("connection reset")
+	for _, asJSON := range []bool{false, true} {
+		base := testBaseModel()
+		base.getRegistries = func() ([]dbc.Registry, error) { return []dbc.Registry{registry}, nil }
+		base.downloadPkg = func(pkg dbc.PkgInfo) (*os.File, error) {
+			return nil, fmt.Errorf(`failed to download driver: Get "https://registry.test/r/a.tar.gz?mid=MIDVALUE&token=REGSECRETTOKEN": token REGSECRETTOKEN refused: %w`, cause)
+		}
+		out := suite.runCmdErr(InstallCmd{Driver: "test-driver-1", Level: suite.configLevel, Json: asJSON}.GetModelCustom(base))
+		suite.Contains(out, "registry.test/r/a.tar.gz")
+		suite.NotContains(out, "REGSECRETTOKEN")
+		suite.NotContains(out, "MIDVALUE")
+	}
 }

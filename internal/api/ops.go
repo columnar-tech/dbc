@@ -27,6 +27,7 @@ import (
 	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/registryurl"
+	"github.com/columnar-tech/dbc/internal/resolution"
 )
 
 // Target selects where Install, Uninstall and ListInstalled operate: a driver
@@ -94,6 +95,7 @@ type ResolveResult struct {
 	Platform string   `json:"platform"`
 	Versions []string `json:"versions"`
 	Latest   *Latest  `json:"latest,omitempty"`
+	Warning  string   `json:"warning,omitempty"`
 }
 
 type Manifest struct {
@@ -146,45 +148,53 @@ func Resolve(ctx context.Context, c *dbc.Client, name, platform string) (Resolve
 	if platform == "" {
 		platform = config.PlatformTuple()
 	}
-	drivers, searchErr := c.Search(ctx, name)
-	if searchErr != nil && allRegistriesFailed(c, searchErr) {
-		return ResolveResult{}, searchErr
+	if _, err := resolution.TargetFromPlatformTuple(platform); err != nil {
+		return ResolveResult{}, err
 	}
-	pkg, err := dbc.ResolvePackage(drivers, name, func(candidate *dbc.Driver) (dbc.PkgInfo, error) {
-		return candidate.GetLatestPackage(platform, false)
-	})
-	if pkg.Driver.Path != "" {
-		out := ResolveResult{Path: pkg.Driver.Path, Platform: platform, Versions: []string{}}
-		for _, v := range pkg.Driver.Versions(platform) {
-			out.Versions = append(out.Versions, v.String())
+	index, err := c.FetchIndex(ctx)
+	if err != nil {
+		return ResolveResult{}, err
+	}
+	var signing dbc.SigningOperation
+	selected, err := dbc.SelectRegistry(&signing, index, dbc.Request{Name: name, Targets: []string{platform}})
+	if err != nil {
+		if !errors.Is(err, dbc.ErrPackageMiss) {
+			return ResolveResult{}, err
 		}
-		if err == nil {
-			out.Latest = &Latest{Version: pkg.Version.String(), URL: pkg.Path.String()}
+		if !selected.Found() {
+			if warning := selected.Warning(); warning != "" {
+				return ResolveResult{}, fmt.Errorf("driver %q not found in reachable registries: %s", name, warning)
+			}
+			return ResolveResult{}, fmt.Errorf("driver %q not found", name)
 		}
-		return out, nil
 	}
-	if searchErr != nil {
-		return ResolveResult{}, fmt.Errorf("driver %q not found in reachable registries; some registries failed: %w", name, searchErr)
+	out := ResolveResult{Path: name, Platform: platform, Versions: selected.Versions(), Warning: selected.Warning()}
+	if err == nil {
+		pkg, err := selected.Package(platform)
+		if err != nil {
+			return ResolveResult{}, err
+		}
+		out.Latest = &Latest{Version: pkg.Version.String(), URL: pkg.Path.String()}
 	}
-	return ResolveResult{}, fmt.Errorf("driver %q not found", name)
+	return out, nil
 }
 
 // InstallOptions adjusts Install. The zero value verifies signatures.
 type InstallOptions struct {
-	// AllowUnsigned skips signature verification, like the CLI's --no-verify.
-	AllowUnsigned bool `json:"allowUnsigned"`
+	// SkipPackageSignatureCheck skips signature verification, like the CLI's --skip-package-signature-check.
+	SkipPackageSignatureCheck bool `json:"skipPackageSignatureCheck"`
 }
 
 // Install installs driver name at t, verifying its signature unless
-// opts.AllowUnsigned is set.
+// opts.SkipPackageSignatureCheck is set.
 func Install(ctx context.Context, c *dbc.Client, name string, t Target, opts InstallOptions) (Manifest, error) {
 	cfg, err := t.Config()
 	if err != nil {
 		return Manifest{}, err
 	}
 	var installOpts []dbc.InstallOption
-	if opts.AllowUnsigned {
-		installOpts = append(installOpts, dbc.AllowUnsigned())
+	if opts.SkipPackageSignatureCheck {
+		installOpts = append(installOpts, dbc.SkipPackageSignatureCheck())
 	}
 	m, err := c.Install(ctx, cfg, name, installOpts...)
 	if err != nil {

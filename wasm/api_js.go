@@ -56,7 +56,7 @@ func newFetchClient(cfgJSON string) (*dbc.Client, error) {
 		// Explicit registries take precedence over all file configuration, even
 		// unsupported selectors. Otherwise reject an explicit filesystem request
 		// instead of silently treating it as the browser's filesystem-free default.
-		if cfg.BaseURL == "" && cfg.Registries == nil {
+		if cfg.Registries == nil {
 			switch cfg.RegistryConfig {
 			case "", "none":
 			case "default":

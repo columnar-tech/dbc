@@ -49,7 +49,7 @@ func (suite *SubcommandTestSuite) TestSyncChecksLockedArchiveSize() {
 			oldLock := suite.setTestLockedArchiveSize(tc.delta)
 
 			var counters syncCounters
-			model := SyncCmd{Path: listPath, Level: suite.configLevel, NoVerify: tc.delta != 0, Json: tc.delta != 0, JsonStreamProgress: tc.stream}.
+			model := SyncCmd{Path: listPath, Level: suite.configLevel, SkipPackageSignatureCheck: tc.delta != 0, Json: tc.delta != 0, JsonStreamProgress: tc.stream}.
 				GetModelCustom(counters.counted(unreachableRegistries(hashedBaseModel(hash))))
 			if tc.delta == 0 {
 				suite.runCmd(model)

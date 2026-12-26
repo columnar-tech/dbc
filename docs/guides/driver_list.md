@@ -101,17 +101,20 @@ Done!
 The first time you run `dbc sync`, dbc creates a [lockfile](#lockfile) in the same directory as the driver list.
 By default, this file is called `dbc.lock` but will match the name of your driver list file if you choose to use a custom one.
 
-When you run `dbc sync` and a lockfile already exists, dbc will install the exact versions in the lockfile.
-To upgrade the versions in the lockfile, delete the lockfile and run `dbc sync`.
+When you run `dbc sync` and a lockfile already exists, dbc installs the versions recorded in it, from the sources recorded in it, as long as they still satisfy the driver list (see [Lockfile](#lockfile)).
+Run `dbc sync --upgrade` to resolve and install upgrades for all drivers within the driver list's constraints, or `dbc sync --upgrade-driver NAME` to select a single driver for upgrade. Repeat `--upgrade-driver` to select multiple drivers.
+To update and review the lockfile before installing, use `dbc lock --upgrade` or `dbc lock --upgrade-driver NAME`, then run `dbc sync`.
 
 To create or refresh the lockfile without installing any driver, for example in a CI job or before committing, run [`dbc lock`](../reference/cli.md#lock).
 It resolves the driver list the same way `dbc sync` does and keeps existing compatible pins.
+
+To install from an existing lockfile without updating it, run [`dbc sync --locked`](../reference/cli.md#sync).
 
 ## Lockfile
 
 `dbc sync` automatically creates a lockfile file in the same directory as the driver list. By default, this file is called `dbc.lock` but will match the name of your driver list file if you choose to use a custom one.
 
-The lockfile records, for each driver, the exact version, the signing key its packages must verify with, the registry it came from, and the SHA-256 hash of the archive for each platform:
+The lockfile records, for each driver, the exact version and where its packages come from:
 
 ```console
 $ cat dbc.lock
@@ -156,23 +159,46 @@ kind = 'registry-path'
 value = 'mysql/v0.1.0/mysql_macos_arm64_v0.1.0.tar.gz'
 ```
 
-The `signer` table names the expected signer of the driver: its packages must verify with the OpenPGP key whose primary key (certificate) fingerprint is recorded, in lowercase hex. A signing subkey of that key is accepted, so a renewed subkey keeps working, but replacing the primary key requires updating the entry. Today `dbc` only trusts the key that is built into it, which signs the packages of the default registry. The table is a policy, not evidence that a signature was verified: whether a verification happened on a machine is recorded with the installed driver.
+The top-level `version = 2` is the version of the lockfile format. Each `[[drivers]]` entry has:
 
-Unless `--no-verify` is set, `dbc sync` verifies the drivers it reuses or installs with the pinned key, and `dbc sync` and `dbc lock` verify the archives they download with it. If the lockfile pins a key that this version of `dbc` does not trust, or a driver that is resolved again would use a different key than the one pinned, dbc fails before downloading anything, installing anything or changing the lockfile, and never falls back to another key. `--no-verify` skips the signature verification of that run, but it does not change or bypass the pin. To accept a different key, remove the lockfile and run `dbc lock` to create it again; this may also select newer versions of the other drivers.
+- `version`: the exact version of the driver.
+- `signer`: the key that the driver's packages must be signed with.
+- `source`: the registry the driver comes from, or `type = 'http'` with the
+  URL template digest in `template_sha256` for an
+  [HTTP source](../reference/driver_list.md#http-source). `dbc sync` stops if
+  the template changes or no longer produces the recorded archive URLs.
+- `artifacts`: the SHA-256 hash and location of the archive for each platform.
+
+For a driver locked to a registry, omitting `source` keeps using that registry while the locked version meets the driver's version requirements. Adding registries or changing their priority does not change the selected registry; dbc must find exactly one configured registry with the locked URL. If the locked version no longer meets the requirements, dbc resolves the driver again. Without a `source`, it searches only the registries with the driver's locked signer and applies the usual [version and registry selection rules](../concepts/driver_registry.md#priority-and-conflicts) among them. It does the same when [`platforms`](../reference/driver_list.md#platforms) changes and the locked version lacks a build for a listed platform; otherwise it adds the missing archives from the locked version and registry. The declared platforms are the minimum set to resolve. An artifact can stay locked after its target is removed from `platforms`. While the version and source stay the same, dbc retains pins for targets it does not replace so that restoring a platform can reuse its recorded hash.
+
+To select a particular registry regardless of priority or versions offered elsewhere, set the driver's [`source`](../reference/driver_list.md#source) and run `dbc lock`.
+
+For a driver without a declared `source`, `dbc lock --upgrade-driver NAME` also searches only the registries with the locked signer. It can select another registry with the same signing key, including when the old registry is no longer configured. A registry with another signer is neither searched nor selected, so it cannot stop the upgrade by publishing a driver with the same name or by being unreachable. To move between a registry and an HTTP source, set the driver's `source` and run [`dbc lock`](../reference/cli.md#lock). `dbc sync` stops when the declared source differs from the lock. Removing a locked driver's HTTP source stops both commands without searching registries for that driver.
+
+Resolving a driver again requires the same signer by default. For a signed source, this is the OpenPGP primary key fingerprint. When dbc resolves a driver again within its locked OpenPGP signer, it stops if it cannot load a configured registry's signing key, since that registry could use the same key. Each unsigned source counts as a signer of its own. Approving a signer change with `--allow-signer-change NAME` searches every registry for the driver, so registries with different signers that both publish it are a conflict; declare its `source` to choose one. To move between unsigned sources, explicitly declare the new source and approve the signer change.
+
+The `signer` is the key that the driver's source is configured with: the key built into dbc for the default registries, or the `signing_key` of the registry (see [Signing keys](../concepts/driver_registry.md#signing-keys)) or [HTTP source](../reference/driver_list.md#http-source). For a source declared unsigned with `signing_key = false`, it is:
+
+```toml
+[drivers.signer]
+type = 'none'
+```
+
+`dbc lock` records this key. `dbc sync` uses it to verify the driver library's signature when it installs or reuses a package, unless `--skip-package-signature-check` is set. If the source configuration selects a different signer, the command reports the old and new signers before downloading any archives; the flag does not bypass this signer check. To accept the new signer, follow the command shown in the error. Use `dbc lock --allow-signer-change NAME` when the driver is already being resolved again, or `dbc lock --upgrade-driver NAME --allow-signer-change NAME` when its lock entry would otherwise be reused. An approved move to an unsigned source means future installations stop verifying the driver library signature.
 
 The signature only covers the driver library file; other contents of the archive, such as the manifest, are covered only by the archive hash.
 
 Each artifact records its archive `format`, SHA-256 `hash`, structured `target`, and `location`. A registry artifact uses `kind = 'registry-path'` with a path relative to the registry. An archive outside a registry uses a credential-free absolute URL; `kind = 'path'` is reserved for a future local source. An HTTPS registry cannot use an HTTP artifact URL.
 
-When the registry publishes hashes, `dbc sync` records targets with valid, representable archive metadata. Unrecordable or ambiguous packages for other targets are omitted; a problem with the current target remains an error. For older releases without published hashes, only the current platform is recorded, using the hash of the archive it downloaded; another platform is added the first time `dbc sync` runs there. A target identifies its operating system and architecture. Linux targets use `libc = 'gnu'` by convention, while an explicit `libc = 'musl'` target is supported. This records the registry target convention; it does not change machine platform detection to inspect which C library is installed.
+When the registry publishes hashes, `dbc sync` records targets with valid, representable archive metadata. Unrecordable or ambiguous packages for other targets are omitted; a problem with the current target remains an error. For older releases without published hashes, only the current platform is recorded, using the hash of the archive it downloaded; another platform is added the first time `dbc sync` runs there. If the selected version has no build for the current platform, [`dbc lock`](../reference/cli.md#lock) records builds with published hashes or reusable pins and fails if none can be recorded. A target identifies its operating system and architecture. Linux targets use `libc = 'gnu'` by convention, while an explicit `libc = 'musl'` target is supported. This records the registry target convention; it does not change machine platform detection to inspect which C library is installed.
 
 The lockfile can also carry an artifact size, source evidence, and host requirements supplied by a resolver. When an archive needs to be downloaded, `dbc sync` also checks its size if recorded. A matching installed archive can be reused without downloading, even when a size is recorded. Registry-generated locks currently omit size, evidence, and host requirements. Host requirements and evidence are receiver-side metadata only; their presence does not mean `dbc sync` enforces them.
 
-When a lockfile exists, `dbc sync` uses the archive recorded for the current platform without consulting the registry index. A driver that is already installed is reused only when the installed package evidence matches that archive; signature verification is repeated against the installed library and signature before reuse unless `--no-verify` is set. If a lock file cannot be opened because of permissions or a read-only filesystem, dbc checks an optimistic read-only snapshot; observed changes prevent reuse. For a v1 lockfile, dbc checks the applicable library proof against the installed library or downloaded archive. If reuse checks fail, the recorded archive is downloaded, its hash is checked, and the driver is reinstalled. dbc downloads and checks every archive it needs before it writes the lockfile or changes any installed driver. A project lock serializes concurrent syncs through installation; acquiring it waits at most 10 seconds before returning an error. The new lockfile is written before installation starts, so if an installation then fails (for example on signature verification), the lockfile is kept and running `dbc sync` again retries with the same archives. `--no-verify` skips signature verification but never the archive hash check, and a driver installed with `--no-verify` is reinstalled with signature verification by a later `dbc sync` without that flag.
+When `dbc sync` reuses a lock entry that records an archive for the current platform, it uses that archive without consulting a registry index. A driver that is already installed is reused only when the installed package evidence matches that archive; signature verification is repeated against the installed library and signature before reuse unless `--skip-package-signature-check` is set. If permissions or a read-only filesystem prevent dbc from opening an installation lock file for writing, dbc checks an optimistic read-only snapshot; observed changes prevent reuse. For a v1 lockfile, dbc checks the applicable library proof against the installed library or downloaded archive. If reuse checks fail, the recorded archive is downloaded, its hash is checked, and the driver is reinstalled. dbc checks or measures the hashes of the archives it downloads before it writes the lockfile or changes any installed driver. A project lock serializes concurrent syncs through installation; acquiring it waits at most 10 seconds before returning an error. dbc writes the lockfile before installation. If installation fails, for example on signature verification, the next `dbc sync` still uses the recorded hashes. An upgrade keeps the pinned hash for the same version, source, target, and location. `--skip-package-signature-check` skips signature verification but never the archive hash check. For a signed source, a later `dbc sync` without the flag reinstalls a package installed with it.
 
-The lockfile never contains credentials. The registry is recorded without any user name, password or query string, and `dbc sync` uses your configured registry with the same credential-free identity to download archives. Configured registries that differ only by userinfo or query string have the same identity; if more than one matches a locked registry, `dbc sync` reports an ambiguous binding error. If the single matching registry URL includes a query string, `dbc sync` can't add a missing platform to an existing entry; delete the lockfile and run `dbc sync` again instead.
+The lockfile never contains credentials. The registry is recorded without any user name, password or query string, and `dbc sync` uses your configured registry with the same credential-free identity to download archives. Configured registries that differ only by userinfo or query string have the same identity; if more than one matches a locked registry, `dbc sync` reports an ambiguous binding error. If the single matching registry URL includes a query string, `dbc sync` can't add a missing platform to an existing entry; run `dbc lock --upgrade-driver NAME` to resolve that driver from the index again.
 
-Lockfiles written by dbc versions before 0.4 (`version = 1`) are upgraded automatically: the locked version is kept as long as it still satisfies the driver list's version constraint, and the recorded checksum is still checked when you run `dbc sync` on the same platform. dbc 0.3.1 rejects a version 2 lockfile. dbc 0.3.0 and earlier ignore its version 2 fields, install the pinned driver names and versions without checking archive hashes, then silently rewrite the lockfile as version 1 and drop its version 2 metadata. All collaborators must upgrade to a dbc release that supports version 2 before sharing an upgraded lockfile.
+Lockfiles written by dbc versions before 0.4 (`version = 1`) are upgraded automatically: the locked version is kept as long as it still satisfies the driver list's version constraint, and the recorded checksum is still checked when you run `dbc sync` on the same platform. If the recorded version is no longer listed, restore its source or run `dbc lock --upgrade-driver NAME` to resolve the driver again. dbc 0.3.1 rejects a version 2 lockfile. dbc 0.3.0 and earlier ignore its version 2 fields, install the pinned driver names and versions without checking archive hashes, then silently rewrite the lockfile as version 1 and drop its version 2 metadata. All collaborators must upgrade to a dbc release that supports version 2 before sharing an upgraded lockfile.
 
 Every time you run `dbc sync`, this file is updated with the exact information about each driver.
 It's a good idea to track `dbc.lock` as well as `dbc.toml` in version control if you want to ensure a completely reproducible set of drivers.
@@ -180,6 +206,23 @@ It's a good idea to track `dbc.lock` as well as `dbc.toml` in version control if
 !!! note
 
     Unlike lockfiles in some other package managers, `dbc.lock` doesn't give each project its own isolated set of drivers. `dbc sync` installs drivers to the same location `dbc install` would (see [Installing Drivers](installing.md)). If two projects on the same machine lock different versions of a driver, whichever project you sync last replaces the version the other one installed. To isolate a project's drivers, run `dbc sync` inside a [Python virtual environment](installing.md#python-support) or [conda environment](installing.md#conda-support), or set [`ADBC_DRIVER_PATH`](installing.md#adbc_driver_path) to a project-specific directory.
+
+### Accepting a corrected archive
+
+Ask the publisher to release a corrected archive under a new version if
+possible, then run `dbc lock --upgrade-driver NAME`. If the publisher confirms
+an intentional replacement at the same version and location and cannot
+publish a new version, reset only that driver's lock entry:
+
+1. Remove the driver's entire `[[drivers]]` block from `dbc.lock`, including
+   its signer, source, and all artifact tables. Keep the driver in `dbc.toml`.
+2. Run `dbc lock` and review the lockfile diff before running `dbc sync`.
+
+This resolves the driver again under the current configuration. Its previous
+version, source, signer, and archive hashes for all targets are no longer
+pinned. Other drivers keep their compatible pins. If the registry publishes
+a hash, the publisher must update it to match the replacement. Otherwise
+`dbc lock` can record the stale hash and installation will fail the hash check.
 
 ## Version Constraints
 

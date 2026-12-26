@@ -16,6 +16,7 @@ package auth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,13 +28,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/columnar-tech/dbc/internal"
 	"github.com/columnar-tech/dbc/internal/atomicfile"
 	"github.com/columnar-tech/dbc/internal/fslock"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -564,17 +565,23 @@ func FetchColumnarLicense(ctx context.Context, cred *Credential) error {
 	case TypeApiKey:
 		authToken = cred.ApiKey
 	case TypeToken:
-		p := jwt.NewParser()
-		tk, err := p.Parse(cred.GetAuthToken(ctx), nil)
-		if err != nil && !errors.Is(err, jwt.ErrTokenUnverifiable) {
+		// The token is only read here, not verified: the server checks it.
+		authToken = cred.GetAuthToken(ctx)
+		parts := strings.Split(authToken, ".")
+		if len(parts) != 3 {
+			return errors.New("failed to parse oauth token: token is malformed")
+		}
+		payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil {
 			return fmt.Errorf("failed to parse oauth token: %w", err)
 		}
-
-		_, ok := tk.Claims.(jwt.MapClaims)["urn:columnar:trial_start"]
-		if !ok {
+		var claims map[string]any
+		if err := json.Unmarshal(payload, &claims); err != nil {
+			return fmt.Errorf("failed to parse oauth token: %w", err)
+		}
+		if _, ok := claims["urn:columnar:trial_start"]; !ok {
 			return ErrNoTrialLicense
 		}
-		authToken = cred.GetAuthToken(ctx)
 	default:
 		return fmt.Errorf("unsupported credential type: %s", cred.Type)
 	}

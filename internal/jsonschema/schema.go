@@ -57,6 +57,28 @@ type InstallStatus struct {
 	Conflict string `json:"conflict,omitempty"`
 	// Checksum is the hex-encoded checksum of the installed artifact (added for T7).
 	Checksum string `json:"checksum,omitempty"`
+	// SignatureVerified reports whether dbc verified the driver library's
+	// signature: false when signature verification was skipped or the source
+	// was configured as unsigned. It is omitted when nothing was installed.
+	SignatureVerified *bool `json:"signature_verified,omitempty"`
+	// Notices are the registry's notices about the selected driver, such as
+	// a deprecation or a yank.
+	Notices []Notice `json:"notices,omitempty"`
+}
+
+// Notice is a registry's notice about the driver or version that dbc chose,
+// such as a deprecation or a yank. It does not change the outcome.
+type Notice struct {
+	// Code identifies the notice: "driver_deprecated" or "version_yanked".
+	Code string `json:"code"`
+	// Message is a human-readable description, including the registry's
+	// message or reason when it gives one.
+	Message string `json:"message"`
+	// RegistryMessage is the registry's own message or reason alone, as it
+	// appears in Message: one line, without credentials or control
+	// characters, of bounded length. It is omitted when the registry gives
+	// none.
+	RegistryMessage string `json:"registry_message,omitempty"`
 }
 
 // InstallProgressEvent is a single line in the NDJSON progress stream emitted
@@ -67,7 +89,9 @@ type InstallProgressEvent struct {
 	// "download.start", "download.progress", "download.complete",
 	// "extract.start", "extract.complete",
 	// "verify.start", "verify.complete", "verify.checksum.ok", "verify.checksum.mismatch",
-	// "manifest.create", "install.complete".
+	// "manifest.create", "install.complete". verify.start is emitted when the
+	// package signature is about to be checked, and verify.complete when the
+	// check succeeded; neither is emitted when the signature is not checked.
 	Event string `json:"event"`
 	// Driver is the driver identifier being installed.
 	Driver string `json:"driver"`
@@ -101,12 +125,16 @@ type UninstallStatus struct {
 type SearchDriverBasic struct {
 	// Driver is the driver identifier path.
 	Driver string `json:"driver"`
+	// Title is the human-readable display name of the driver.
+	Title string `json:"title"`
 	// Description is a human-readable summary of the driver.
 	Description string `json:"description"`
 	// Installed lists the installed versions of this driver, if any.
 	Installed []string `json:"installed,omitempty"`
 	// Registry is the source registry name, if not the default.
 	Registry string `json:"registry,omitempty"`
+	// Deprecated is whether the registry marks the driver as deprecated.
+	Deprecated bool `json:"deprecated,omitempty"`
 }
 
 // SearchDriverVerbose is a single driver entry in a verbose search response.
@@ -114,6 +142,8 @@ type SearchDriverBasic struct {
 type SearchDriverVerbose struct {
 	// Driver is the driver identifier path.
 	Driver string `json:"driver"`
+	// Title is the human-readable display name of the driver.
+	Title string `json:"title"`
 	// Description is a human-readable summary of the driver.
 	Description string `json:"description"`
 	// License is the SPDX license identifier for the driver.
@@ -122,8 +152,17 @@ type SearchDriverVerbose struct {
 	Registry string `json:"registry,omitempty"`
 	// InstalledVersions maps platform tuple to a list of installed versions.
 	InstalledVersions map[string][]string `json:"installed_versions,omitempty"`
+	// Deprecated is whether the registry marks the driver as deprecated.
+	Deprecated bool `json:"deprecated,omitempty"`
+	// DeprecationMessage is the registry's message about the deprecation,
+	// if it gives one.
+	DeprecationMessage string `json:"deprecation_message,omitempty"`
 	// AvailableVersions lists all versions available for the current platform.
 	AvailableVersions []string `json:"available_versions,omitempty"`
+	// YankedVersions lists the versions of AvailableVersions that the
+	// registry has yanked. dbc installs them only when a request names the
+	// complete version.
+	YankedVersions []string `json:"yanked_versions,omitempty"`
 }
 
 // SearchResponse is the top-level JSON payload for the search command. The
@@ -145,8 +184,13 @@ type SearchResponse struct {
 type DriverInfo struct {
 	// Driver is the driver identifier path.
 	Driver string `json:"driver"`
-	// Version is the latest version string.
+	// Version is the version that dbc install with the same arguments would
+	// select for this platform. With no constraint, it is the newest stable
+	// one that is not yanked.
 	Version string `json:"version"`
+	// RegistryURL is the base URL of the registry that version comes from,
+	// without credentials or query.
+	RegistryURL string `json:"registry_url,omitempty"`
 	// Title is the human-readable display name of the driver.
 	Title string `json:"title"`
 	// License is the SPDX license identifier.
@@ -155,8 +199,12 @@ type DriverInfo struct {
 	Description string `json:"description"`
 	// DocsURL is the URL of the driver's documentation, or empty if none.
 	DocsURL string `json:"docs_url"`
-	// Packages lists the supported platform tuples.
+	// Packages lists the platform tuples that Version is published for. It is
+	// an empty list, never null, when there are none.
 	Packages []string `json:"packages"`
+	// Notices reports registry status of the driver or Version, such as a
+	// deprecation.
+	Notices []Notice `json:"notices,omitempty"`
 }
 
 // -----------------------------------------------------------------------------
@@ -184,6 +232,74 @@ type ListResponse struct {
 }
 
 // -----------------------------------------------------------------------------
+// Registry list
+// -----------------------------------------------------------------------------
+
+// RegistryListResponse is the JSON payload of `dbc registry list`.
+type RegistryListResponse struct {
+	// Registries are the registries drivers are resolved from, in the order
+	// of their resolution. It is empty when every registry is excluded.
+	Registries []RegistryListEntry `json:"registries"`
+}
+
+// RegistryListEntry is one registry of a registry list.
+type RegistryListEntry struct {
+	// Name is the name the configuration gives the registry, if any.
+	Name string `json:"name,omitempty"`
+	// URL is the configured base URL of the registry, without user
+	// information, query or fragment.
+	URL string `json:"url"`
+	// Origin is where the registry is configured: "project", "user",
+	// "built-in", or "environment" (DBC_BASE_URL).
+	Origin string `json:"origin"`
+	// Signer is how packages from the registry are verified.
+	Signer Signer `json:"signer"`
+	// Error is set when the registry's signing key could not be loaded. Its
+	// code is "signing_key_unavailable" and its message a short reason that
+	// never names the key file.
+	Error *ErrorResponse `json:"error,omitempty"`
+}
+
+// Signer describes how packages from a source are verified.
+type Signer struct {
+	// Type is "openpgp" for packages signed with an OpenPGP key, or "none"
+	// for a source declared unsigned.
+	Type string `json:"type"`
+	// SigningKey is the name of the signing key definition, if any.
+	SigningKey string `json:"signing_key,omitempty"`
+	// Fingerprint is the fingerprint of the key's primary key, in lower-case
+	// hex, when the key could be loaded.
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
+// -----------------------------------------------------------------------------
+// Signing key list
+// -----------------------------------------------------------------------------
+
+// SigningKeyListResponse is the JSON payload of `dbc signing-key list`.
+type SigningKeyListResponse struct {
+	// SigningKeys are the signing key definitions: the project's, the
+	// user's, then the built-in ones, each by name.
+	SigningKeys []SigningKeyListEntry `json:"signing_keys"`
+}
+
+// SigningKeyListEntry is one signing key definition of a signing key list.
+type SigningKeyListEntry struct {
+	// Name is the name of the definition.
+	Name string `json:"name"`
+	// Type is the key type; "openpgp" is the only one.
+	Type string `json:"type"`
+	// Origin is where the key is defined: "project", "user", or "built-in".
+	Origin string `json:"origin"`
+	// Fingerprint is the fingerprint of the key's primary key, in lower-case
+	// hex, when the key could be loaded.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Error is set when the key could not be loaded, as for
+	// RegistryListEntry.
+	Error *ErrorResponse `json:"error,omitempty"`
+}
+
+// -----------------------------------------------------------------------------
 // Init / Add / Remove (driver list management)
 // -----------------------------------------------------------------------------
 
@@ -201,6 +317,9 @@ type AddResponseDriver struct {
 	Name string `json:"name"`
 	// VersionConstraint is the optional semver constraint that was recorded.
 	VersionConstraint string `json:"version_constraint,omitempty"`
+	// Notices are the registry's notices about the version that the
+	// constraint currently selects, such as a deprecation or a yank.
+	Notices []Notice `json:"notices,omitempty"`
 }
 
 // AddResponse is the JSON payload emitted after adding drivers to a driver list.
@@ -249,6 +368,14 @@ type SyncedDriver struct {
 	Name string `json:"name"`
 	// Version is the version that was installed or already present.
 	Version string `json:"version"`
+	// SignatureVerified reports, for a newly installed driver, whether dbc
+	// verified the driver library's signature: false when signature
+	// verification was skipped or the source was configured as unsigned. It
+	// is omitted for a skipped driver.
+	SignatureVerified *bool `json:"signature_verified,omitempty"`
+	// Notices are the registry's notices about a driver resolved anew, such
+	// as a deprecation or a yank. A replayed lock entry has none.
+	Notices []Notice `json:"notices,omitempty"`
 }
 
 // SyncError records a driver that failed to install during sync.
@@ -279,6 +406,9 @@ type LockedDriver struct {
 	Name string `json:"name"`
 	// Version is the version recorded in the lock file.
 	Version string `json:"version"`
+	// Notices are the registry's notices about a driver resolved anew, such
+	// as a deprecation or a yank. A replayed lock entry has none.
+	Notices []Notice `json:"notices,omitempty"`
 }
 
 // LockStatus is the final JSON payload emitted after the lock command wrote the
@@ -355,6 +485,47 @@ type AuthStatus struct {
 }
 
 // -----------------------------------------------------------------------------
+// Upgrade
+// -----------------------------------------------------------------------------
+
+// UpgradeResponse is the plan and any execution results for dbc upgrade.
+type UpgradeResponse struct {
+	Level     string       `json:"level"`
+	DryRun    bool         `json:"dry_run"`
+	Cancelled bool         `json:"cancelled,omitempty"`
+	Drivers   []UpgradeRow `json:"drivers"`
+}
+
+// UpgradeRow carries one driver's plan and, if attempted, execution result.
+type UpgradeRow struct {
+	Driver           string          `json:"driver"`
+	CurrentVersion   string          `json:"current_version,omitempty"`
+	CandidateVersion string          `json:"candidate_version,omitempty"`
+	Source           string          `json:"source,omitempty"`
+	Status           string          `json:"status"`
+	Reason           string          `json:"reason"`
+	Message          string          `json:"message,omitempty"`
+	Warning          *UpgradeWarning `json:"warning,omitempty"`
+	// Notices are the registry's notices about the candidate, such as a
+	// deprecation or a yank. They do not change the plan.
+	Notices []Notice       `json:"notices,omitempty"`
+	Result  *UpgradeResult `json:"result,omitempty"`
+}
+
+// UpgradeWarning describes a limitation of an actionable plan row.
+type UpgradeWarning struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// UpgradeResult reports the outcome of one planned replacement.
+type UpgradeResult struct {
+	Status  string `json:"status"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// -----------------------------------------------------------------------------
 // Error
 // -----------------------------------------------------------------------------
 
@@ -367,4 +538,21 @@ type ErrorResponse struct {
 	Message string `json:"message"`
 	// OwnerPID is the PID of the process holding a lock, when applicable.
 	OwnerPID int `json:"owner_pid,omitempty"`
+}
+
+// LockValidationErrorResponse is the error payload of dbc sync --locked when
+// the lock file does not match the driver list or the configuration does not
+// accept it. Its code is "lock_validation_failed". Both lists are always
+// present, empty when there is no problem of that kind, and their entries are
+// display text, not a stable format.
+type LockValidationErrorResponse struct {
+	ErrorResponse
+	// Mismatches lists the differences between the lock file and the driver
+	// list, which dbc lock would resolve.
+	Mismatches []string `json:"mismatches"`
+	// Trust lists what the configuration does not accept in the lock file,
+	// such as a signer that it no longer trusts. An entry is the full error
+	// text for one driver and can run to several sentences, including how to
+	// fix it.
+	Trust []string `json:"trust"`
 }

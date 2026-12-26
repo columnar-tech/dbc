@@ -44,10 +44,17 @@ builds:
   - id: dbc
     main: ./cmd/dbc
     binary: dbc
+    # Size: no HTTP/2 client (HTTP/1.1 is used instead), no inlining, and the
+    # legacy encoding/json implementation instead of the larger v2 engine.
+    tags:
+      - nethttpomithttp2
+    gcflags:
+      - all=-l
     ldflags:
       - -s -w
     env:
       - CGO_ENABLED=0
+      - GOEXPERIMENT=nojsonv2
     goos:
       - linux
       - windows

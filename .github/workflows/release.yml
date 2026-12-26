@@ -57,7 +57,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: './go.mod'
           cache: false
@@ -91,7 +91,7 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
 
@@ -237,7 +237,7 @@ jobs:
           GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.x'
 
@@ -356,7 +356,7 @@ jobs:
           PKCS11_CONFIG: ${{ steps.digicert.outputs.PKCS11_CONFIG }}
 
       - name: AWS Login
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd  # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_ROLE }}
           role-session-name: deploy-production-${{ github.run_id }}-${{ github.run_attempt }}
@@ -454,7 +454,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.x'
           registry-url: 'https://registry.npmjs.org'
@@ -612,7 +612,10 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/libdbc"
           mkdir -p "$dir"
-          unzip -q "$RUNNER_TEMP"/devel-archives/libdbc-dev_*_windows_amd64.zip -d "$dir"
+          # Git for Windows no longer ships unzip
+          # (https://github.com/git-for-windows/git/issues/6585), and its own
+          # GNU tar cannot read zip files, so use the BSD tar bundled with Windows.
+          /c/Windows/System32/tar.exe -xf "$RUNNER_TEMP"/devel-archives/libdbc-dev_*_windows_amd64.zip -C "$dir"
           lib_dir=$(cd "$dir"/libdbc-dev_*_windows_amd64 && pwd -W)
           test -f "$lib_dir/libdbc.lib" && test -f "$lib_dir/libdbc.h"
           DBC_SYS_LIB_DIR="$lib_dir" cargo test --manifest-path rust/Cargo.toml -p columnar-dbc --target ${{ matrix.target }}

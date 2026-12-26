@@ -19,6 +19,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -44,14 +45,89 @@ type Credential struct {
 type Registry struct {
 	URL  string `json:"url"`
 	Name string `json:"name,omitempty"`
+	// SigningKey selects how the registry's driver packages are verified:
+	// omitted for the built-in Columnar key, false for an unsigned registry,
+	// or {"type":"openpgp","publicKey":"..."} with an ASCII-armored public key.
+	SigningKey json.RawMessage `json:"signingKey,omitempty"`
+}
+
+// signingPolicy returns the policy that r.SigningKey selects.
+func (r Registry) signingPolicy() (dbc.SigningPolicy, error) {
+	if len(r.SigningKey) == 0 {
+		return dbc.SigningPolicy{}, nil
+	}
+	var value any
+	if err := json.Unmarshal(r.SigningKey, &value); err != nil {
+		return dbc.SigningPolicy{}, err
+	}
+	switch v := value.(type) {
+	case bool:
+		if !v {
+			return dbc.Unsigned(), nil
+		}
+	case map[string]any:
+		// Check the method before the fields, since each method has its own fields.
+		rawType, ok := v["type"]
+		if !ok {
+			return dbc.SigningPolicy{}, fmt.Errorf("signing key type is required")
+		}
+		method, ok := rawType.(string)
+		if !ok {
+			return dbc.SigningPolicy{}, fmt.Errorf("signing key type must be a string")
+		}
+		switch method {
+		case "openpgp":
+			return openPGPSigningPolicy(v)
+		default:
+			return dbc.SigningPolicy{}, fmt.Errorf("unsupported signing key type (supported: \"openpgp\")")
+		}
+	}
+	return dbc.SigningPolicy{}, fmt.Errorf("must be an OpenPGP signing key object or false, not %s", jsonKind(value))
+}
+
+// openPGPSigningPolicy returns the policy for a signing key object whose type
+// is "openpgp".
+func openPGPSigningPolicy(v map[string]any) (dbc.SigningPolicy, error) {
+	for field := range v {
+		if field != "type" && field != "publicKey" {
+			return dbc.SigningPolicy{}, fmt.Errorf("unknown signing key field %q", field)
+		}
+	}
+	publicKey, ok := v["publicKey"].(string)
+	if !ok || publicKey == "" {
+		return dbc.SigningPolicy{}, fmt.Errorf("publicKey must be a nonempty string")
+	}
+	key, err := dbc.NewArmoredOpenPGPSigningKey(publicKey)
+	if err != nil {
+		return dbc.SigningPolicy{}, err
+	}
+	return dbc.SignWith(key), nil
+}
+
+// jsonKind names the kind of a decoded JSON value, without its content.
+func jsonKind(value any) string {
+	switch value.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "true"
+	case float64:
+		return "a number"
+	case string:
+		return "a string"
+	case []any:
+		return "an array"
+	default:
+		return "an object"
+	}
 }
 
 // ClientConfig configures a client. The zero value loads the user's global
 // config.toml, merges it with built-in registries, and uses stored credentials.
 type ClientConfig struct {
-	BaseURL string `json:"baseURL"`
 	// Registries is used verbatim when non-nil, including an empty slice.
-	// It conflicts with BaseURL; either bypasses RegistryConfig and ProjectFile.
+	// A one-entry list selects a single registry. A non-nil list bypasses
+	// RegistryConfig and ProjectFile.
 	Registries []Registry `json:"registries"`
 	// RegistryConfig is ""/"default" to load config.toml, or "none" to skip it.
 	RegistryConfig string `json:"registryConfig"`
@@ -72,28 +148,21 @@ func NewClient(cfg ClientConfig, hc *http.Client) (*dbc.Client, error) {
 	if hc != nil {
 		opts = append(opts, dbc.WithHTTPClient(hc))
 	}
-	if cfg.BaseURL != "" && cfg.Registries != nil {
-		return nil, fmt.Errorf("set either baseURL or registries, not both")
-	}
-	switch {
-	case cfg.BaseURL != "":
-		// Same rules as explicit registries; dbc.WithBaseURL also panics on a
-		// malformed URL, so this must reject it first.
-		if _, err := registryurl.Parse(cfg.BaseURL); err != nil {
-			return nil, fmt.Errorf("invalid baseURL: %w", err)
-		}
-		opts = append(opts, dbc.WithBaseURL(cfg.BaseURL))
-	case cfg.Registries != nil:
+	if cfg.Registries != nil {
 		registries := make([]dbc.Registry, len(cfg.Registries))
 		for i, r := range cfg.Registries {
 			u, err := registryurl.Parse(r.URL)
 			if err != nil {
 				return nil, fmt.Errorf("invalid registries[%d].url: %w", i, err)
 			}
-			registries[i] = dbc.Registry{BaseURL: u, Name: r.Name}
+			signing, err := r.signingPolicy()
+			if err != nil {
+				return nil, fmt.Errorf("invalid registries[%d].signingKey: %w", i, err)
+			}
+			registries[i] = dbc.Registry{BaseURL: u, Name: r.Name, Signing: signing}
 		}
 		opts = append(opts, dbc.WithRegistries(registries))
-	default:
+	} else {
 		switch cfg.RegistryConfig {
 		case "", "default":
 			dir, err := internal.GetUserConfigPath()
@@ -110,11 +179,11 @@ func NewClient(cfg ClientConfig, hc *http.Client) (*dbc.Client, error) {
 			return nil, fmt.Errorf("invalid registryConfig %q: expected default or none", cfg.RegistryConfig)
 		}
 		if cfg.ProjectFile != "" {
-			registries, excludeBuiltin, err := dbc.LoadProjectRegistries(cfg.ProjectFile)
+			project, err := dbc.LoadProjectConfig(cfg.ProjectFile)
 			if err != nil {
 				return nil, err
 			}
-			opts = append(opts, dbc.WithProjectRegistries(registries, excludeBuiltin))
+			opts = append(opts, dbc.WithProjectConfig(project))
 		}
 	}
 	if cfg.UserAgentSuffix != "" {

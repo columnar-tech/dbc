@@ -48,6 +48,7 @@ complete -c dbc -n '__fish_dbc_needs_command' -l quiet -s q -d 'Suppress all out
 
 # Subcommands
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'install' -d 'Install a driver'
+complete -f -c dbc -n '__fish_dbc_needs_command' -a 'upgrade' -d 'Upgrade installed drivers'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'uninstall' -d 'Uninstall a driver'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'list' -d 'List all currently installed drivers'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'init' -d 'Create new driver list'
@@ -58,6 +59,8 @@ complete -f -c dbc -n '__fish_dbc_needs_command' -a 'search' -d 'Search for driv
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'remove' -d 'Remove a driver from the driver list'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'info' -d 'Get detailed information about a specific driver'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'docs' -d 'Open driver documentation in a web browser'
+complete -f -c dbc -n '__fish_dbc_needs_command' -a 'registry' -d 'Show the configured driver registries'
+complete -f -c dbc -n '__fish_dbc_needs_command' -a 'signing-key' -d 'Show the configured signing keys'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'completion' -d 'Generate shell completions'
 complete -f -c dbc -n '__fish_dbc_needs_command' -a 'auth' -d 'Authenticate with a driver registry'
 
@@ -66,9 +69,19 @@ complete -f -c dbc -n '__fish_dbc_using_subcommand install' -s h -d 'Show Help'
 complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l help -d 'Show Help'
 complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l json -d 'Print output as JSON instead of plaintext'
 complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l json-stream-progress -d 'Stream progress events as JSON lines (implies --json)'
-complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l no-verify -d 'Do not verify the driver after installation'
+complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l skip-package-signature-check -d 'Skip package signature verification'
+complete -x -c dbc -n '__fish_dbc_using_subcommand install' -l signing-key -d 'Verify a local or URL archive with a named signing key from the user config'
+complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l no-signing-key -d 'Treat a local or URL archive as unsigned'
 complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l pre -d 'Allow implicit installation of pre-release versions'
 complete -f -c dbc -n '__fish_dbc_using_subcommand install' -l level -s l -d 'Installation level' -xa 'user system'
+
+# upgrade subcommand
+complete -f -c dbc -n '__fish_dbc_using_subcommand upgrade' -l help -s h -d 'Help'
+complete -f -c dbc -n '__fish_dbc_using_subcommand upgrade' -l all -d 'Consider all drivers at the install level'
+complete -f -c dbc -n '__fish_dbc_using_subcommand upgrade' -l level -s l -d 'Installation level' -xa 'user system'
+complete -f -c dbc -n '__fish_dbc_using_subcommand upgrade' -l yes -s y -d 'Apply the plan without confirmation'
+complete -f -c dbc -n '__fish_dbc_using_subcommand upgrade' -l dry-run -d 'Show the plan without downloading or installing packages'
+complete -f -c dbc -n '__fish_dbc_using_subcommand upgrade' -l json -d 'Print the plan and results as JSON'
 
 # uninstall subcommand
 complete -f -c dbc -n '__fish_dbc_using_subcommand uninstall' -l json -d 'Print output as JSON instead of plaintext'
@@ -96,7 +109,8 @@ complete -f -c dbc -n '__fish_dbc_using_subcommand sync' -s h -d 'Help'
 complete -f -c dbc -n '__fish_dbc_using_subcommand sync' -l help -d 'Help'
 complete -f -c dbc -n '__fish_dbc_using_subcommand sync' -l level -s l -d 'Installation level' -xa 'user system'
 complete -c dbc -n '__fish_dbc_using_subcommand sync' -l path -s p -r -F -a '*.toml' -d 'Driver list to sync'
-complete -f -c dbc -n '__fish_dbc_using_subcommand sync' -l no-verify -d 'Do not verify the driver after installation'
+complete -f -c dbc -n '__fish_dbc_using_subcommand sync' -l skip-package-signature-check -d 'Skip package signature verification'
+complete -f -c dbc -n '__fish_dbc_using_subcommand sync' -l locked -d 'Install what the lock file records without updating it'
 complete -f -c dbc -n '__fish_dbc_using_subcommand sync' -l json -d 'Print output as JSON instead of plaintext'
 complete -f -c dbc -n '__fish_dbc_using_subcommand sync' -l json-stream-progress -d 'Stream progress events as JSON lines (implies --json)'
 
@@ -104,7 +118,6 @@ complete -f -c dbc -n '__fish_dbc_using_subcommand sync' -l json-stream-progress
 complete -f -c dbc -n '__fish_dbc_using_subcommand lock' -s h -d 'Help'
 complete -f -c dbc -n '__fish_dbc_using_subcommand lock' -l help -d 'Help'
 complete -c dbc -n '__fish_dbc_using_subcommand lock' -l path -s p -r -F -a '*.toml' -d 'Driver list to lock'
-complete -f -c dbc -n '__fish_dbc_using_subcommand lock' -l no-verify -d 'Allow locking drivers without a signature file'
 complete -f -c dbc -n '__fish_dbc_using_subcommand lock' -l json -d 'Print output as JSON instead of plaintext'
 
 # search subcommand
@@ -135,6 +148,72 @@ complete -f -c dbc -n '__fish_dbc_using_subcommand completion' -l help -d 'Help'
 complete -f -c dbc -n '__fish_dbc_using_subcommand completion' -a 'bash' -d 'Generate autocompletion script for bash'
 complete -f -c dbc -n '__fish_dbc_using_subcommand completion' -a 'zsh' -d 'Generate autocompletion script for zsh'
 complete -f -c dbc -n '__fish_dbc_using_subcommand completion' -a 'fish' -d 'Generate autocompletion script for fish'
+
+# Helper function to check if we're using registry subcommand and need a nested subcommand
+function __fish_dbc_registry_needs_subcommand
+    set -l cmd (__fish_dbc_tokens)
+    if test (count $cmd) -eq 2
+        if test $cmd[2] = "registry"
+            return 0
+        end
+    end
+    return 1
+end
+
+# Helper function to check if we're using a specific registry subcommand
+function __fish_dbc_registry_using_subcommand
+    set -l cmd (__fish_dbc_tokens)
+    if test (count $cmd) -gt 2
+        if test $cmd[2] = "registry" -a $argv[1] = $cmd[3]
+            return 0
+        end
+    end
+    return 1
+end
+
+# registry subcommand
+complete -f -c dbc -n '__fish_dbc_using_subcommand registry' -s h -d 'Help'
+complete -f -c dbc -n '__fish_dbc_using_subcommand registry' -l help -d 'Help'
+complete -f -c dbc -n '__fish_dbc_registry_needs_subcommand' -a 'list' -d 'List the driver registries in use'
+
+# registry list subcommand
+complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -s h -d 'Help'
+complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -l help -d 'Help'
+complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -l json -d 'Print output as JSON instead of plaintext'
+complete -f -c dbc -n '__fish_dbc_registry_using_subcommand list' -l no-project -d 'Skip dbc.toml and list the registries used by dbc install'
+
+# Helper function to check if we're using signing-key subcommand and need a nested subcommand
+function __fish_dbc_signing_key_needs_subcommand
+    set -l cmd (__fish_dbc_tokens)
+    if test (count $cmd) -eq 2
+        if test $cmd[2] = "signing-key"
+            return 0
+        end
+    end
+    return 1
+end
+
+# Helper function to check if we're using a specific signing-key subcommand
+function __fish_dbc_signing_key_using_subcommand
+    set -l cmd (__fish_dbc_tokens)
+    if test (count $cmd) -gt 2
+        if test $cmd[2] = "signing-key" -a $argv[1] = $cmd[3]
+            return 0
+        end
+    end
+    return 1
+end
+
+# signing-key subcommand
+complete -f -c dbc -n '__fish_dbc_using_subcommand signing-key' -s h -d 'Help'
+complete -f -c dbc -n '__fish_dbc_using_subcommand signing-key' -l help -d 'Help'
+complete -f -c dbc -n '__fish_dbc_signing_key_needs_subcommand' -a 'list' -d 'List the signing keys that can be referred to by name'
+
+# signing-key list subcommand
+complete -f -c dbc -n '__fish_dbc_signing_key_using_subcommand list' -s h -d 'Help'
+complete -f -c dbc -n '__fish_dbc_signing_key_using_subcommand list' -l help -d 'Help'
+complete -f -c dbc -n '__fish_dbc_signing_key_using_subcommand list' -l json -d 'Print output as JSON instead of plaintext'
+complete -f -c dbc -n '__fish_dbc_signing_key_using_subcommand list' -l no-project -d 'Skip dbc.toml and list the keys accepted by dbc install --signing-key'
 
 # Helper function to check if we're using auth subcommand and need a nested subcommand
 function __fish_dbc_auth_needs_subcommand

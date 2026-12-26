@@ -130,6 +130,9 @@ func TestReadLockFileV2Invalid(t *testing.T) {
 		{"legacy revision field", hdr + "revision = 1\n", "revision"},
 		{"legacy table", drv(validArtifact()) + "[drivers.legacy]\nvalue = 'old'\n", "legacy"},
 		{"unknown signer type", strings.Replace(drv(validArtifact()), "type = 'openpgp'", "type = 'x509'", 1), "unknown signer type"},
+		{"unsigned signer with fingerprint", strings.Replace(drv(validArtifact()), "type = 'openpgp'", "type = 'none'", 1), "takes no fingerprint"},
+		{"unsigned signer with empty fingerprint", strings.Replace(strings.Replace(drv(validArtifact()), "type = 'openpgp'", "type = 'none'", 1), testSigner.Fingerprint, "", 1), "takes no fingerprint"},
+		{"openpgp signer without fingerprint", strings.Replace(drv(validArtifact()), "fingerprint = '"+testSigner.Fingerprint+"'\n", "", 1), "malformed signer fingerprint"},
 		{"short fingerprint", strings.Replace(drv(validArtifact()), testSigner.Fingerprint, "ab7766e9", 1), "fingerprint"},
 		{"uppercase fingerprint", strings.Replace(drv(validArtifact()), testSigner.Fingerprint, strings.ToUpper(testSigner.Fingerprint), 1), "fingerprint"},
 		{"non-hex fingerprint", strings.Replace(drv(validArtifact()), testSigner.Fingerprint, strings.Repeat("g", 40), 1), "fingerprint"},
@@ -218,12 +221,96 @@ func TestReadLockFileVersions(t *testing.T) {
 	assert.True(t, errors.Is(err, fs.ErrNotExist))
 }
 
+// A lock file written by a newer dbc, with a tag that this version does not
+// know, is rejected with a hint to update, also when the new tag comes with
+// fields of its own, before any of them is reported as unknown.
+func TestReadLockFileV2NewerTags(t *testing.T) {
+	const hdr = "version = 2\n"
+	drv := func(signer, source, artifact, extra string) string {
+		return hdr + "[[drivers]]\nname = 'd'\nversion = '1.0.0'\n" +
+			"[drivers.signer]\n" + signer + "\n[drivers.source]\n" + source + "\n" +
+			"[[drivers.artifacts]]\nformat = 'tar.gz'\nhash = '" + testHashA + "'\n" +
+			"target = { os = 'linux', arch = 'amd64', libc = 'gnu' }\n" + artifact + "\n" + extra
+	}
+	const (
+		openpgp  = "type = 'openpgp'\nfingerprint = 'ab7766e9c2db9c5e3dbd5b3fba3e41ab62e8c1d0'"
+		registry = "type = 'registry'\nurl = 'https://r.example.com'"
+		regPath  = "location = { kind = 'registry-path', value = 'a' }"
+	)
+	tests := map[string]struct{ contents, want string }{
+		"source type": {drv(openpgp, "type = 'packslip'\nmanifest = 'https://e.com/slip'", regPath, ""),
+			`driver "d" has unknown source type "packslip"`},
+		"signer type": {drv("type = 'keyless'\nidentity = 'https://e.com'", registry, regPath, ""),
+			`driver "d" has unknown signer type "keyless"`},
+		"artifact location kind": {drv(openpgp, registry, "location = { kind = 'oci', value = 'r/a', digest = 'x' }", ""),
+			`driver "d" has unknown artifact location kind "oci"`},
+		"evidence kind": {drv(openpgp, registry, regPath, "[[drivers.evidence]]\nkind = 'packslip'\nhash = '"+testHashA+"'\nlocation = { kind = 'url', value = 'https://e.com/s' }\nsigner = 'x'\n"),
+			`driver "d" has unknown evidence kind "packslip"`},
+		"evidence location kind": {drv(openpgp, registry, regPath, "[[drivers.evidence]]\nkind = 'release-index'\nhash = '"+testHashA+"'\nlocation = { kind = 'oci', value = 'r/i' }\n"),
+			`driver "d" has unknown evidence location kind "oci"`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "dbc.lock")
+			require.NoError(t, os.WriteFile(p, []byte(tt.contents), 0o644))
+			_, err := readLockFile(p)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+			assert.Contains(t, err.Error(), lockNewerDbcHint)
+			assert.NotContains(t, err.Error(), "strict mode")
+		})
+	}
+
+	t.Run("unknown field of a known tag", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "dbc.lock")
+		require.NoError(t, os.WriteFile(p, []byte(drv(openpgp, registry+"\nmirror = 'https://m.example.com'", regPath, "")), 0o644))
+		_, err := readLockFile(p)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "mirror")
+		assert.Contains(t, err.Error(), lockNewerDbcHint)
+	})
+
+	t.Run("an invalid known value has no hint", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "dbc.lock")
+		require.NoError(t, os.WriteFile(p, []byte(drv("type = 'openpgp'\nfingerprint = 'short'", registry, regPath, "")), 0o644))
+		_, err := readLockFile(p)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "malformed signer fingerprint")
+		assert.NotContains(t, err.Error(), lockNewerDbcHint)
+	})
+
+	t.Run("a tag of the wrong type is not a newer tag", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "dbc.lock")
+		require.NoError(t, os.WriteFile(p, []byte(drv(openpgp, "type = 3\nurl = 'https://r.example.com'", regPath, "")), 0o644))
+		_, err := readLockFile(p)
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "unknown source type")
+		assert.NotContains(t, err.Error(), lockNewerDbcHint)
+	})
+}
+
 // A v6 OpenPGP key has a 64 character fingerprint.
 func TestLockFileV2AcceptsV6Fingerprint(t *testing.T) {
 	lf := validV2()
 	lf.Drivers[0].Signer.Fingerprint = strings.Repeat("0123456789abcdef", 4)
 	p := filepath.Join(t.TempDir(), "dbc.lock")
 	require.NoError(t, writeLockFileV2(p, lf))
+	got, err := readLockFile(p)
+	require.NoError(t, err)
+	assert.Equal(t, lf.Drivers[0].Signer, got.V2.Drivers[0].Signer)
+}
+
+// An unsigned registry's driver is locked with type "none" and no
+// fingerprint key at all.
+func TestLockFileV2UnsignedSigner(t *testing.T) {
+	lf := validV2()
+	lf.Drivers[0].Signer = lockedSigner{Type: lockSignerNone}
+	p := filepath.Join(t.TempDir(), "dbc.lock")
+	require.NoError(t, writeLockFileV2(p, lf))
+	data, err := os.ReadFile(p)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "type = 'none'")
+	assert.NotContains(t, string(data), "fingerprint")
 	got, err := readLockFile(p)
 	require.NoError(t, err)
 	assert.Equal(t, lf.Drivers[0].Signer, got.V2.Drivers[0].Signer)
@@ -244,6 +331,13 @@ func TestCanonicalRegistryIdentity(t *testing.T) {
 		{"HTTPS://DBC-CDN.Columnar.Tech/", "https://dbc-cdn.columnar.tech"},
 		{"https://host/mount/", "https://host/mount"},
 		{"https://user:pw@host:8443/m?token=x#frag", "https://host:8443/m"},
+		// The default port of the scheme is the same registry.
+		{"https://Host:443/m", "https://host/m"},
+		{"http://host:80", "http://host"},
+		{"http://host:443", "http://host:443"},
+		// Escapes are spelled as RFC 3986 normalizes them.
+		{"https://host/%64rivers", "https://host/drivers"},
+		{"https://host/a%3ab", "https://host/a%3Ab"},
 		{"http://host/a/b//", "http://host/a/b"},
 		{"ftp://host", ""},
 		{"https:///path", ""},
@@ -264,6 +358,9 @@ func TestCanonicalRegistryIdentity(t *testing.T) {
 	}
 	_, err := canonicalRegistryIdentity(nil)
 	assert.Error(t, err)
+	// A lock file must use that spelling.
+	assert.Error(t, validateRegistryIdentity("https://host/%64rivers"))
+	assert.Error(t, validateRegistryIdentity("https://host/a%3ab"))
 }
 
 func TestLockedPathValidation(t *testing.T) {
@@ -351,6 +448,17 @@ func TestBindLockedRegistry(t *testing.T) {
 		b, err = bindLockedRegistry(id, []dbc.Registry{reg("https://r.example.com/m")})
 		require.NoError(t, err)
 		assert.False(t, b.HasQuery)
+
+		// Adding the default port to the configured URL, or escaping an
+		// unreserved character in its path, keeps the binding.
+		for _, configured := range []string{"https://r.example.com:443/m", "https://r.example.com/%6D"} {
+			b, err = bindLockedRegistry(id, []dbc.Registry{reg(configured)})
+			require.NoError(t, err)
+			assert.Equal(t, configured, b.BaseURL.String())
+		}
+		// An escaped slash is another path.
+		_, err = bindLockedRegistry("https://r.example.com/a%2Fb", []dbc.Registry{reg("https://r.example.com/a/b")})
+		assert.ErrorContains(t, err, "not configured")
 	})
 
 	t.Run("none", func(t *testing.T) {

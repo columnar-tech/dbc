@@ -17,6 +17,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -33,6 +34,7 @@ import (
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/fslock"
+	"github.com/columnar-tech/dbc/internal/jsonschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -80,10 +82,10 @@ func TestApplyProjectRegistriesRoutesLookup(t *testing.T) {
 	// Rewire getDriverRegistry to the real dbcClient.Search path so the
 	// assertion actually exercises the client built by applyProjectRegistries
 	// instead of the suite-wide getTestDriverRegistry stub.
-	getDriverRegistry = func() ([]dbc.Driver, error) {
+	getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
 		require.NotNil(t, dbcClient, "applyProjectRegistries must have built a client")
 		return dbcClient.Search(context.Background(), "")
-	}
+	})
 
 	// Seed a client with empty-but-valid baseline state.
 	initial, err := dbc.NewClient(dbc.WithBaseURL("https://unreachable.example.invalid"))
@@ -99,7 +101,7 @@ func TestApplyProjectRegistriesRoutesLookup(t *testing.T) {
 	require.NotEmpty(t, dbcClient.Registries())
 	assert.Equal(t, server.URL, dbcClient.Registries()[0].BaseURL.String())
 
-	drivers, err := getDriverRegistry()
+	drivers, err := registryDrivers(getDriverRegistry())
 	require.NoError(t, err)
 	require.Len(t, drivers, 1)
 	assert.Equal(t, "custom-driver", drivers[0].Path)
@@ -157,7 +159,7 @@ func TestApplyProjectRegistriesExcludeWithoutEntries(t *testing.T) {
 	globalRegistryConfig = &dbc.GlobalConfig{
 		Registries: []dbc.RegistryEntry{{URL: "https://global.example.com"}},
 	}
-	initial, err := newDBCClient(nil, false)
+	initial, err := newDBCClient(nil)
 	require.NoError(t, err)
 	dbcClient = initial
 
@@ -178,7 +180,7 @@ func TestApplyProjectRegistriesNoopWhenBaseURLSet(t *testing.T) {
 	t.Cleanup(func() { dbcClient = savedClient })
 
 	// newDBCClient honors DBC_BASE_URL and returns a client with just that URL.
-	c, err := newDBCClient(nil, false)
+	c, err := newDBCClient(nil)
 	require.NoError(t, err)
 	dbcClient = c
 
@@ -191,6 +193,55 @@ func TestApplyProjectRegistriesNoopWhenBaseURLSet(t *testing.T) {
 	regs := dbcClient.Registries()
 	require.Len(t, regs, 1)
 	assert.Equal(t, "https://envvar.example.com", regs[0].BaseURL.String())
+}
+
+func TestConfiguredBuiltinRegistriesForLegacyUpgrade(t *testing.T) {
+	savedClient, savedOnce, savedClientErr := dbcClient, dbcClientOnce, dbcClientErr
+	savedConfig, savedConfigErr := globalRegistryConfig, startupRegistryConfigErr
+	t.Cleanup(func() {
+		dbcClient, dbcClientOnce, dbcClientErr = savedClient, savedOnce, savedClientErr
+		globalRegistryConfig, startupRegistryConfigErr = savedConfig, savedConfigErr
+	})
+	startupRegistryConfigErr = nil
+
+	for _, tc := range []struct {
+		name   string
+		config *dbc.GlobalConfig
+		envURL string
+		want   int
+	}{
+		{name: "defaults", want: 2},
+		{name: "user replaces public registry", config: &dbc.GlobalConfig{
+			Registries: []dbc.RegistryEntry{{URL: "https://dbc-cdn.columnar.tech", SigningKey: "columnar"}},
+		}, want: 1},
+		{name: "excluded", config: &dbc.GlobalConfig{ExcludeBuiltinRegistries: true}},
+		{name: "environment override", envURL: "https://override.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DBC_BASE_URL", tc.envURL)
+			globalRegistryConfig = tc.config
+			dbcClient, dbcClientOnce, dbcClientErr = nil, &sync.Once{}, nil
+			builtins, err := configuredBuiltinRegistries()
+			require.NoError(t, err)
+			require.Len(t, builtins, tc.want)
+			for _, registry := range builtins {
+				assert.NotEqual(t, dbc.SigningPolicy{}, registry.Signing)
+				assert.True(t, registry.Signing.Equal(dbc.SigningPolicy{}))
+				if tc.config != nil {
+					assert.NotEqual(t, "dbc-cdn.columnar.tech", registry.BaseURL.Host)
+				}
+			}
+			if tc.envURL != "" {
+				registries := dbcClient.Registries()
+				require.Len(t, registries, 1)
+				key, err := registries[0].Signing.ResolveKey()
+				require.NoError(t, err)
+				want, err := dbc.ColumnarSigningKey()
+				require.NoError(t, err)
+				assert.Same(t, want, key)
+			}
+		})
+	}
 }
 
 // TestGlobalExcludeBuiltinWithProjectSuppliedEntries exercises the CLI path
@@ -326,12 +377,12 @@ func TestAddCmdEndToEndThroughRealClient(t *testing.T) {
 	// Restore the production getDriverRegistry (the test suite's SetupSuite
 	// in the subcommand tests replaces it with a stub; this test runs
 	// outside the suite, but be explicit).
-	getDriverRegistry = func() ([]dbc.Driver, error) {
+	getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
 		if err := initDBCClient(); err != nil {
 			return nil, err
 		}
 		return dbcClient.Search(context.Background(), "")
-	}
+	})
 
 	tempdir := t.TempDir()
 	tomlPath := tempdir + "/dbc.toml"
@@ -565,19 +616,19 @@ func TestStartupEndToEndGlobalExcludeBuiltinWithProjectEntries(t *testing.T) {
 
 	// Rewire getDriverRegistry so the eventual AddCmd lookup goes through
 	// the real dbcClient instead of the test-suite stub.
-	getDriverRegistry = func() ([]dbc.Driver, error) {
+	getDriverRegistry = testIndexFetcher(func() ([]dbc.Driver, error) {
 		if err := initDBCClient(); err != nil {
 			return nil, err
 		}
 		return dbcClient.Search(context.Background(), "")
-	}
+	})
 
 	// Run the real startup sequence end-to-end by invoking the shared
 	// helper main() also uses — runStartup covers config load, argv parse,
 	// and subcommand dispatch (including GetModel). If anyone
 	// reintroduces eager initDBCClient() anywhere in that path, dbcClient
-	// would be non-nil here and runStartup would have already failed with
-	// "empty registry list" for this global config.
+	// would be non-nil here, built without the project's registry, which
+	// leaves no registry for this global config.
 	res := runStartup(globalDir, []string{"add", "--path", projectPath, "startup-driver"})
 	require.Equal(t, startupModel, res.kind, "runStartup must reach the model branch without error")
 	require.NotNil(t, res.model)
@@ -619,7 +670,7 @@ func TestAddDoesNotHoldLockDuringRegistryLookup(t *testing.T) {
 	done := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: slowRegistry, downloadPkg: downloadTestPkg},
+			fetchedBaseModel(slowRegistry),
 		)
 		done <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -672,7 +723,7 @@ func TestAddPreservesConcurrentDriverEdits(t *testing.T) {
 	done := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: slowRegistry, downloadPkg: downloadTestPkg},
+			fetchedBaseModel(slowRegistry),
 		)
 		done <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -724,7 +775,7 @@ func TestAddAbortsOnConcurrentRegistryConfigChange(t *testing.T) {
 	done := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: slowRegistry, downloadPkg: downloadTestPkg},
+			fetchedBaseModel(slowRegistry),
 		)
 		done <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -788,7 +839,7 @@ func TestAddInitialReadIsAtomicAgainstTornState(t *testing.T) {
 	addDone := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: getTestDriverRegistry, downloadPkg: downloadTestPkg},
+			fetchedBaseModel(getTestDriverRegistry),
 		)
 		addDone <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -863,7 +914,7 @@ func TestAddInitialReadBlocksWhileLockHeld(t *testing.T) {
 	addDone := make(chan tea.Msg, 1)
 	go func() {
 		m := AddCmd{Path: tomlPath, Driver: []string{"test-driver-1"}}.GetModelCustom(
-			baseModel{getDriverRegistry: slowRegistry, downloadPkg: downloadTestPkg},
+			fetchedBaseModel(slowRegistry),
 		)
 		addDone <- runTeaCmdToCompletion(t, m.(interface {
 			Init() tea.Cmd
@@ -987,22 +1038,28 @@ func TestRunStartupClearsStaleClientState(t *testing.T) {
 	}
 }
 
-// TestStartupEagerInitRejectsEmptyGlobal pins the invariant that justifies
-// the deferred-init ordering above: if the CLI ever tries to build the
-// default client against a global exclude_builtin_registries=true with no entries
-// and no project overrides, NewClient must fail. This is the scenario
-// non-project commands (search, info, install) will hit, so failing fast
-// with a clear message is the correct behavior.
-func TestStartupEagerInitRejectsEmptyGlobal(t *testing.T) {
+// TestStartupEmptyGlobalLeavesNoRegistries pins what non-project commands
+// (search, info, install) see with a global exclude_builtin_registries=true
+// and no entries: the client has no registry, and a command that needs the
+// drivers of the registries fails with a clear message.
+func TestStartupEmptyGlobalLeavesNoRegistries(t *testing.T) {
 	t.Setenv("DBC_BASE_URL", "")
 
-	savedGlobal := globalRegistryConfig
-	t.Cleanup(func() { globalRegistryConfig = savedGlobal })
+	savedGlobal, savedClient, savedErr, savedOnce, savedGet := globalRegistryConfig, dbcClient, dbcClientErr, dbcClientOnce, getDriverRegistry
+	t.Cleanup(func() {
+		globalRegistryConfig, dbcClient, dbcClientErr, dbcClientOnce, getDriverRegistry = savedGlobal, savedClient, savedErr, savedOnce, savedGet
+	})
 
 	globalRegistryConfig = &dbc.GlobalConfig{ExcludeBuiltinRegistries: true}
 
-	_, err := newDefaultClient()
-	assert.ErrorContains(t, err, "empty registry list")
+	c, err := newDBCClient(nil)
+	require.NoError(t, err)
+	assert.Empty(t, c.Registries())
+
+	dbcClient, dbcClientErr, dbcClientOnce = c, nil, &sync.Once{}
+	getDriverRegistry = defaultGetDriverRegistry
+	_, err = getDriverRegistry()
+	assert.ErrorIs(t, err, errNoRegistries)
 }
 
 // installRegistryTestSetup centralizes the boilerplate the install + registry
@@ -1016,16 +1073,22 @@ func installRegistryTestSetup(t *testing.T) {
 	t.Setenv("ADBC_DRIVER_PATH", t.TempDir())
 
 	savedClient, savedErr, savedOnce := dbcClient, dbcClientErr, dbcClientOnce
-	savedGlobal := globalRegistryConfig
+	savedGlobal, savedFromBaseURL := globalRegistryConfig, dbcClientFromBaseURL
+	savedStartupErr := startupRegistryConfigErr
 	t.Cleanup(func() {
 		dbcClient = savedClient
 		dbcClientErr = savedErr
 		dbcClientOnce = savedOnce
 		globalRegistryConfig = savedGlobal
+		dbcClientFromBaseURL = savedFromBaseURL
+		startupRegistryConfigErr = savedStartupErr
 	})
 	dbcClient = nil
+	dbcClientFromBaseURL = false
+	startupRegistryConfigErr = nil
 	dbcClientErr = nil
 	dbcClientOnce = &sync.Once{}
+	baseURLWarningOnce = sync.Once{}
 	globalRegistryConfig = nil
 }
 
@@ -1052,13 +1115,13 @@ func installRegistryDriverIndex(driverPath, version, packageRelURL string) strin
 // through the real package-global dbcClient — mirroring the production
 // closure in main.go. The install path stubs downloadPkg separately, so
 // using the real client here is what proves the global config wiring.
-func realRegistryThroughClient(t *testing.T) func() ([]dbc.Driver, error) {
+func realRegistryThroughClient(t *testing.T) func() (dbc.Index, error) {
 	t.Helper()
-	return func() ([]dbc.Driver, error) {
+	return func() (dbc.Index, error) {
 		if err := initDBCClient(); err != nil {
 			return nil, err
 		}
-		return dbcClient.Search(context.Background(), "")
+		return dbcClient.FetchIndex(context.Background())
 	}
 }
 
@@ -1250,11 +1313,77 @@ func TestInstallCmdRegistryPriorityFirstDeclaredWins(t *testing.T) {
 		"resolved package URL must come from the first-declared registry's index, got %q", capturedPkg.Path.String())
 }
 
+func (suite *SubcommandTestSuite) TestBaseURLOverrideWarning() {
+	t := suite.T()
+	installRegistryTestSetup(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, installRegistryDriverIndex("override-driver", "v1.0.0", "driver.tar.gz"))
+	}))
+	defer server.Close()
+	t.Setenv("DBC_BASE_URL", strings.Replace(server.URL, "http://", "http://user:secret-password@", 1)+"?token=secret-query")
+
+	stderr := captureStderr(suite, func() {
+		help := runStartup("", []string{"search", "--help"})
+		require.Equal(t, startupHelp, help.kind)
+		version := runStartup("", []string{"--version"})
+		require.Equal(t, startupVersion, version.kind)
+		_, err := newDBCClient(nil)
+		require.NoError(t, err)
+	})
+	require.Empty(t, stderr)
+
+	var output string
+	stderr = captureStderr(suite, func() {
+		base := defaultBaseModel()
+		base.getDriverRegistry = defaultGetDriverRegistry
+		output = suite.runCmd(SearchCmd{Json: true}.GetModelCustom(base))
+		_, err := configuredRegistries()
+		require.NoError(t, err)
+	})
+	require.Equal(t, 1, strings.Count(stderr, "DBC_BASE_URL is deprecated"))
+	require.NotContains(t, stderr, "secret-password")
+	require.NotContains(t, stderr, "secret-query")
+	var envelope jsonschema.Envelope
+	require.NoError(t, json.Unmarshal([]byte(output), &envelope), output)
+	require.Equal(t, jsonschema.SchemaVersion, envelope.SchemaVersion)
+	require.Equal(t, "search.results", envelope.Kind)
+	require.Contains(t, string(envelope.Payload), "override-driver")
+}
+
+// An invalid DBC_BASE_URL fails with an error that names the variable, and
+// still prints the deprecation warning once. Neither shows the value.
+func (suite *SubcommandTestSuite) TestInvalidBaseURLNamesTheVariable() {
+	t := suite.T()
+	installRegistryTestSetup(t)
+	t.Setenv("DBC_BASE_URL", "ftp://user:secret-password@registry.test/?token=secret-query")
+
+	var output string
+	var clientErr error
+	stderr := captureStderr(suite, func() {
+		base := defaultBaseModel()
+		base.getDriverRegistry = defaultGetDriverRegistry
+		output = suite.runCmdErr(SearchCmd{}.GetModelCustom(base))
+		_, clientErr = newDBCClient(nil)
+	})
+	require.Contains(t, output, "invalid DBC_BASE_URL")
+	require.ErrorContains(t, clientErr, "invalid DBC_BASE_URL")
+	require.Equal(t, 1, strings.Count(stderr, "DBC_BASE_URL is deprecated"))
+	for _, secret := range []string{"secret-password", "secret-query"} {
+		require.NotContains(t, output, secret)
+		require.NotContains(t, clientErr.Error(), secret)
+		require.NotContains(t, stderr, secret)
+	}
+
+	// A global config error doesn't hide it.
+	savedStartupErr := startupRegistryConfigErr
+	t.Cleanup(func() { startupRegistryConfigErr = savedStartupErr })
+	startupRegistryConfigErr = errors.New("broken global config")
+	_, clientErr = newDBCClient(nil)
+	require.ErrorContains(t, clientErr, "invalid DBC_BASE_URL")
+}
+
 // TestInstallCmdDBCBaseURLOverridesGlobalConfig pins the documented
-// precedence of DBC_BASE_URL over the global config: when DBC_BASE_URL is
-// set, `dbc install` must short-circuit all global registry config and use
-// only the override, regardless of what config.toml declares. This is the
-// recovery path for users whose registry config is broken.
+// precedence of DBC_BASE_URL over registries in a valid global config.
 func TestInstallCmdDBCBaseURLOverridesGlobalConfig(t *testing.T) {
 	const driverPath = "override-driver"
 
@@ -1537,7 +1666,7 @@ func TestApplyProjectRegistriesFromCWD(t *testing.T) {
 			[]byte("this is ::: not [[ valid toml"), 0o644))
 		t.Chdir(dir)
 		require.NoError(t, applyProjectRegistriesFromCWD(),
-			"DBC_BASE_URL must bypass dbc.toml entirely so a broken project file can't block the escape hatch")
+			"DBC_BASE_URL must bypass dbc.toml entirely")
 		assert.Nil(t, dbcClient, "helper must not build a client when DBC_BASE_URL short-circuits")
 	})
 }
@@ -1585,9 +1714,9 @@ func TestInfoCmdHonorsProjectRegistries(t *testing.T) {
 	})
 
 	msg := m.Init()()
-	drv, ok := msg.(dbc.Driver)
+	info, ok := msg.(driverInfo)
 	require.True(t, ok, "expected info to resolve the project driver, got %T: %v", msg, msg)
-	assert.Equal(t, "project-only-driver", drv.Path)
+	assert.Equal(t, "project-only-driver", info.selected.Driver().Path)
 	assert.GreaterOrEqual(t, atomic.LoadInt32(hits), int32(1),
 		"dbc info should have queried the project-declared registry")
 }

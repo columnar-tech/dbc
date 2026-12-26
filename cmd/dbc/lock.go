@@ -27,9 +27,11 @@ import (
 )
 
 type LockCmd struct {
-	Path     string `arg:"-p" placeholder:"FILE" default:"./dbc.toml" help:"Driver list to lock"`
-	NoVerify bool   `arg:"--no-verify" help:"Allow locking drivers without a signature file"`
-	Json     bool   `arg:"--json" help:"Print output as JSON instead of plaintext"`
+	Path              string          `arg:"-p" placeholder:"FILE" default:"./dbc.toml" help:"Driver list to lock"`
+	Json              bool            `arg:"--json" help:"Print output as JSON instead of plaintext"`
+	Upgrade           bool            `arg:"--upgrade" help:"Resolve all drivers without preferring their locked versions"`
+	UpgradeDriver     lockDriverNames `arg:"--upgrade-driver" placeholder:"NAME" help:"Resolve this driver without preferring its locked version (repeatable)"`
+	AllowSignerChange lockDriverNames `arg:"--allow-signer-change" placeholder:"NAME" help:"Accept a signer change for this driver (repeatable)"`
 }
 
 func (c LockCmd) newModel(base baseModel) lockModel {
@@ -41,11 +43,15 @@ func (c LockCmd) newModel(base baseModel) lockModel {
 	return lockModel{
 		baseModel:   base,
 		Path:        c.Path,
-		NoVerify:    c.NoVerify,
 		jsonOutput:  c.Json,
 		ctx:         ctx,
 		cancel:      cancel,
 		projectLock: projectLock,
+		update: lockUpdate{
+			all:          c.Upgrade,
+			drivers:      c.UpgradeDriver,
+			allowSigners: c.AllowSignerChange,
+		},
 	}
 }
 
@@ -63,10 +69,10 @@ type lockModel struct {
 	baseModel
 
 	// Path is the driver list path or directory.
-	Path     string
-	NoVerify bool
+	Path string
 
 	jsonOutput bool
+	update     lockUpdate
 
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -88,14 +94,16 @@ func (m lockModel) Init() tea.Cmd {
 	return func() tea.Msg {
 		// The project lock is only needed while resolving.
 		defer m.projectLock.release()
-		// TODO: allow locking a selected version without a host artifact.
-		// The shared planner still requires one even when lock installs nothing.
+		// Nothing is installed, so a version without a build for this
+		// platform can be locked too.
 		items, warnings, err := driverListResolution{
 			path:              m.Path,
 			ctx:               m.ctx,
 			projectLock:       m.projectLock,
 			base:              m.baseModel,
 			allowSourceChange: true,
+			hostOptional:      true,
+			update:            m.update,
 		}.resolve(m.fetch)
 		for _, warning := range warnings {
 			fmt.Fprintln(os.Stderr, warning)
@@ -112,26 +120,26 @@ func (m lockModel) Init() tea.Cmd {
 }
 
 // fetch records the archive evidence of a planned driver without installing
-// it. An archive is downloaded only when the registry published no hash for
-// the current target or when a v1 library proof has to be checked. The
-// download is verified like the one of dbc sync, and unless NoVerify is set
-// its signature is checked with the key the lock pins before its hash is
-// recorded. The download is always removed again.
+// it. Archives of declared platforms without a published hash are measured
+// first (see measureDeclared). The host archive is downloaded only when the
+// registry published no hash for it or a v1 library proof has to be checked,
+// and never when there is no host package. Only the archive hash, the locked
+// size and a v1 library proof are checked: the signature, the extraction
+// checks and the version of the package are left to the installation. The
+// downloads are always removed again.
 func (m lockModel) fetch(pd *plannedDriver) (syncItem, error) {
-	item := syncItem{Name: pd.Name, Package: pd.Package, LibrarySHA256: pd.LibrarySHA256, Signer: pd.Signer}
-	if pd.Package.ArchiveSHA256 != "" && pd.LibrarySHA256 == "" {
+	item := syncItem{Name: pd.Name, Package: pd.Package, LibrarySHA256: pd.LibrarySHA256, Signer: pd.Signer, Notices: pd.notices}
+	if err := measureDeclared(m.ctx, m.baseModel, pd); err != nil {
+		return item, err
+	}
+	if !pd.hasHostPackage() || (pd.Package.ArchiveSHA256 != "" && pd.LibrarySHA256 == "") {
 		return item, nil
 	}
 	target, err := resolution.TargetFromPlatformTuple(pd.Package.PlatformTuple)
 	if err != nil {
 		return item, err
 	}
-	// Always extract the archive with the install-time safety checks, so an
-	// archive that could not be installed is never pinned, even with NoVerify.
-	f, err := downloadArchive(m.baseModel, pd, target, archiveChecks{
-		extract:   true,
-		signature: signatureVerifier(pd.Signer, m.NoVerify),
-	})
+	f, err := downloadArchive(m.ctx, m.baseModel, pd, target)
 	if err != nil {
 		return item, err
 	}
@@ -146,7 +154,7 @@ func (m lockModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.lockPath = msg.lockPath
 		m.locked = make([]jsonschema.LockedDriver, 0, len(msg.items))
 		for _, item := range msg.items {
-			m.locked = append(m.locked, jsonschema.LockedDriver{Name: item.Name, Version: item.Package.Version.String()})
+			m.locked = append(m.locked, jsonschema.LockedDriver{Name: item.Name, Version: item.Package.Version.String(), Notices: item.Notices})
 		}
 		return m, tea.Quit
 	case tea.KeyPressMsg:

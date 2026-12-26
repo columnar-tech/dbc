@@ -91,6 +91,8 @@ func mirrorRuleConfig(prefix, replacement string) string {
 func (suite *SubcommandTestSuite) realBase() baseModel {
 	base := defaultBaseModel()
 	base.getDriverRegistry = suite.getDriverRegistryFn
+	base.getRegistries = suite.listRegistriesFn
+	base.getRegistryIndex = suite.registryIndexFn
 	return base
 }
 
@@ -185,8 +187,8 @@ func (suite *SubcommandTestSuite) TestSyncReplaysCanonicalLockThroughMirror() {
 	suite.T().Setenv("ADBC_DRIVER_PATH", filepath.Join(suite.tempdir, "second"))
 	suite.applyMirrorRule(mirror, upstream)
 	replay := suite.realBase()
-	replay.getDriverRegistry = func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }
-	replay.getRegistryIndex = func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") }
+	replay = useDrivers(replay, func() ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
+	replay.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return nil, fmt.Errorf("index must not be fetched") })
 	suite.runCmd(SyncCmd{Path: listPath, Level: config.ConfigEnv, Json: true}.GetModelCustom(replay))
 
 	suite.Len(upstream.recorded(), upstreamBefore, "replay must not contact the canonical registry")
@@ -199,6 +201,26 @@ func (suite *SubcommandTestSuite) TestSyncReplaysCanonicalLockThroughMirror() {
 	suite.Equal(string(lockBefore), string(lockAfter), "the lock stays canonical")
 }
 
+// The startup warning for a broken user config is printed for every command,
+// so it must not repeat credentials from the config's URLs.
+func TestStartupWarningOmitsConfigURLCredentials(t *testing.T) {
+	t.Setenv("DBC_BASE_URL", "")
+	resetClientState()
+	t.Cleanup(resetClientState)
+
+	for _, content := range []string{
+		"[[registries]]\nurl = \"https://user:s3cret@example.test/?token=s3cret\"\nsigning_key = \"missing\"\n",
+		"[[registries]]\nurl = \"https://user:s3cret@example.test/%zz\"\n",
+		mirrorRuleConfig("https://dbc-cdn.columnar.tech", "https://user:s3cret@mirror.example.com"),
+		"[signing_keys.k]\ntype = \"https://user:s3cret@example.test/\"\npublic_key = \"x\"\n",
+		"[[registries]]\nurl = \"https://example.test\"\nsigning_key = \"https://user:s3cret@keys.test/\"\n",
+	} {
+		msg := loadStartupRegistryConfig(writeUserConfig(t, content))
+		assert.True(t, strings.HasPrefix(msg, "warning:"), msg)
+		assert.NotContains(t, msg, "s3cret")
+	}
+}
+
 func TestInvalidURLReplacementsFailRegistryCommands(t *testing.T) {
 	t.Setenv("DBC_BASE_URL", "")
 	resetClientState()
@@ -208,7 +230,7 @@ func TestInvalidURLReplacementsFailRegistryCommands(t *testing.T) {
 	assert.True(t, strings.HasPrefix(loadStartupRegistryConfig(dir), "warning:"))
 	require.Error(t, startupRegistryConfigErr)
 
-	c, err := newDBCClient(nil, false)
+	c, err := newDBCClient(nil)
 	require.Nil(t, c)
 	require.ErrorIs(t, err, dbc.ErrInvalidURLReplacement)
 	assert.Contains(t, err.Error(), "url_replacements[0]")
@@ -273,7 +295,7 @@ url = "not a registry URL"
 			require.Error(t, startupRegistryConfigErr)
 			assert.Contains(t, strings.ToLower(startupRegistryConfigErr.Error()), tt.wantErr)
 
-			_, err := newDBCClient(nil, false)
+			_, err := newDBCClient(nil)
 			require.ErrorIs(t, err, startupRegistryConfigErr)
 
 			_, err = fetchRegistryIndex(dbc.Registry{BaseURL: parseTestURL(t, server.URL)})
@@ -281,6 +303,7 @@ url = "not a registry URL"
 
 			_, err = downloadPkg(dbc.PkgInfo{Path: parseTestURL(t, server.URL+"/x.tar.gz")})
 			require.ErrorIs(t, err, startupRegistryConfigErr)
+			assert.True(t, strings.HasPrefix(err.Error(), "failed to download driver: "), err.Error())
 			assert.Zero(t, hits.Load(), "registry configuration failures stop requests before HTTP")
 		})
 	}
@@ -296,7 +319,7 @@ url = "not a registry URL"
 		dir := writeUserConfig(t, "exclude_builtin_registries = false\n")
 		assert.Empty(t, loadStartupRegistryConfig(dir))
 		assert.NoError(t, startupRegistryConfigErr)
-		_, err := newDBCClient(nil, false)
+		_, err := newDBCClient(nil)
 		require.NoError(t, err)
 	})
 
@@ -306,7 +329,7 @@ url = "not a registry URL"
 		require.NoError(t, os.Mkdir(filepath.Join(dir, "config.toml"), 0o700))
 		assert.True(t, strings.HasPrefix(loadStartupRegistryConfig(dir), "warning:"))
 		require.Error(t, startupRegistryConfigErr)
-		_, err := newDBCClient(nil, false)
+		_, err := newDBCClient(nil)
 		require.ErrorIs(t, err, startupRegistryConfigErr)
 	})
 
