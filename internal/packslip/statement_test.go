@@ -179,6 +179,7 @@ func TestParseStatementStrictness(t *testing.T) {
 		"escaped backslash before u":      {`"key_id": "k"`, `"key_id": "\\ud800"`, ""},
 		"time with an escape":             {`"2026-09-01T`, `"2026-09-01\u0054`, ""},
 		"time zone offset of 24 hours":    {`"published_at": "2026-09-01T14:00:00+02:00"`, `"published_at": "2026-09-01T12:00:00+24:00"`, "not an RFC 3339 time"},
+		"time in lowercase":               {`"published_at": "2026-09-01T14:00:00+02:00"`, `"published_at": "2026-09-01t12:00:00z"`, ""},
 		"time with a comma":               {`"published_at": "2026-09-01T14:00:00+02:00"`, `"published_at": "2026-09-01T12:00:00,5Z"`, "not an RFC 3339 time"},
 		"time without an offset":          {`"published_at": "2026-09-01T14:00:00+02:00"`, `"published_at": "2026-09-01T12:00:00"`, "not an RFC 3339 time"},
 		"null for a required value":       {`"1.2.3-rc.1+b"`, `null`, "predicate.version is null"},

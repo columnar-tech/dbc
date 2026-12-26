@@ -191,11 +191,13 @@ func (r *reader) statement(o object) *Statement {
 }
 
 // timestamp reads an RFC 3339 time. It also checks a pattern because
-// time.Parse accepts more, such as an offset of 24 hours.
+// time.Parse accepts more, such as an offset of 24 hours. RFC 3339 allows
+// lowercase letters, which time.Parse does not.
 func (r *reader) timestamp(o object, key string) time.Time {
 	v := r.string(o, key)
-	t, err := time.Parse(time.RFC3339, v)
-	r.check(err == nil && rfc3339.MatchString(v), "%s: %q is not an RFC 3339 time", o.at(key), v)
+	upper := strings.ToUpper(v)
+	t, err := time.Parse(time.RFC3339, upper)
+	r.check(err == nil && rfc3339.MatchString(upper), "%s: %q is not an RFC 3339 time", o.at(key), v)
 	return t
 }
 
