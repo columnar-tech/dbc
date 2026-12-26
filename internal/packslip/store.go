@@ -53,14 +53,15 @@ func NewStore(dir string) *Store { return &Store{path: filepath.Join(dir, "trust
 
 // TrustChangeError reports that a release or release list is less trustworthy
 // than the last one. A person who confirmed the reasons with the publisher can
-// accept it by forgetting the project.
+// forget the project to start over. That drops all protection by its history,
+// not only for these reasons.
 type TrustChangeError struct {
 	Project string
 	Reasons []string
 }
 
 func (e *TrustChangeError) Error() string {
-	return fmt.Sprintf("packslip: %s is not signed as before: %s", e.Project, strings.Join(e.Reasons, "; "))
+	return fmt.Sprintf("packslip: %s is less trustworthy than before: %s", e.Project, strings.Join(e.Reasons, "; "))
 }
 
 // AcceptReleaseList checks the release list that a github.com project may
@@ -423,5 +424,7 @@ func (r *reader) provenance(o object) []BuildProvenance {
 		r.check(!slices.ContainsFunc(builds, b.sameBuild), "%s is listed twice", p.path)
 		builds = append(builds, b)
 	}
+	// Every release has an artifact, which is counted even without links.
+	r.check(len(builds) > 0, "%s is empty", o.at("provenance"))
 	return builds
 }

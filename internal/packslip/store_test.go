@@ -193,7 +193,7 @@ func TestStoreRemembersReleaseLists(t *testing.T) {
 	s.list(other, project, "")
 	other.Payload = []byte(strings.ReplaceAll(string(other.Payload), "list.yml", "other.yml"))
 	other.Certificate.SubjectAlternativeName = strings.ReplaceAll(other.Certificate.SubjectAlternativeName, "list.yml", "other.yml")
-	s.list(other, project, "not signed as before")
+	s.list(other, project, "less trustworthy than before")
 }
 
 func TestStorePins(t *testing.T) {
@@ -404,6 +404,7 @@ func TestStoreInvalidFile(t *testing.T) {
           ` + listID
 		links = "[\n              1\n            ]"
 	)
+	builds := validStore[strings.Index(validStore, `"provenance"`):strings.Index(validStore, "\n      },\n      \"list\"")]
 	second := func(name, id string) string {
 		return "\"projects\": [\n" + `{"names": ["` + name + `"], "release": null, "list": {"sequence": 1, "signer":
 			{"project": "` + name + `", "repository_id": "` + id + `", "identity": "x", "pin_workflow": true}}},`
@@ -422,6 +423,7 @@ func TestStoreInvalidFile(t *testing.T) {
 		"sequence is null":             {`"sequence": 7`, `"sequence": null`, "sequence is null"},
 		"missing links":                {`"links"`, `"link"`, "links is missing"},
 		"links are empty":              {links, `[]`, "links is empty"},
+		"no builds":                    {builds, `"provenance": []`, "provenance is empty"},
 		"links are negative":           {links, `[-1]`, "descending"},
 		"links ascend":                 {links, `[1, 2]`, "descending"},
 		"unknown attester":             {`"vendor"`, `"Vendor"`, "unknown value"},
