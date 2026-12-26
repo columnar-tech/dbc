@@ -131,11 +131,13 @@ func ParseStatement(payload []byte) (*Statement, error) {
 
 type digest struct{ sha256, sha512 string }
 
-func (r *reader) statement(o object) *Statement {
+// envelope reads the in-toto statement around a predicate of predicateType. It
+// returns the predicate and the digest of each subject by name.
+func (r *reader) envelope(o object, predicateType string) (object, map[string]digest) {
 	kind := r.string(o, "_type")
 	r.check(kind == statementType, "_type is %q, want %q", kind, statementType)
-	predicateType := r.string(o, "predicateType")
-	r.check(predicateType == releasePredicateType, "predicateType is %q, want %q", predicateType, releasePredicateType)
+	got := r.string(o, "predicateType")
+	r.check(got == predicateType, "predicateType is %q, want %q", got, predicateType)
 
 	r.check(o.has("subject"), "subject is missing")
 	subjects := map[string]digest{}
@@ -148,7 +150,11 @@ func (r *reader) statement(o object) *Statement {
 
 	var raw json.RawMessage
 	r.required(o, "predicate", &raw)
-	p := r.object(raw, "predicate")
+	return r.object(raw, "predicate"), subjects
+}
+
+func (r *reader) statement(o object) *Statement {
+	p, subjects := r.envelope(o, releasePredicateType)
 
 	s := &Statement{
 		Project:    r.string(p, "project"),
@@ -156,20 +162,14 @@ func (r *reader) statement(o object) *Statement {
 		Extensions: r.extensions(p),
 	}
 	r.check(validProject(s.Project), "invalid project %q", s.Project)
-	version := r.string(p, "version")
-	v, err := semver.StrictNewVersion(version)
-	r.check(err == nil, "version %q is not a semantic version", version)
-	s.Version = v
+	s.Version = r.version(p, "version")
 	s.PublishedAt = r.timestamp(p, "published_at")
 	r.optional(p, "notes_url")
 	if p.has("attested_by") {
 		s.AttestedBy = r.string(p, "attested_by")
 		r.check(s.AttestedBy == AttestedByVendor || s.AttestedBy == AttestedByRepackager, "unknown attested_by %q", s.AttestedBy)
 	}
-	for _, evidence := range r.objects(p, "evidence") {
-		r.string(evidence, "kind")
-		r.optional(evidence, "detail")
-	}
+	r.evidence(p)
 	if p.hasValue("source") {
 		source := r.object(p.members["source"], p.at("source"))
 		s.Source = &Source{Repo: r.string(source, "repo")}
@@ -188,6 +188,21 @@ func (r *reader) statement(o object) *Statement {
 		r.check(assets[name], "subject %q is neither an artifact nor a resource", name)
 	}
 	return s
+}
+
+func (r *reader) version(o object, key string) *semver.Version {
+	text := r.string(o, key)
+	v, err := semver.StrictNewVersion(text)
+	r.check(err == nil, "%s: %q is not a semantic version", o.at(key), text)
+	return v
+}
+
+// evidence checks what a publisher says it verified. dbc does not use it.
+func (r *reader) evidence(o object) {
+	for _, evidence := range r.objects(o, "evidence") {
+		r.string(evidence, "kind")
+		r.optional(evidence, "detail")
+	}
 }
 
 // timestamp reads an RFC 3339 time. It also checks a pattern because
