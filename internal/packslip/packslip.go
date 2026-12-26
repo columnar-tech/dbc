@@ -15,10 +15,9 @@
 // Package packslip defines the types shared by the code that uses Packslip
 // release bundles and the code that verifies them.
 //
-// It depends only on the standard library. Code that embedders import, such as
-// the root dbc package, uses these types and receives a [Verifier] from its
-// caller, so that only programs that import internal/packslipverify link
-// sigstore-go.
+// It depends only on the standard library, so that code that embedders import,
+// such as the root dbc package, can accept a [Verifier] without linking
+// sigstore-go. internal/packslipverify implements it.
 package packslip
 
 import (

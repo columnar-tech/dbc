@@ -126,23 +126,29 @@ func TestTUFCancelDuringHTTPThenOtherCallerSucceeds(t *testing.T) {
 	var hold atomic.Bool
 	hold.Store(true)
 	started := make(chan struct{}, 1)
+	stop := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if hold.Load() {
 			select {
 			case started <- struct{}{}:
 			default:
 			}
-			<-r.Context().Done()
+			select {
+			case <-r.Context().Done():
+			case <-stop:
+			}
 			return
 		}
 		_, _ = w.Write([]byte("ok"))
 	}))
 	defer srv.Close()
+	defer close(stop) // before srv.Close, which waits for the handler
 
 	client := srv.Client()
 	v := tufVerifier(t, t.TempDir(), client, fetchViaOptions(srv.URL+"/metadata", tr))
 
 	ctxA, cancelA := context.WithCancel(context.Background())
+	defer cancelA()
 	errCh := make(chan error, 1)
 	go func() {
 		_, err := verifyFixture(ctxA, v, t)
@@ -302,18 +308,50 @@ func TestTUFDoesNotMutateCallerHTTPClient(t *testing.T) {
 }
 
 // These requests go through the real TUF loader, up to the injected transport.
-func TestTUFRefusesDowngradeAndHidesRedirectQuery(t *testing.T) {
-	for name, location := range map[string]string{
-		"downgrade":    "http://mirror.example/root.json?token=SECRET",
-		"other origin": "https://mirror.example/root.json?token=SECRET",
+func TestTUFRedirects(t *testing.T) {
+	errRefused := errors.New("refused by the caller")
+	errMirror := errors.New("mirror unavailable")
+	for name, tc := range map[string]struct {
+		location string
+		policy   func(*http.Request, []*http.Request) error
+		wantIs   error
+		wantText string
+	}{
+		"downgrade": {
+			location: "http://mirror.example/root.json?token=SECRET",
+			wantText: "refusing HTTPS to HTTP redirect",
+		},
+		"followed": {
+			location: "https://mirror.example/root.json?token=SECRET",
+			wantIs:   errMirror,
+		},
+		"relative refused by the caller": {
+			location: "/root.json?token=SECRET",
+			policy:   func(*http.Request, []*http.Request) error { return errRefused },
+			wantIs:   errRefused,
+		},
+		"redirect loop": {
+			location: "/root.json?token=SECRET",
+			wantText: "stopped after 10 redirects",
+		},
+		"invalid": {
+			location: "/%zz?token=SECRET",
+			wantText: "failed to parse Location header",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			errMirror := errors.New("mirror unavailable")
-			var plain, redirected bool
-			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				plain = plain || r.URL.Scheme != "https"
-				if r.URL.Host == "mirror.example" {
-					redirected = true
+			client := &http.Client{CheckRedirect: tc.policy, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Scheme != "https" {
+					t.Errorf("request over plain HTTP: %s", r.URL)
+				}
+				if got := r.Header.Get("Referer"); got != "" {
+					t.Errorf("Referer = %q, want none", got)
+				}
+				location := tc.location
+				switch r.URL.Host {
+				case "mirror.example": // a second hop, whose previous URL has the query
+					location = "https://last.example/root.json"
+				case "last.example":
 					return nil, errMirror
 				}
 				return &http.Response{
@@ -331,18 +369,15 @@ func TestTUFRefusesDowngradeAndHidesRedirectQuery(t *testing.T) {
 			if err == nil || got != nil {
 				t.Fatalf("got %v, %v; want error", got, err)
 			}
-			if plain {
-				t.Error("request was sent over plain HTTP")
-			}
+			t.Log(err)
 			if strings.Contains(err.Error(), "SECRET") {
 				t.Errorf("error shows the redirect query: %v", err)
 			}
-			if name == "downgrade" {
-				if redirected || !strings.Contains(err.Error(), "refusing HTTPS to HTTP redirect") {
-					t.Errorf("err = %v, want refused redirect", err)
-				}
-			} else if !errors.Is(err, errMirror) {
-				t.Errorf("err = %v, want the transport's error", err)
+			if tc.wantIs != nil && !errors.Is(err, tc.wantIs) {
+				t.Errorf("err = %v, want %v", err, tc.wantIs)
+			}
+			if !strings.Contains(err.Error(), tc.wantText) {
+				t.Errorf("err = %v, want %q", err, tc.wantText)
 			}
 		})
 	}

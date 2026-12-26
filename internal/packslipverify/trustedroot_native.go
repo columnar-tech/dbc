@@ -22,8 +22,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/columnar-tech/dbc/internal"
@@ -49,9 +51,7 @@ func (v *nativeVerifier) configureTUF(cfg Config) error {
 	if v.httpClient == nil {
 		v.httpClient = defaultHTTPClient()
 	}
-	// TUF signatures protect the content, but a redirect must not move the
-	// request to plain HTTP. This copies the client.
-	v.httpClient = redirect.NoDowngrade(v.httpClient)
+	v.httpClient = guardRedirects(v.httpClient)
 	v.cacheDir = cfg.CacheDir
 	if v.cacheDir == "" {
 		dir, err := internal.GetUserCachePath()
@@ -81,6 +81,23 @@ func defaultHTTPClient() *http.Client {
 		},
 		Timeout: 2 * time.Minute,
 	}
+}
+
+// guardRedirects returns a copy of hc that follows redirects under hc's own
+// policy, but never from HTTPS to HTTP, although TUF signatures protect the
+// content either way. It also drops the Referer that net/http makes from the
+// previous URL, whose query may hold a credential.
+func guardRedirects(hc *http.Client) *http.Client {
+	guarded := redirect.NoDowngrade(hc)
+	check := guarded.CheckRedirect
+	guarded.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := check(req, via); err != nil {
+			return err
+		}
+		req.Header.Del("Referer")
+		return nil
+	}
+	return guarded
 }
 
 // trustedRoot returns the static root, or loads the root through TUF. Nothing
@@ -118,9 +135,7 @@ func (v *nativeVerifier) trustedRoot(ctx context.Context) (*root.TrustedRoot, er
 		loadErr = errors.Join(loadErr, fmt.Errorf("release Sigstore TUF cache lock: %w", releaseErr))
 	}
 	if loadErr != nil {
-		// The text may name the URL of a redirect, whose query can hold a
-		// credential.
-		return nil, registryurl.RedactError(loadErr, nil)
+		return nil, loadErr
 	}
 	// A cancelled caller must not succeed because the cache was warm.
 	if err := ctx.Err(); err != nil {
@@ -140,5 +155,33 @@ type ctxHTTPClient struct {
 }
 
 func (c ctxHTTPClient) Do(req *http.Request) (*http.Response, error) {
-	return c.client.Do(req.Clone(c.ctx))
+	resp, err := c.client.Do(req.Clone(c.ctx))
+	if err != nil {
+		return nil, &requestError{url: req.URL, err: err}
+	}
+	return resp, nil
 }
+
+// requestError describes a failed request by the URL that was asked for. The
+// text of err may name the target of a redirect, absolute or relative, whose
+// query may hold a credential; err stays available to errors.Is and errors.As.
+type requestError struct {
+	url *url.URL
+	err error
+}
+
+func (e *requestError) Error() string {
+	cause := e.err
+	if urlErr, ok := errors.AsType[*url.Error](cause); ok {
+		cause = urlErr.Err // without the URL that failed
+	}
+	// A cause such as an invalid Location header still quotes its URL. Nothing
+	// from a query on is needed, so drop it rather than look for its end.
+	text, _, cut := strings.Cut(registryurl.Redact(cause.Error(), nil), "?")
+	if cut {
+		text += "?..."
+	}
+	return registryurl.Redact(fmt.Sprintf("request to %s", e.url), nil) + ": " + text
+}
+
+func (e *requestError) Unwrap() error { return e.err }
