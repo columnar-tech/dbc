@@ -537,8 +537,8 @@ func (r driverListResolution) resolve(fetch func(*plannedDriver) (syncItem, erro
 		projectSigningPolicy: r.base.projectSigningPolicy,
 	}
 	if len(list.SigningKeys) == 0 {
-		// A key name is looked up in this driver list only, never in a
-		// client built for another one.
+		// A key name is looked up in this driver list and among built-in
+		// keys only, never in a client built for another list.
 		planner.projectSigningPolicy = nil
 	}
 	var planned []plannedDriver

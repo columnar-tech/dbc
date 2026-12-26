@@ -376,6 +376,40 @@ func (suite *SubcommandTestSuite) TestLockHTTPSourceSigned() {
 	})
 }
 
+// A built-in key can be named in a driver list that defines no signing keys.
+func (suite *SubcommandTestSuite) TestHTTPSourceNamesBuiltInSigningKey() {
+	suite.skipUnlessLinuxAMD64()
+	columnar, err := dbc.ColumnarSigningKey()
+	suite.Require().NoError(err)
+	for name, top := range map[string]string{
+		"no project configuration": "",
+		"registries only":          "[[registries]]\nurl = 'https://registry.example.com'\n\n",
+	} {
+		suite.Run(name, func() {
+			dbcClient = nil
+			f := newHTTPFiles(suite.T())
+			f.files[hostArchive] = httpArchive(suite.T(), "1.0.0", generateHTTPTestKey(suite.T(), "other"))
+			listPath := suite.httpList(f, top, "signing_key = 'columnar'\n")
+			suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(httpBase()))
+			suite.Equal(lockedSigner{Type: lockSignerOpenPGP, Fingerprint: columnar.Fingerprint()}, suite.lockedDriverEntry("httpdrv").Signer)
+			lock := suite.readLockBytes()
+
+			// The key is the default, so omitting it changes nothing.
+			suite.httpList(f, top, "")
+			suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(httpBase()))
+			suite.Equal(lock, suite.readLockBytes())
+
+			suite.httpList(f, top, "signing_key = 'columnar'\n")
+			for _, locked := range []bool{false, true} {
+				out := suite.runCmdErr(SyncCmd{Path: listPath, Level: suite.configLevel, Locked: locked}.GetModelCustom(httpBase()))
+				suite.Contains(out, "signature verification failed")
+				suite.driverIsNotInstalled("httpdrv")
+			}
+			suite.Require().NoError(os.Remove(suite.lockPath()))
+		})
+	}
+}
+
 func generateHTTPTestKey(t *testing.T, name string) *crypto.Key {
 	t.Helper()
 	key, err := crypto.PGP().KeyGeneration().AddUserId(name, name+"@example.invalid").New().GenerateKey()
