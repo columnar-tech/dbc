@@ -47,7 +47,7 @@ type ListedRelease struct {
 	// Version is unique in the list, but another entry may differ only in
 	// build metadata.
 	Version *semver.Version
-	// Tag is the publisher's own spelling of the version. It may be empty.
+	// Tag is the source tag of the release. It may be empty.
 	Tag         string
 	PublishedAt time.Time
 	// URL is where the release bundle is, and SHA256 and SHA512 are the digests

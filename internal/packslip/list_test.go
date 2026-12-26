@@ -213,6 +213,10 @@ func TestCheckReleaseList(t *testing.T) {
 			accepted(c, 1).Signer.RepositoryID = "1"
 			c.pins = []Pin{{Source: "dbc.lock", RepositoryID: "922514152"}}
 		}, wantErr: `the last release list pins "1"`},
+		{name: "the last list's repository does not hide a pin that differs", change: func(c *check) {
+			accepted(c, 1)
+			c.pins = []Pin{{Source: "dbc.lock", RepositoryID: "1"}}
+		}, wantErr: `dbc.lock pins "1"`},
 		{name: "renamed", change: func(c *check) {
 			accepted(c, 1)
 			rename(c)
