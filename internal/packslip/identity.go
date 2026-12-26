@@ -25,11 +25,11 @@ import (
 const GitHubIssuer = "https://token.actions.githubusercontent.com"
 
 var (
-	errProjectMismatch     = errors.New("the release is for another project")
-	errDifferentRepository = errors.New("the release was signed from a different repository")
+	errProjectMismatch     = errors.New("signed for another project")
+	errDifferentRepository = errors.New("signed from a different repository")
 )
 
-// Pin is a repository that a project's releases must come from. It gives a
+// Pin is a repository that a project's releases and release list must come from. It gives a
 // repository ID, a signer fingerprint or both.
 type Pin struct {
 	// Source says where the pin comes from, such as "dbc.lock", for errors.
@@ -66,10 +66,7 @@ func AuthenticateRelease(v *Verified, requested string, pins ...Pin) (*Release, 
 	if err != nil {
 		return nil, err
 	}
-	if err := checkSigner(s.Identity, v.Certificate); err != nil {
-		return nil, fmt.Errorf("packslip: %w", err)
-	}
-	renamed, err := checkProject(requested, s.Project, v.Certificate, pins)
+	renamed, err := authenticate(v.Certificate, requested, s.Project, s.Identity, pins)
 	if err != nil {
 		return nil, fmt.Errorf("packslip: %w", err)
 	}
@@ -78,6 +75,15 @@ func AuthenticateRelease(v *Verified, requested string, pins ...Pin) (*Release, 
 		RepositoryID: v.Certificate.SourceRepositoryIdentifier,
 		Renamed:      renamed,
 	}, nil
+}
+
+// authenticate checks the project and the identity that a statement declares
+// against its certificate, the requested project and the pins.
+func authenticate(c Claims, requested, signed string, declared Identity, pins []Pin) (renamed bool, err error) {
+	if err := checkSigner(declared, c); err != nil {
+		return false, err
+	}
+	return checkProject(requested, signed, c, pins)
 }
 
 // checkSigner requires a statement to name the signer that the certificate

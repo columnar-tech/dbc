@@ -28,23 +28,25 @@ func TestTrustRecordChanges(t *testing.T) {
 	commit1, commit2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
 	record := func(edit func(r *TrustRecord)) TrustRecord {
 		r := TrustRecord{
-			Project: "github.com/o/r", RepositoryID: "1", Signer: workflow + "@refs/tags/v1",
-			PinWorkflow: true, AttestedBy: AttestedByVendor,
+			Signer: SignerRecord{
+				Project: "github.com/o/r", RepositoryID: "1", Identity: workflow + "@refs/tags/v1", PinWorkflow: true,
+			},
+			AttestedBy: AttestedByVendor,
 		}
 		if edit != nil {
 			edit(&r)
 		}
 		return r
 	}
-	signer := func(s string) func(r *TrustRecord) { return func(r *TrustRecord) { r.Signer = s } }
+	signer := func(s string) func(r *TrustRecord) { return func(r *TrustRecord) { r.Signer.Identity = s } }
 	noID := func(s string) func(r *TrustRecord) {
-		return func(r *TrustRecord) { r.RepositoryID, r.Signer = "", s }
+		return func(r *TrustRecord) { r.Signer.RepositoryID, r.Signer.Identity = "", s }
 	}
 	unpinned := func(id, s string) func(r *TrustRecord) {
-		return func(r *TrustRecord) { r.RepositoryID, r.Signer, r.PinWorkflow = id, s, false }
+		return func(r *TrustRecord) { r.Signer.RepositoryID, r.Signer.Identity, r.Signer.PinWorkflow = id, s, false }
 	}
 	moved := func(s string) func(r *TrustRecord) {
-		return func(r *TrustRecord) { r.Project, r.Signer = "github.com/new/name", s }
+		return func(r *TrustRecord) { r.Signer.Project, r.Signer.Identity = "github.com/new/name", s }
 	}
 	links := func(b ...BuildProvenance) func(r *TrustRecord) {
 		return func(r *TrustRecord) { r.Provenance = b }
@@ -84,10 +86,10 @@ func TestTrustRecordChanges(t *testing.T) {
 		{name: "renamed, workflow still under the old name", next: moved(workflow + "@refs/tags/v2"), want: []string{"signing workflow changed"}},
 		{name: "renamed without IDs", last: noID(workflow + "@refs/tags/v1"), next: func(r *TrustRecord) {
 			moved("https://github.com/new/name/.github/workflows/release.yml@refs/tags/v2")(r)
-			r.RepositoryID = ""
+			r.Signer.RepositoryID = ""
 		}, want: []string{"project changed"}},
-		{name: "another tool", next: func(r *TrustRecord) { r.Project = "github.com/o/r/tool" }, want: []string{"project changed"}},
-		{name: "another repository ID", next: func(r *TrustRecord) { r.RepositoryID = "2" }, want: []string{"repository ID changed"}},
+		{name: "another tool", next: func(r *TrustRecord) { r.Signer.Project = "github.com/o/r/tool" }, want: []string{"project changed"}},
+		{name: "another repository ID", next: func(r *TrustRecord) { r.Signer.RepositoryID = "2" }, want: []string{"repository ID changed"}},
 		{name: "ID lost", next: noID(workflow + "@refs/tags/v2"), want: []string{"no longer records the repository ID"}},
 		{name: "ID added", last: noID(workflow + "@refs/tags/v0")},
 		{name: "ID added, another workflow", last: noID(shared + "@refs/tags/v0"), want: []string{"signing workflow changed"}},
@@ -117,7 +119,7 @@ func TestTrustRecordChanges(t *testing.T) {
 		{name: "unlinked build dropped", last: links(linux(0)), next: links(musl(0))},
 
 		{name: "several changes", next: func(r *TrustRecord) {
-			r.PinWorkflow, r.AttestedBy = false, AttestedByRepackager
+			r.Signer.PinWorkflow, r.AttestedBy = false, AttestedByRepackager
 		}, want: []string{"no longer pins", "attested by a repackager"}},
 	}
 	for _, tt := range tests {
@@ -146,7 +148,8 @@ func TestReleaseTrustRecord(t *testing.T) {
 		},
 	}}
 	want := TrustRecord{
-		Project: "github.com/o/r", RepositoryID: "1", Signer: testWorkflow, PinWorkflow: true, AttestedBy: AttestedByVendor,
+		Signer:     SignerRecord{Project: "github.com/o/r", RepositoryID: "1", Identity: testWorkflow, PinWorkflow: true},
+		AttestedBy: AttestedByVendor,
 		Provenance: []BuildProvenance{
 			{OS: "linux", Arch: "x64", Links: []int{2, 1}},
 			{OS: "linux", Arch: "x64", LibC: "musl", Links: []int{0}},
