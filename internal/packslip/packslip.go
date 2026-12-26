@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package packslip defines the types shared by the code that uses Packslip
-// release bundles and the code that verifies them.
+// Package packslip defines the verifier interface for Packslip release bundles
+// and reads the release statement that a verified bundle carries.
 //
-// It depends only on the standard library, so that code that embedders import,
-// such as the root dbc package, can accept a [Verifier] without linking
-// sigstore-go. internal/packslipverify implements it.
+// Code that embedders import, such as the root dbc package, can use it without
+// linking sigstore-go. internal/packslipverify implements the [Verifier].
 package packslip
 
 import (
