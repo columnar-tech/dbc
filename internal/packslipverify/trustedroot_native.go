@@ -28,6 +28,8 @@ import (
 
 	"github.com/columnar-tech/dbc/internal"
 	"github.com/columnar-tech/dbc/internal/fslock"
+	"github.com/columnar-tech/dbc/internal/redirect"
+	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/tuf"
 	"github.com/sigstore/sigstore-go/pkg/util"
@@ -47,6 +49,9 @@ func (v *nativeVerifier) configureTUF(cfg Config) error {
 	if v.httpClient == nil {
 		v.httpClient = defaultHTTPClient()
 	}
+	// TUF signatures protect the content, but a redirect must not move the
+	// request to plain HTTP. This copies the client.
+	v.httpClient = redirect.NoDowngrade(v.httpClient)
 	v.cacheDir = cfg.CacheDir
 	if v.cacheDir == "" {
 		dir, err := internal.GetUserCachePath()
@@ -61,12 +66,21 @@ func (v *nativeVerifier) configureTUF(cfg Config) error {
 	return nil
 }
 
+// defaultHTTPClient does not build on http.DefaultTransport, which a program
+// may have replaced with another type.
 func defaultHTTPClient() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-	transport.TLSHandshakeTimeout = 10 * time.Second
-	transport.ResponseHeaderTimeout = 30 * time.Second
-	return &http.Client{Transport: transport, Timeout: 2 * time.Minute}
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          10,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 30 * time.Second,
+		},
+		Timeout: 2 * time.Minute,
+	}
 }
 
 // trustedRoot returns the static root, or loads the root through TUF. Nothing
@@ -104,7 +118,9 @@ func (v *nativeVerifier) trustedRoot(ctx context.Context) (*root.TrustedRoot, er
 		loadErr = errors.Join(loadErr, fmt.Errorf("release Sigstore TUF cache lock: %w", releaseErr))
 	}
 	if loadErr != nil {
-		return nil, loadErr
+		// The text may name the URL of a redirect, whose query can hold a
+		// credential.
+		return nil, registryurl.RedactError(loadErr, nil)
 	}
 	// A cancelled caller must not succeed because the cache was warm.
 	if err := ctx.Err(); err != nil {

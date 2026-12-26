@@ -29,6 +29,7 @@ import (
 	"github.com/columnar-tech/dbc/auth"
 	"github.com/columnar-tech/dbc/config"
 	"github.com/columnar-tech/dbc/internal/download"
+	"github.com/columnar-tech/dbc/internal/redirect"
 	"github.com/columnar-tech/dbc/internal/registryindex"
 	"github.com/columnar-tech/dbc/internal/registryurl"
 	"github.com/go-faster/yaml"
@@ -399,7 +400,7 @@ func (c *Client) OpenAnonymous(ctx context.Context, u *url.URL) (io.ReadCloser, 
 	if err != nil {
 		return nil, -1, &openError{where: where, err: err}
 	}
-	resp, err := c.router.guardRedirects(noDowngrade(c.httpClient), replaced).Do(req)
+	resp, err := c.router.guardRedirects(redirect.NoDowngrade(c.httpClient), replaced).Do(req)
 	if err != nil {
 		return nil, -1, &openError{where: where, err: err}
 	}
@@ -431,37 +432,6 @@ func (e *openError) Error() string {
 }
 
 func (e *openError) Unwrap() error { return e.err }
-
-// noDowngrade returns a copy of hc that also refuses HTTPS to HTTP redirects,
-// whatever the redirect policy of hc, which may come from WithHTTPClient. The
-// scheme of the previous request is read before that policy runs, since the
-// policy may change the request it is given and the requests before it.
-func noDowngrade(hc *http.Client) *http.Client {
-	guarded := *hc
-	guarded.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		secure := strings.EqualFold(via[len(via)-1].URL.Scheme, "https")
-		downgraded := func() bool { return secure && !strings.EqualFold(req.URL.Scheme, "https") }
-		if downgraded() {
-			return errors.New("refusing HTTPS to HTTP redirect")
-		}
-		if hc.CheckRedirect == nil {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			return nil
-		}
-		if err := hc.CheckRedirect(req, via); err != nil {
-			// Includes http.ErrUseLastResponse, which must reach net/http
-			// unwrapped.
-			return err
-		}
-		if downgraded() {
-			return errors.New("refusing HTTPS to HTTP redirect")
-		}
-		return nil
-	}
-	return &guarded
-}
 
 // registryInstallationRequest returns the request that Install records for a
 // driver selected from registry, whose signing key resolved to key or failed

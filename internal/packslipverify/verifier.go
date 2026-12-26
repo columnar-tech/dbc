@@ -27,7 +27,8 @@ import "net/http"
 
 // Config configures [New].
 type Config struct {
-	// HTTPClient is used for Sigstore TUF requests. It is never modified.
+	// HTTPClient is used for Sigstore TUF requests. It is never modified; its
+	// redirect policy applies, and HTTPS to HTTP redirects are refused as well.
 	// Nil selects a client with dial, TLS handshake, response header and
 	// overall timeouts.
 	HTTPClient *http.Client

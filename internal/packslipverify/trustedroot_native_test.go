@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -147,12 +148,16 @@ func TestTUFCancelDuringHTTPThenOtherCallerSucceeds(t *testing.T) {
 		_, err := verifyFixture(ctxA, v, t)
 		errCh <- err
 	}()
-	<-started
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("request did not reach the server")
+	}
 	cancelA()
 	select {
 	case err := <-errCh:
-		if err == nil {
-			t.Fatal("cancelled caller succeeded")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled caller: err = %v, want context.Canceled", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("cancelled caller did not return")
@@ -293,6 +298,65 @@ func TestTUFDoesNotMutateCallerHTTPClient(t *testing.T) {
 	if client.Transport != before.Transport || client.Timeout != before.Timeout ||
 		client.CheckRedirect != nil || client.Jar != nil {
 		t.Fatalf("caller's HTTP client was modified: %+v", client)
+	}
+}
+
+// These requests go through the real TUF loader, up to the injected transport.
+func TestTUFRefusesDowngradeAndHidesRedirectQuery(t *testing.T) {
+	for name, location := range map[string]string{
+		"downgrade":    "http://mirror.example/root.json?token=SECRET",
+		"other origin": "https://mirror.example/root.json?token=SECRET",
+	} {
+		t.Run(name, func(t *testing.T) {
+			errMirror := errors.New("mirror unavailable")
+			var plain, redirected bool
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				plain = plain || r.URL.Scheme != "https"
+				if r.URL.Host == "mirror.example" {
+					redirected = true
+					return nil, errMirror
+				}
+				return &http.Response{
+					StatusCode: http.StatusFound,
+					Header:     http.Header{"Location": {location}},
+					Body:       http.NoBody,
+					Request:    r,
+				}, nil
+			})}
+			v, err := New(Config{CacheDir: t.TempDir(), HTTPClient: client})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := verifyFixture(context.Background(), v, t)
+			if err == nil || got != nil {
+				t.Fatalf("got %v, %v; want error", got, err)
+			}
+			if plain {
+				t.Error("request was sent over plain HTTP")
+			}
+			if strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("error shows the redirect query: %v", err)
+			}
+			if name == "downgrade" {
+				if redirected || !strings.Contains(err.Error(), "refusing HTTPS to HTTP redirect") {
+					t.Errorf("err = %v, want refused redirect", err)
+				}
+			} else if !errors.Is(err, errMirror) {
+				t.Errorf("err = %v, want the transport's error", err)
+			}
+		})
+	}
+}
+
+// Not parallel: it replaces a process-wide variable.
+func TestNewWithReplacedDefaultTransport(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("replaced")
+	})
+	if _, err := New(Config{CacheDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
 	}
 }
 

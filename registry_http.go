@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/columnar-tech/dbc/auth"
+	"github.com/columnar-tech/dbc/internal/redirect"
 	"github.com/columnar-tech/dbc/internal/registryurl"
 )
 
@@ -65,9 +66,9 @@ func addTelemetryIDs(u *url.URL, mid, uid string) *url.URL {
 // registryClient applies the same redirect and telemetry rules to Client
 // and legacy requests after URL replacement has been ruled out.
 func registryClient(hc *http.Client, router *urlRouter, u *url.URL, mid, uid string) *http.Client {
-	// noDowngrade returns a private copy with a non-nil redirect policy,
+	// NoDowngrade returns a private copy with a non-nil redirect policy,
 	// including the default redirect limit when the caller supplied none.
-	client := noDowngrade(router.guardRedirects(hc, false))
+	client := redirect.NoDowngrade(router.guardRedirects(hc, false))
 	next := client.CheckRedirect
 	initial := originOf(u)
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
