@@ -97,14 +97,20 @@ func (s driverSource) http() (httpSource, error) {
 }
 
 // policy returns the signing policy that the source selects. A key name is
-// looked up in the project's [signing_keys] or among built-in keys.
+// looked up in the project's [signing_keys] or among built-in keys. lookup is
+// nil when the project defines no signing keys.
 func (s httpSource) policy(lookup func(string) (dbc.SigningPolicy, error)) (dbc.SigningPolicy, error) {
 	switch v := s.signingKey.(type) {
 	case nil:
 		return dbc.SigningPolicy{}, nil
 	case string:
 		if lookup == nil {
-			return dbc.SigningPolicy{}, fmt.Errorf("signing_key %q is not defined in [signing_keys] of the driver list", v)
+			// A nil config has only the built-in keys.
+			policy, err := (*dbc.GlobalConfig)(nil).SigningPolicy(v)
+			if err != nil {
+				return dbc.SigningPolicy{}, fmt.Errorf("signing_key %q is not defined in [signing_keys] of the driver list or among built-in keys", v)
+			}
+			return policy, nil
 		}
 		return lookup(v)
 	default:
