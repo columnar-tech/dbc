@@ -78,8 +78,8 @@ type ReleaseList struct {
 // next one with. It is separate from the [TrustRecord] of the releases, which
 // another workflow may sign.
 type ListRecord struct {
-	Signer   SignerRecord
-	Sequence uint64
+	Signer   SignerRecord `json:"signer"`
+	Sequence uint64       `json:"sequence"`
 }
 
 // ListRecord returns the record to remember once the list is accepted.
@@ -91,23 +91,18 @@ func (l *ReleaseList) ListRecord() ListRecord {
 	}
 }
 
-// CheckReleaseList checks the release list that a github.com project may
-// publish. Call it even if the project has none, because a list that was
-// accepted before must not disappear.
-//
-// v is the verified bundle of the list. It is nil only if the project is known
-// to have no list, not if fetching or verifying it failed. last is the record
-// of the last accepted list, or nil if none was accepted. The list must match
-// every pin as in [AuthenticateRelease], and the repository ID of last.
+// checkReleaseList checks a release list for [Store.AcceptReleaseList]. last is
+// the record of the last accepted list, or nil if none was accepted. The list
+// must match every pin and the repository ID of last.
 //
 // It returns an error for a list that is missing, expired, older than the last
 // one or not signed for the project. Otherwise, changes says what a person must
 // approve before the list is used or remembered. The result is nil without an
 // error if there is no list and none was accepted before.
-func CheckReleaseList(v *Verified, requested string, last *ListRecord, now time.Time, pins ...Pin) (list *ReleaseList, changes []string, err error) {
+func checkReleaseList(v *Verified, requested string, last *ListRecord, now time.Time, pins ...Pin) (list *ReleaseList, changes []string, err error) {
 	if v == nil {
 		if last != nil {
-			return nil, nil, fmt.Errorf("packslip: %s no longer has the release list that it had before", requested)
+			return nil, nil, missingListError(requested)
 		}
 		return nil, nil, nil
 	}
@@ -133,6 +128,10 @@ func CheckReleaseList(v *Verified, requested string, last *ListRecord, now time.
 		changes = last.Signer.Changes(list.ListRecord().Signer)
 	}
 	return list, changes, nil
+}
+
+func missingListError(requested string) error {
+	return fmt.Errorf("packslip: %s no longer has the release list that it had before", requested)
 }
 
 // parseListStatement does for a release list what [ParseStatement] does for a

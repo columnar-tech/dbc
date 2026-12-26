@@ -25,30 +25,33 @@ import (
 // only one of each is accepted.
 type SignerRecord struct {
 	// Project is the project's name at the time of signing.
-	Project string
+	Project string `json:"project"`
 	// RepositoryID is empty when the certificate did not record one.
-	RepositoryID string
+	RepositoryID string `json:"repository_id"`
 	// Identity is the certificate's identity, a workflow URI with its ref.
-	Identity string
+	Identity string `json:"identity"`
 	// PinWorkflow is false when the publisher asked consumers to pin the
 	// repository rather than the signing workflow.
-	PinWorkflow bool
+	PinWorkflow bool `json:"pin_workflow"`
 }
 
 // TrustRecord is what to remember of an accepted release, to compare the next
 // one with.
 type TrustRecord struct {
-	Signer     SignerRecord
-	AttestedBy string
-	Provenance []BuildProvenance
+	Signer     SignerRecord      `json:"signer"`
+	AttestedBy string            `json:"attested_by"`
+	Provenance []BuildProvenance `json:"provenance"`
 }
 
 // BuildProvenance counts the provenance links of one build, which is every
 // artifact for the same platform and variant, whatever its format.
 type BuildProvenance struct {
-	OS, Arch, LibC, Variant string
+	OS      string `json:"os"`
+	Arch    string `json:"arch"`
+	LibC    string `json:"libc"`
+	Variant string `json:"variant"`
 	// Links has the number of distinct URLs of each artifact, largest first.
-	Links []int
+	Links []int `json:"links"`
 }
 
 // TrustRecord returns the record to remember once the release is accepted.
@@ -161,7 +164,7 @@ func (b BuildProvenance) sameBuild(o BuildProvenance) bool {
 }
 
 func countProvenance(artifacts []Artifact) []BuildProvenance {
-	var builds []BuildProvenance
+	builds := []BuildProvenance{}
 	for _, a := range artifacts {
 		build := BuildProvenance{OS: a.OS, Arch: a.Arch, LibC: a.LibC, Variant: a.Variant}
 		i := slices.IndexFunc(builds, build.sameBuild)
