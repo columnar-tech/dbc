@@ -181,7 +181,8 @@ func (e *requestError) Error() string {
 	if cut {
 		text += "?..."
 	}
-	return registryurl.Redact(fmt.Sprintf("request to %s", e.url), nil) + ": " + text
+	requested := url.URL{Scheme: e.url.Scheme, Host: e.url.Host, Path: e.url.Path}
+	return fmt.Sprintf("request to %s: %s", &requested, text)
 }
 
 func (e *requestError) Unwrap() error { return e.err }

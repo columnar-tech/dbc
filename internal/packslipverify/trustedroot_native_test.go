@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -380,6 +381,18 @@ func TestTUFRedirects(t *testing.T) {
 				t.Errorf("err = %v, want %q", err, tc.wantText)
 			}
 		})
+	}
+}
+
+func TestRequestErrorHidesRequestedURLSecrets(t *testing.T) {
+	// The space in the query would end the URL in a search through the text.
+	u, err := url.Parse("https://user:SECRET@mirror.example/root.json?token=a SECRET#SECRET")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := (&requestError{url: u, err: errors.New("unavailable")}).Error()
+	if want := "request to https://mirror.example/root.json: unavailable"; got != want {
+		t.Errorf("error = %q, want %q", got, want)
 	}
 }
 
