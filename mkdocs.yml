@@ -50,6 +50,7 @@ nav:
       - Python Notebooks: guides/python_notebooks.md
       - Go Library: guides/go_library.md
       - Private Drivers: guides/private_drivers.md
+      - Distributing Drivers: guides/distributing_drivers.md
       - Continuous Integration: guides/continuous_integration.md
       - Version Control: guides/version_control.md
   - Concepts:
@@ -156,6 +157,7 @@ plugins:
           - guides/python_notebooks.md: Using dbc in Python notebooks
           - guides/go_library.md: Configuring registries in the Go library
           - guides/private_drivers.md: Using private drivers
+          - guides/distributing_drivers.md: Packaging and distributing your own drivers
           - guides/continuous_integration.md: Using dbc in CI/CD pipelines
           - guides/version_control.md: Using dbc with version control
         Concepts:

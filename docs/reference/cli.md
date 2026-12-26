@@ -505,7 +505,7 @@ $ dbc package build [OPTIONS] --id <ID> --driver-version <VERSION> <LIBRARY>
 
 ### build
 
-Build a driver package from a compiled shared library. Install it with `dbc install` from a file or URL, or use it with an [HTTP source](driver_list.md#http-source).
+Build a driver package from a compiled shared library. Install it with `dbc install` from a file or URL, or use it with an [HTTP source](driver_list.md#http-source). See [Distributing Drivers](../guides/distributing_drivers.md) for a complete example.
 
 ```console
 $ dbc package build --id example --driver-version 1.2.0 --platform linux_amd64 ./libadbc_driver_example.so

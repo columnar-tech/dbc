@@ -25,5 +25,6 @@ For detailed guides on using dbc, see the following pages:
 - [Python Notebooks](./python_notebooks.md)
 - [Go Library](./go_library.md)
 - [Private Drivers](./private_drivers.md)
+- [Distributing Drivers](./distributing_drivers.md)
 - [Continuous Integration](./continuous_integration.md)
 - [Version Control](./version_control.md)
