@@ -245,7 +245,14 @@ Valid formats:
     # download the archive
     local _url="$ARTIFACT_DOWNLOAD_URL/$_artifact_name"
     local _dir
+    local _bins="dbc"
     local _zip_ext=".tar.gz"
+    case "$_artifact_name" in
+        *.zip)
+            _zip_ext=".zip"
+            _bins="dbc.exe"
+            ;;
+    esac
     _dir="$(ensure mktemp -d)" || return 1
     local _file="$_dir/input$_zip_ext"
 
@@ -267,7 +274,12 @@ Valid formats:
     # unpack the archive
     case "$_zip_ext" in
         ".zip")
-            ensure unzip -q "$_file" -d "$_dir"
+            if command -v unzip >/dev/null 2>&1; then
+                ensure unzip -q "$_file" -d "$_dir"
+            else
+                # Windows ships bsdtar, which also handles ZIP archives.
+                ensure tar.exe xf "$_file" -C "$_dir"
+            fi
             ;;
 
         ".tar."*)
@@ -277,8 +289,6 @@ Valid formats:
             err "unknown archive format: $_zip_ext"
             ;;
     esac
-
-    local _bins="dbc "
 
     install "$_dir" "$_bins" "$_arch" "$@"
     local _retval=$?
@@ -323,29 +333,9 @@ select_archive_for_arch() {
                 return 0
             fi
             ;;
-        "aarch64-pc-windows-gnu")
-        #     _archive="uv-aarch64-pc-windows-msvc.zip"
-        #     if [ -n "$_archive" ]; then
-        #         echo "$_archive"
-        #         return 0
-        #     fi
-            ;;
-        "aarch64-pc-windows-msvc")
-            # _archive="uv-aarch64-pc-windows-msvc.zip"
-            # if [ -n "$_archive" ]; then
-                # echo "$_archive"
-                # return 0
-            # fi
-            _archive="dbc-windows-amd64-${APP_VERSION}.zip"
-            if [ -n "$_archive" ]; then
-                echo "$_archive"
-                return 0
-            fi
-            _archive="dbc-windows-x86-${APP_VERSION}.zip"
-            if [ -n "$_archive" ]; then
-                echo "$_archive"
-                return 0
-            fi
+        "aarch64-pc-windows-gnu" | "aarch64-pc-windows-msvc")
+            echo "dbc-windows-arm64-${APP_VERSION}.zip"
+            return 0
             ;;
         "aarch64-unknown-linux-gnu")
             _archive="dbc-linux-arm64-${APP_VERSION}.tar.gz"

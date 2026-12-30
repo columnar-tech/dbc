@@ -41,7 +41,8 @@ git:
   tag_sort: smartsemver
 
 builds:
-  - id: dbc
+  - &cli
+    id: dbc
     main: ./cmd/dbc
     binary: dbc
     # Size: no HTTP/2 client (HTTP/1.1 is used instead), no inlining, and the
@@ -71,6 +72,12 @@ builds:
         - if: '{{ and (eq .Os "windows") (isEnvSet "SM_API_KEY") }}'
           cmd: >-
             smctl sign --keypair-alias "{{ .Env.SM_KEYPAIR_ALIAS }}" --input "{{ .Path }}" --config-file "{{ .Env.PKCS11_CONFIG }}"
+  # Keep ARM64 out of the MSI build: wixl 0.106 cannot target ARM64.
+  - <<: *cli
+    id: dbc-windows-arm64
+    goos: [windows]
+    goarch: [arm64]
+    ignore: []
   # dbc's C API as a static library for the columnar-dbc Rust crates. cgo is
   # cross-compiled on this one runner with Zig as the C compiler; the Zig
   # targets set the glibc (2.28) and macOS (12.0) floors the crates document.
@@ -185,6 +192,7 @@ archives:
   - id: archives
     ids:
       - dbc
+      - dbc-windows-arm64
     formats: [tar.gz]
     # this name template makes the OS and Arch compatible with the results of `uname`.
     name_template: >-
