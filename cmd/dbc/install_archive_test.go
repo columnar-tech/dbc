@@ -640,6 +640,28 @@ func hostTupleAlias(t testing.TB) string {
 	return alias
 }
 
+func TestLocalArchiveDriverID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+		err  string
+	}{
+		{name: "some_driver_unsigned_v1.0.0.tar.gz", want: "some_driver_unsigned"},
+		{name: "mysql.tar.gz", want: "mysql"},
+		{name: "my.driver.tar.gz", err: "treat as a file path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := localArchiveDriverID(tc.name)
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestArchiveDriverIDFor(t *testing.T) {
 	for _, tc := range []struct {
 		host, name, id string

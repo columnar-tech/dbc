@@ -577,6 +577,25 @@ func (suite *SubcommandTestSuite) TestInstallLocalPackageFixUpRegistryName() {
 	suite.installLocalPackageNamed("test-driver-1_" + config.PlatformTuple() + "-1.0.0.tar.gz")
 }
 
+// TestInstallLocalPackageStripsTrailingVersionSuffix checks issue #306: archives
+// whose file name ends with _v<semver> but omit the platform must not register
+// a driver ID that contains a dot.
+func (suite *SubcommandTestSuite) TestInstallLocalPackageStripsTrailingVersionSuffix() {
+	const driverID = "some_driver_unsigned"
+	name := driverID + "_v1.0.0.tar.gz"
+	origPackagePath, err := filepath.Abs(filepath.Join("testdata", "test-driver-1.tar.gz"))
+	suite.Require().NoError(err)
+	packagePath := filepath.Join(suite.tempdir, name)
+	suite.Require().NoError(os.Symlink(origPackagePath, packagePath))
+	m := InstallCmd{Driver: packagePath, Level: suite.configLevel, SkipPackageSignatureCheck: true}.
+		GetModelCustom(testBaseModel())
+	out := suite.runCmd(m)
+	suite.validateOutput("Installing from local package: "+packagePath+"\r\n\r\n\r"+
+		"[✓] installing\r\n[-] verifying signature\r\n",
+		"\nInstalled "+driverID+" 1.0.0 to "+suite.Dir(), out)
+	suite.driverIsInstalled(driverID, true)
+}
+
 func (suite *SubcommandTestSuite) installLocalPackageNamed(name string) {
 	origPackagePath, err := filepath.Abs(filepath.Join("testdata", "test-driver-1.tar.gz"))
 	suite.Require().NoError(err)

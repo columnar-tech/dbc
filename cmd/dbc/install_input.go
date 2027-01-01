@@ -72,6 +72,38 @@ func archiveDriverID(name string, lenient bool) (id string, ok bool) {
 // contain underscores and even a platform. A version that is not SemVer could
 // hide a libc or variant, as in mysql_linux_amd64_musl-1.0, so it ends the
 // platform only when lenient and without a hyphen.
+// localArchiveDriverID names the driver for a local archive file. It uses the
+// same rules as archiveDriverID, then trims a trailing _v<semver> suffix when
+// the driver ID would contain dots, which driver managers treat as a path.
+func localArchiveDriverID(name string) (string, error) {
+	id, ok := archiveDriverID(name, true)
+	if !ok && strings.Contains(id, ".") {
+		if stripped, trimmed := stripTrailingArchiveVersion(id); trimmed {
+			id = stripped
+		}
+	}
+	if strings.Contains(id, ".") {
+		return "", fmt.Errorf("the local archive: driver name %q contains '.', which driver managers treat as a file path; rename the archive to <driver>_%s_<version>.tar.gz or remove dots from the driver name",
+			id, config.PlatformTuple())
+	}
+	if err := config.ValidateDriverID(id); err != nil {
+		return "", fmt.Errorf("the local archive: %w", err)
+	}
+	return id, nil
+}
+
+// stripTrailingArchiveVersion returns the part of s before a final _v<semver>.
+func stripTrailingArchiveVersion(s string) (string, bool) {
+	end := strings.LastIndex(s, "_")
+	if end <= 0 || end >= len(s)-1 {
+		return "", false
+	}
+	if _, err := semver.StrictNewVersion(strings.TrimPrefix(s[end+1:], "v")); err != nil {
+		return "", false
+	}
+	return s[:end], true
+}
+
 func archiveDriverIDFor(name, host string, lenient bool) (id string, ok bool) {
 	base := strings.TrimSuffix(strings.TrimSuffix(name, ".tar.gz"), ".tgz")
 	want, err := resolution.TargetFromPlatformTuple(host)
@@ -223,9 +255,9 @@ func classifyInstallInput(c InstallCmd) (installInput, error) {
 		}
 		// drivername_platform_version.tar.gz names drivername; another
 		// name is the ID as it is.
-		id, _ := archiveDriverID(filepath.Base(c.Driver), true)
-		if err := config.ValidateDriverID(id); err != nil {
-			return installInput{}, fmt.Errorf("the local archive: %w", err)
+		id, err := localArchiveDriverID(filepath.Base(c.Driver))
+		if err != nil {
+			return installInput{}, err
 		}
 		return installInput{source: sourceLocal, id: id, localPath: c.Driver}, nil
 	}
