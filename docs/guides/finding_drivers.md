@@ -123,7 +123,8 @@ $ dbc search --verbose
    Available Versions:
     ├── 26.7.0
     ├── 26.9.0
-    ╰── 26.11.1
+    ├── 26.11.1
+    ╰── 26.12.0
 • clickhouse
    Title: ClickHouse Driver
    Description: An ADBC driver for ClickHouse developed by ClickHouse, Inc.
@@ -294,7 +295,10 @@ $ dbc search --verbose
    Description: An ADBC driver for Quixote developed by Kenn Software, Inc.
    License: MIT
    Available Versions:
-    ╰── 0.5.1
+    ├── 0.5.1
+    ├── 0.6.0
+    ├── 0.7.0
+    ╰── 0.8.0
 • redshift
    Title: Columnar ADBC Driver for Amazon Redshift
    Description: An ADBC driver for Amazon Redshift developed by Columnar
