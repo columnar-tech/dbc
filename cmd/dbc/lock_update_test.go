@@ -15,12 +15,15 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/Masterminds/semver/v3"
 	"github.com/columnar-tech/dbc"
 	"github.com/columnar-tech/dbc/internal/resolution"
@@ -482,4 +485,101 @@ func (suite *SubcommandTestSuite) TestLockUpgradeHTTPReusesChecksumWhenChangingS
 	suite.Equal(old.Signer, suite.lockedDriverEntry(driver).Signer)
 	suite.Equal(old.Artifacts, suite.lockedDriverEntry(driver).Artifacts)
 	suite.Equal(1, f.total(), "the locked checksum is never fetched again")
+}
+
+// Both errors about another signing key must say what to check before the
+// command that approves it, since the lock file may come from a newer dbc. The
+// advice about keys must stay out of the errors about unsigned sources.
+func TestSignerChangeAdviceChecksBeforeApproval(t *testing.T) {
+	const (
+		version  = "first check your version of dbc (another version may have a different built-in key)"
+		confirm  = "confirm the new key with the publisher"
+		unsigned = "first check that its source is meant to be unsigned"
+	)
+	old := lockedSigner{Type: lockSignerOpenPGP, Fingerprint: otherFingerprint}
+	none := lockedSigner{Type: lockSignerNone}
+	source := lockedSource{Type: lockSourceRegistry, URL: planRegistryURL.String()}
+
+	for _, tc := range []struct {
+		name      string
+		old       lockedSigner
+		now       *lockedSigner
+		want, not []string
+	}{
+		{"another key", old, &testSigner, []string{version, confirm}, []string{unsigned}},
+		{"registry no longer configured", old, nil, []string{version, confirm}, []string{unsigned}},
+		{"signed to unsigned", old, &none, []string{unsigned}, []string{version, confirm}},
+		{"unsigned to signed", none, &testSigner, nil, []string{version, confirm, unsigned}},
+		{"unsigned to unsigned", none, &none, nil, []string{version, confirm, unsigned}},
+	} {
+		check := func(t *testing.T, err error, configured string) {
+			t.Helper()
+			before, _, ok := strings.Cut(err.Error(), "run `dbc lock ")
+			require.True(t, ok, err.Error())
+			for _, s := range tc.want {
+				assert.Contains(t, before, s)
+			}
+			if slices.Contains(tc.want, version) {
+				assert.Contains(t, before, configured)
+			}
+			for _, s := range tc.not {
+				assert.NotContains(t, err.Error(), s)
+			}
+		}
+		t.Run(tc.name+"/resolving again", func(t *testing.T) {
+			within := recordedSigner{signer: tc.old, identity: source.URL}
+			check(t, withSignerChangeAdvice(&noSignerRegistryError{want: within, now: tc.now}, "alpha", within, true),
+				"the configured registries and their signing keys")
+		})
+		if tc.now == nil {
+			continue
+		}
+		for _, replay := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/replay=%t", tc.name, replay), func(t *testing.T) {
+				check(t, &signerMismatchError{name: "alpha", replay: replay,
+					old:       lockedDriver{Signer: tc.old, Source: source},
+					candidate: lockedDriver{Signer: *tc.now, Source: source},
+				}, "the signing key that its source is configured with")
+			})
+		}
+	}
+}
+
+// A pin that the configuration does not select stops lock and sync before
+// they fetch, install or write anything, whether the configured key is the
+// built-in one or a registry's own.
+func (suite *SubcommandTestSuite) TestSignerMismatchChangesNothing() {
+	const driver = "test-driver-1"
+	for name, policy := range map[string]dbc.SigningPolicy{
+		"built-in key":       {},
+		"registry's own key": dbc.SignWith(testSigningKey(suite.T(), "acme")),
+	} {
+		suite.Run(name, func() {
+			if err := os.Remove(suite.lockPath()); !errors.Is(err, os.ErrNotExist) {
+				suite.Require().NoError(err)
+			}
+			regs := newTwoRegistries()
+			regs.second.Signing = policy
+			path := suite.writeList("[drivers." + driver + "]\nversion = '=1.0.0'\n" +
+				"source = { type = 'registry', url = '" + secondRegistryURL + "' }\n")
+			suite.runCmd(LockCmd{Path: path}.GetModelCustom(regs.base()))
+			before := suite.pinOtherSigner(driver)
+
+			for cmd, model := range map[string]func(baseModel) tea.Model{
+				"lock": func(b baseModel) tea.Model { return LockCmd{Path: path}.GetModelCustom(b) },
+				"sync": func(b baseModel) tea.Model { return SyncCmd{Path: path, Level: suite.configLevel}.GetModelCustom(b) },
+				"sync --locked": func(b baseModel) tea.Model {
+					return SyncCmd{Path: path, Level: suite.configLevel, Locked: true}.GetModelCustom(b)
+				},
+			} {
+				var counters syncCounters
+				out := suite.runCmdErr(model(counters.counted(regs.base())))
+				suite.Contains(out, "pins the signing key "+otherFingerprint, cmd)
+				suite.Contains(out, "first check your version of dbc", cmd)
+				suite.Zero(counters.index+counters.boundIndex+counters.downloads, cmd)
+				suite.Equal(before, suite.readLockBytes(), cmd)
+				suite.driverIsNotInstalled(driver)
+			}
+		})
+	}
 }

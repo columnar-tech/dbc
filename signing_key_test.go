@@ -80,6 +80,64 @@ func TestSigningKeyVerifiesOnlyItsOwnSignatures(t *testing.T) {
 	assert.Error(t, keyA.Verify(bytes.NewReader([]byte("other bytes")), bytes.NewReader(sig)))
 }
 
+// A publisher that changes its key can sign with both keys for a while: each
+// key alone accepts the signature file, whatever the order, as long as its own
+// signature is valid. A valid signature by the other key does not stand in.
+func TestSigningKeyAcceptsItsSignatureAmongOthers(t *testing.T) {
+	data := []byte("driver library bytes")
+	oldKey, newKey := generateTestKey(t, "old"), generateTestKey(t, "new")
+	sign := func(key *crypto.Key, data []byte) []byte {
+		signer, err := crypto.PGP().Sign().SigningKey(key).Detached().New()
+		require.NoError(t, err)
+		sig, err := signer.Sign(data, crypto.Bytes)
+		require.NoError(t, err)
+		return sig
+	}
+	oldSig, newSig := sign(oldKey, data), sign(newKey, data)
+	badOld, badNew := sign(oldKey, []byte("other bytes")), sign(newKey, []byte("other bytes"))
+
+	verifiers := map[string]*SigningKey{}
+	for name, key := range map[string]*crypto.Key{"old": oldKey, "new": newKey, "unrelated": generateTestKey(t, "unrelated")} {
+		k, err := NewArmoredOpenPGPSigningKey(publicArmored(t, key))
+		require.NoError(t, err)
+		verifiers[name] = k
+	}
+
+	for _, tt := range []struct {
+		name          string
+		first, second []byte
+		// accepts are the keys that accept the signature file.
+		accepts []string
+	}{
+		{"old, new", oldSig, newSig, []string{"old", "new"}},
+		{"new, old", newSig, oldSig, []string{"old", "new"}},
+		{"old, invalid new", oldSig, badNew, []string{"old"}},
+		{"invalid new, old", badNew, oldSig, []string{"old"}},
+		{"invalid old, new", badOld, newSig, []string{"new"}},
+		{"new, invalid old", newSig, badOld, []string{"new"}},
+	} {
+		binary := slices.Concat(tt.first, tt.second)
+		var armored bytes.Buffer
+		w, err := armor.Encode(&armored, "PGP SIGNATURE", nil)
+		require.NoError(t, err)
+		_, err = w.Write(binary)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		for encoding, sig := range map[string][]byte{"binary": binary, "armored": armored.Bytes()} {
+			for name, key := range verifiers {
+				t.Run(tt.name+"/"+encoding+"/"+name+" key", func(t *testing.T) {
+					err := key.Verify(bytes.NewReader(data), bytes.NewReader(sig))
+					if slices.Contains(tt.accepts, name) {
+						assert.NoError(t, err)
+					} else {
+						assert.Error(t, err)
+					}
+				})
+			}
+		}
+	}
+}
+
 // The fixture signature was made by a signing subkey; the fingerprint of the
 // key is still the one of the primary key.
 func TestSigningKeySubkeySignature(t *testing.T) {

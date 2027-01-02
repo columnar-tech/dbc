@@ -166,32 +166,25 @@ built into dbc. If you add a registry whose drivers are signed with another
 OpenPGP key, name that key with `signing_key`, in your user `config.toml` or in
 a project's `dbc.toml`.
 
-You can write the public key in the file itself. This example works as is: it
-configures the default public registry, at its own URL, with Columnar's key
-(the same key that is built into dbc). For your own registry, use the key of
-whoever signs its drivers.
+The default registries need no configuration. If you declare one of them
+anyway, omit `signing_key` or set it to `"columnar"` instead of copying
+Columnar's public key: a copy does not change with the key built into dbc, and a
+project that declares a default registry with another key is an error.
+
+For a registry whose drivers are signed by someone else, you can write the
+signer's public key in the file itself:
 
 ```toml
 [[registries]]
-url = "https://dbc-cdn.columnar.tech"
-signing_key = "columnar-release"
+url = "https://drivers.example.com"
+signing_key = "example"
 
-[signing_keys.columnar-release]
+[signing_keys.example]
 type = "openpgp"
 public_key = '''
 -----BEGIN PGP PUBLIC KEY BLOCK-----
 
-mDMEaBUI6BYJKwYBBAHaRw8BAQdAh53LbNNOSjtg9fpT3pOy4M21CGZcxVAajlNz
-g7+hQPO0S0NvbHVtbmFyIFRlY2hub2xvZ2llcywgSW5jIChTaWduaW5nIEtleSBm
-b3IgQ29sdW1uYXIpIDxoZWxsb0Bjb2x1bW5hci50ZWNoPoiTBBMWCgA7FiEEq3dm
-6bNBKZ68f0XdgqvQozo8nkgFAmgVCOgCGwMFCwkIBwICIgIGFQoJCAsCBBYCAwEC
-HgcCF4AACgkQgqvQozo8nkgSrgD/Xrp9hgzXqo06UOyxNREWdcOtSkk4ztfCbfFx
-Vns0J9QA/0wdIk4u7s6VpTttG53KC3h2+rbv9pnBTkPu6kWqSp0EuDgEaBUI6BIK
-KwYBBAGXVQEFAQEHQHiCjDY7RXWnTBzut8b8raD95XO34Y630cI+uxvEOX5VAwEI
-B4h4BBgWCgAgFiEEq3dm6bNBKZ68f0XdgqvQozo8nkgFAmgVCOgCGwwACgkQgqvQ
-ozo8nkiwAQD+ISJowm+PCvEueTxWy2zbDmVO5CArdovL0wBgxAEqMDYBAIbQWYfd
-dBcEhefDXhP/ZcbdsjznfjBSZYzK4FFyPxkE
-=/096
+(the public key of whoever signs the drivers)
 -----END PGP PUBLIC KEY BLOCK-----
 '''
 ```
@@ -239,8 +232,9 @@ the ones `dbc install --signing-key` accepts.
 `dbc lock` records in `dbc.lock` which key each driver must be signed with, or
 that its registry is unsigned. If you later point a registry at a different key
 or make it unsigned, `dbc lock` and `dbc sync` fail before downloading any
-archives; `--skip-package-signature-check` does not bypass this check. If the
-change is intended, follow the command in the error. Use `dbc lock --upgrade-driver NAME --allow-signer-change NAME`
+archives; `--skip-package-signature-check` does not bypass this check. Before
+approving the change, see [Changing the signing key](#changing-the-signing-key).
+Use `dbc lock --upgrade-driver NAME --allow-signer-change NAME`
 for a driver whose lock entry would otherwise be reused. If the driver is
 already being resolved again, use `dbc lock --allow-signer-change NAME`. See
 [Lockfile](../guides/driver_list.md#lockfile) for details.
@@ -253,6 +247,32 @@ approve the signer change.
 certificate of the same key, for example with a new subkey or a revocation,
 keeps the pin valid; signatures are then verified with the updated
 certificate.
+
+### Changing the signing key
+
+If `dbc lock` or `dbc sync` reports another signing key than the one in
+`dbc.lock`, find out why before you approve it:
+
+- Check your version of dbc. A `dbc.lock` written by another version may pin a
+  built-in key that yours does not have. Approving the change with the older
+  version would put the old key back for everyone who shares the file, so
+  update dbc instead.
+- Check that the registry or HTTP source is configured with the key you expect.
+- Confirm the fingerprint of the new key with the publisher, through a channel
+  other than the registry.
+
+`dbc lock --upgrade-driver NAME --allow-signer-change NAME` also resolves the
+version again. To change only the key, set the driver's `version` in `dbc.toml`
+to the locked version, such as `"=1.2.0"`, while you run it. That version must
+also be signed with the new key, on every platform you use: `dbc lock` does not
+check this.
+
+If you publish drivers and want to change your key, sign new releases with both
+keys for a while. The signature file can hold several signatures, and dbc accepts
+it if the one by the key it is configured with is valid. Existing locks keep
+working while the registry is configured with the old key. Once users configure
+the new one, they must approve the change for each locked driver. Do not re-sign
+a published archive: its hash would no longer match existing locks.
 
 ### What a signing key does not cover
 

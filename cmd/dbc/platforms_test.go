@@ -15,7 +15,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -548,6 +550,84 @@ func (suite *SubcommandTestSuite) TestSyncMeasuresDeclaredPlatform() {
 	suite.runCmd(SyncCmd{Path: listPath, Level: suite.configLevel}.GetModelCustom(counters.counted(declaredOtherBase(suite, "test-driver-1.tar.gz"))))
 	suite.Equal(1, counters.downloads, "the installed driver is reused; only the other platform is downloaded")
 	suite.Equal(lockHashPrefix+testArchiveSHA256(suite, "test-driver-1.tar.gz"), artifactTargets(suite.lockedDriverEntry("test-driver-1"))[testSyncTarget(suite.T(), otherTarget)])
+}
+
+// TestSyncFindsABadSignatureOnItsPlatform pins that an archive that does not
+// verify with the locked key is only found where it is installed: dbc lock
+// records it, and dbc sync works on the other platforms and fails there
+// without changing the lock file.
+func (suite *SubcommandTestSuite) TestSyncFindsABadSignatureOnItsPlatform() {
+	const driver = "test-driver-1"
+	// The registry's key is acme.
+	acme, other := generateHTTPTestKey(suite.T(), "acme"), generateHTTPTestKey(suite.T(), "other")
+	armored, err := acme.GetArmoredPublicKey()
+	suite.Require().NoError(err)
+	key, err := dbc.NewOpenPGPSigningKey([]byte(armored))
+	suite.Require().NoError(err)
+	good := httpArchive(suite.T(), "1.0.0", acme)
+	host := config.PlatformTuple()
+	listPath := suite.writeDeclaredList()
+
+	for _, tc := range []struct {
+		name string
+		// archives are by platform; bad is where the archive does not verify.
+		archives map[string][]byte
+		bad      string
+	}{
+		{"unsigned on the other platform", map[string][]byte{host: good, otherTarget: httpArchive(suite.T(), "1.0.0", nil)}, otherTarget},
+		{"unsigned on this platform", map[string][]byte{host: httpArchive(suite.T(), "1.0.0", nil), otherTarget: good}, host},
+		{"another key on the other platform", map[string][]byte{host: good, otherTarget: httpArchive(suite.T(), "1.0.0", other)}, otherTarget},
+		{"another key on this platform", map[string][]byte{host: httpArchive(suite.T(), "1.0.0", other), otherTarget: good}, host},
+	} {
+		suite.Run(tc.name, func() {
+			if err := os.Remove(suite.lockPath()); !errors.Is(err, os.ErrNotExist) {
+				suite.Require().NoError(err)
+			}
+			registry := dbc.Registry{BaseURL: must(url.Parse("https://registry.example.com")), Signing: dbc.SignWith(key)}
+			index := func() ([]dbc.Driver, error) {
+				drivers, err := decodeTestIndex(fmt.Sprintf("drivers:\n  - path: %s\n    pkginfo:\n      - version: v1.0.0\n        packages:\n"+
+					"          - {platform: %s, url: host.tar.gz, hash: 'sha256:%s'}\n          - {platform: %s, url: other.tar.gz, hash: 'sha256:%s'}\n",
+					driver, host, sha256Hex(tc.archives[host]), otherTarget, sha256Hex(tc.archives[otherTarget])))
+				for i := range drivers {
+					drivers[i].Registry = &registry
+				}
+				return drivers, err
+			}
+			base := useDrivers(testBaseModel(), index)
+			base.getRegistries = func() ([]dbc.Registry, error) { return []dbc.Registry{registry}, nil }
+			base.getRegistryIndex = testSingleIndexFetcher(func(dbc.Registry) ([]dbc.Driver, error) { return index() })
+			base.downloadPkg = func(pkg dbc.PkgInfo) (*os.File, error) {
+				f, err := os.Create(filepath.Join(suite.T().TempDir(), "driver.tar.gz"))
+				if err != nil {
+					return nil, err
+				}
+				if _, err := f.Write(tc.archives[pkg.PlatformTuple]); err != nil {
+					return nil, err
+				}
+				_, err = f.Seek(0, io.SeekStart)
+				return f, err
+			}
+
+			var counters syncCounters
+			suite.runCmd(LockCmd{Path: listPath}.GetModelCustom(counters.counted(base)))
+			suite.Zero(counters.downloads, "the published hashes are recorded without downloading")
+			d := suite.lockedDriverEntry(driver)
+			suite.Equal(lockedSigner{Type: lockSignerOpenPGP, Fingerprint: key.Fingerprint()}, d.Signer)
+			suite.Len(d.Artifacts, 2)
+			before := suite.readLockBytes()
+
+			sync := SyncCmd{Path: listPath, Level: suite.configLevel}
+			if tc.bad == host {
+				suite.Contains(suite.runCmdErr(sync.GetModelCustom(base)), "failed to verify signature")
+				suite.driverIsNotInstalled(driver)
+			} else {
+				suite.runCmd(sync.GetModelCustom(base))
+				suite.driverIsInstalledWithVersion(driver, "1.0.0", true)
+				suite.runCmd(UninstallCmd{Driver: driver, Level: suite.configLevel}.GetModelCustom(base))
+			}
+			suite.Equal(before, suite.readLockBytes())
+		})
+	}
 }
 
 // TestPlanChangedPlatformsCoveredByLock pins that an entry that already

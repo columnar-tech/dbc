@@ -122,7 +122,26 @@ func (e *signerMismatchError) Error() string {
 	if e.requireExplicit {
 		hint = "to accept the change, declare the destination registry as the driver's source, then run "
 	}
-	return e.problem() + "; the lock file was not changed; " + hint + "`" + cmd + "`"
+	check := signerChangeCheck(e.old.Signer, &e.candidate.Signer, "the signing key that its source is configured with")
+	return e.problem() + "; the lock file was not changed; " + check + hint + "`" + cmd + "`"
+}
+
+// signerChangeCheck says what to check before approving that a driver locked
+// with the signer old gets the signer now, or an unknown one when now is nil.
+// configured names the configuration that selects the key. The lock file may
+// be right and this build or its configuration outdated: approving the change
+// then would put the old key back into a shared lock file. A driver locked as
+// unsigned has no key to compare, so there is nothing to add.
+func signerChangeCheck(old lockedSigner, now *lockedSigner, configured string) string {
+	switch {
+	case old.Type != lockSignerOpenPGP:
+		return ""
+	case now != nil && now.Type == lockSignerNone:
+		return "first check that its source is meant to be unsigned; "
+	default:
+		return "first check your version of dbc (another version may have a different built-in key) and " + configured +
+			", and confirm the new key with the publisher; "
+	}
 }
 
 // signerChangeCommand returns the dbc lock command that approves a signer
@@ -146,8 +165,9 @@ func withSignerChangeAdvice(err error, name string, within recordedSigner, upgra
 		// the same registry, now signed, does not.
 		advice += "; to move it to another unsigned registry, first set the driver's source to that registry"
 	}
-	if _, ok := errors.AsType[*noSignerRegistryError](err); ok {
-		return fmt.Errorf("driver %s: %w; the lock file was not changed; %s", name, err, advice)
+	if missing, ok := errors.AsType[*noSignerRegistryError](err); ok {
+		check := signerChangeCheck(within.signer, missing.now, "the configured registries and their signing keys")
+		return fmt.Errorf("driver %s: %w; the lock file was not changed; %s%s", name, err, check, advice)
 	}
 	if errors.Is(err, dbc.ErrPackageMiss) {
 		return fmt.Errorf("%w\nonly the registries with the signer of the lock file (%s) were searched; %s", err, within, advice)
